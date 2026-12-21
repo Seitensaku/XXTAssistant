@@ -1,38 +1,303 @@
 <!doctype html>
 <html lang="zh-CN">
 <head>
-  <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>XXT助手</title>
-  <style>
-    :root { color-scheme: light dark; }
-    body {
-      margin: 0;
-      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
-      display: grid;
-      place-items: center;
-      min-height: 100vh;
-      padding: 24px;
-      text-align: center;
-    }
-    a {
-      display: inline-block;
-      margin-top: 14px;
-      padding: 10px 20px;
-      border-radius: 10px;
-      background: #2563eb;
-      color: #fff;
-      text-decoration: none;
-      font-weight: 600;
-    }
-    p { opacity: 0.72; }
-  </style>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>XXT助手 · Windows 与 Android 学习通智能工作台</title>
+  <meta name="description" content="XXT助手是一款轻量、开源的跨平台学习通辅助工具。整合课程学习、五种签到方式和多引擎 AI，下载 Windows 与 Android 客户端及独立插件。">
+  <meta property="og:title" content="XXT助手 · 学习是自己的事 时间也应该由自己掌握">
+  <meta property="og:description" content="课程学习、智能签到与多引擎 AI，一个工作台就够了。">
+  <meta property="og:type" content="website">
+  <meta property="og:url" content="https://xxt.reistone.top/">
+  <meta property="og:image" content="https://xxt.reistone.top/assets/logo.png?v=314aa68b">
+  <link rel="icon" href="./assets/logo.png?v=314aa68b">
+  <script src="./shared.js"></script>
+  <link rel="stylesheet" href="./styles.css">
+  <link rel="stylesheet" href="./demos.css">
+  <script defer src="./main.js"></script>
 </head>
 <body>
+  <!-- Keep icon references in this document so they also work on file://. -->
+  <svg aria-hidden="true" style="position:absolute;width:0;height:0">
+    <symbol id="icon-down" viewBox="0 0 24 24"><path d="M12 2v14m-6-6 6 6 6-6M3 16v3q0 2 2 2h14q2 0 2-2v-3"/></symbol>
+    <symbol id="icon-arrow" viewBox="0 0 24 24"><path d="m9 5 7 7-7 7"/></symbol>
+    <symbol id="icon-external" viewBox="0 0 24 24"><path d="M5 19 19 5M6 5h13v13"/></symbol>
+    <symbol id="icon-signal" viewBox="0 0 77 16">
+      <path fill="currentColor" stroke="none" d="M0 14v-4h3v4zm5 0V7h3v7zm5 0V4h3v10zm5 0V1h3v13z"/>
+      <path stroke-width="2.4" d="M26 5q8-7 16 0M29 8.5q5-4.5 10 0M32 12q2-2 4 0"/>
+      <rect x="50" y="2" width="23" height="12" rx="3" opacity=".6" stroke-width="1"/>
+      <rect x="52" y="4" width="19" height="8" rx="1.5" stroke="none" fill="currentColor"/><path d="M75.5 6v4"/>
+    </symbol>
+    <symbol id="icon-windows" viewBox="0 0 24 24"><path stroke="none" fill="#0078d4" d="M2 2h9.2v9.2H2zm10.8 0H22v9.2h-9.2zM2 12.8h9.2V22H2zm10.8 0H22V22h-9.2z"/></symbol>
+    <symbol id="icon-android" viewBox="0 0 24 24"><path stroke="#3ddc84" d="m5.6 4.8 2.1 3.6m10.7-3.6-2.1 3.6"/><path fill="#3ddc84" stroke="none" fill-rule="evenodd" d="M.5 18.3c.6-14.3 22.4-14.3 23 0ZM6.8 13a1.1 1.1 0 1 0 0 2.2 1.1 1.1 0 1 0 0-2.2m10.4 0a1.1 1.1 0 1 0 0 2.2 1.1 1.1 0 1 0 0-2.2"/></symbol>
+    <symbol id="icon-ai" viewBox="0 0 24 24"><path d="M10 5c1 6.2 2.8 8 9 9-6.2 1-8 2.8-9 9-1-6.2-2.8-8-9-9 6.2-1 8-2.8 9-9ZM19 1c.3 3 1 3.7 4 4-3 .3-3.7 1-4 4-.3-3-1-3.7-4-4 3-.3 3.7-1 4-4Z"/></symbol>
+    <symbol id="icon-check" viewBox="0 0 24 24"><path d="m5 12 5 5 9-10"/></symbol>
+    <symbol id="icon-calendar" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="17" rx="3"/><path d="M7.5 2v4m9-4v4M3 9h18M9 15l2 2 4-4"/></symbol>
+  </svg>
+  <header class="topbar">
+    <div class="container bar">
+      <a class="identity" href="./"><img src="./assets/logo.png?v=314aa68b" alt="">XXT助手</a>
+      <nav id="navigation" aria-label="主页导航">
+        <a href="#features">核心特性</a><a href="#engines">AI 引擎</a><a href="#platforms">多端支持</a><a href="#faq">常见问题</a>
+        <a class="menu-git" href="https://github.com/Seitensaku/XXTAssistant">GitHub</a>
+      </nav>
+      <div class="tools">
+        <a class="git" href="https://github.com/Seitensaku/XXTAssistant" aria-label="GitHub">
+          <svg viewBox="0 0 24 24"><path fill="currentColor" stroke="none" d="M12 .7a11.6 11.6 0 0 0-3.67 22.6c.58.1.79-.25.79-.56v-2.16c-3.23.7-3.9-1.38-3.9-1.38-.53-1.34-1.29-1.7-1.29-1.7-1.05-.72.08-.7.08-.7 1.17.08 1.78 1.19 1.78 1.19 1.04 1.78 2.72 1.27 3.38.97.1-.75.4-1.27.74-1.56-2.58-.3-5.29-1.3-5.29-5.74 0-1.27.45-2.3 1.2-3.12-.12-.3-.52-1.48.12-3.08 0 0 .98-.31 3.2 1.19a11 11 0 0 1 5.81 0c2.22-1.5 3.19-1.19 3.19-1.19.64 1.6.24 2.78.12 3.08.75.82 1.2 1.85 1.2 3.12 0 4.45-2.71 5.43-5.3 5.72.42.36.79 1.07.79 2.16v3.2c0 .31.21.67.8.56A11.6 11.6 0 0 0 12 .7Z"/></svg>
+          <span>GitHub</span>
+        </a>
+        <label class="theme"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 3a9 9 0 0 0 0 18Z" fill="currentColor"/></svg><select aria-label="外观主题"><option value="auto">跟随系统</option><option value="light">浅色</option><option value="dark">深色</option></select></label>
+        <a class="pill small" href="./download/">下载中心</a>
+        <button id="menu" aria-label="导航菜单" aria-controls="navigation" aria-expanded="false"><svg viewBox="0 0 24 24"><path d="M3 8h18M3 16h18"/></svg></button>
+      </div>
+    </div>
+  </header>
   <main>
-    <h1>XXT助手</h1>
-    <p>官网主页建设中，可先前往文件下载目录获取安装包。</p>
-    <a href="./download/">前往下载 (/download/)</a>
+    <section class="container hero">
+      <div class="pitch">
+        <a class="live" href="https://github.com/Seitensaku/XXTAssistant/releases"><i></i>开源跨平台<span>·</span>持续更新<b id="release" hidden></b><svg><use href="#icon-arrow"/></svg></a>
+        <h1>学习是自己的事<span>时间也应该由自己掌握</span></h1>
+        <p class="lead">把学习通里的重复任务交给 XXT助手<br>把宝贵的时间留给真正热爱的事</p>
+        <div class="download-box">
+          <div class="segments" role="group" aria-label="下载平台">
+            <button data-os="windows" aria-pressed="true"><svg><use href="#icon-windows"/></svg>Windows</button>
+            <button data-os="android" aria-pressed="false"><svg><use href="#icon-android"/></svg>Android</button>
+          </div>
+          <div class="actions">
+            <a class="pill" id="direct" href="./download/files/XXTAssistant-Windows.exe"><svg><use href="#icon-down"/></svg>立即下载</a>
+            <a class="link" href="./download/">更多版本与插件<svg><use href="#icon-arrow"/></svg></a>
+          </div>
+          <p id="compatibility" hidden></p>
+        </div>
+      </div>
+      <div class="stage" role="img" aria-label="XXT助手双端界面示意：Windows 课程页与控制台，Android 签到历史">
+        <div class="laptop">
+          <div class="display">
+            <div class="wall">
+              <div class="window">
+                <div class="titlebar"><img src="./assets/logo.png?v=314aa68b" alt="">XXT助手<span>−　□　×</span></div>
+                <div class="workspace">
+                  <div class="courses">
+                    <div class="browserbar">←　 →　 ↻ <span>　学习通　/　我的课程</span></div>
+                    <strong>我的课程</strong>
+                    <div class="course"><i>∫</i><div>高等数学<small>第六章　定积分的应用</small><progress value="86" max="100"></progress>86%</div></div>
+                    <div class="course"><i>Aa</i><div>大学英语<small>Unit 4　Language and Culture</small><progress value="64" max="100"></progress>64%</div></div>
+                    <div class="course"><i>&lt;/&gt;</i><div>计算机科学导论<small>第三章　算法与数据结构</small><progress value="48" max="100"></progress>48%</div></div>
+                  </div>
+                  <div class="console"></div>
+                </div>
+              </div>
+              <div class="taskbar"><svg><use href="#icon-windows"/></svg><i></i><i></i><i></i><img src="./assets/logo.png?v=314aa68b" alt=""></div>
+            </div>
+          </div>
+          <div class="base"></div>
+        </div>
+        <div class="phone"><div class="glass"><div class="status">9:41 <svg viewBox="0 0 77 16"><use href="#icon-signal"/></svg></div><div class="sign"></div></div></div>
+        <div class="toast"><svg viewBox="0 0 24 24"><path pathLength="1" d="m5 12 5 5 9-10"/></svg><div>签到成功<small>高等数学 · 09:41</small></div></div>
+      </div>
+    </section>
+    <ul class="container highlights">
+      <li><svg viewBox="0 0 24 24"><path d="M13 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7M9 15l1-4 9-9 3 3-9 9-4 1ZM17 4l3 3"/></svg>AI 智能刷题</li>
+      <li><svg><use href="#icon-ai"/></svg>多引擎 AI 接入</li>
+      <li><svg><use href="#icon-calendar"/></svg>五种签到方式</li>
+      <li><svg viewBox="0 0 24 24"><rect x="1.5" y="6.5" width="21" height="11" rx="5.5"/><path d="M6 12h.5M14 11v2m2.5-4v6m2.5-4v2"/></svg>灵动岛实时进度</li>
+    </ul>
+    <section id="features" class="tinted block">
+      <div class="container">
+        <h2>强大的功能，<span>轻盈的体验。</span></h2>
+        <div class="bento">
+          <article class="wide">
+            <h3>AI 刷题，过程一目了然。</h3>
+            <p>从识别题目到填写答案，实时查看章节练习和作业的处理进度，随时暂停核对。</p>
+            <div id="practice" class="demo quiz" role="img" aria-label="练习演示：识别单选题，分析选项，标出答案并显示解析。">
+              <div class="quiz-header"><img src="./assets/logo.png?v=314aa68b" alt="">XXT助手<span>练习模式</span></div>
+              <div class="quiz-body">
+                <div class="question">
+                  <div class="quiz-meta">单选题 <span id="question-number"></span></div>
+                  <strong id="prompt"></strong>
+                  <ol id="answers" type="A"></ol>
+                </div>
+                <div class="analysis">
+                  <svg><use href="#icon-ai"/></svg>
+                  <span id="phase"></span>
+                </div>
+                <div class="meter"><i></i></div>
+              </div>
+            </div>
+          </article>
+          <article>
+            <h3>轻装上阵。</h3>
+            <p>Windows 和 Android 主程序安装包均不到 50 MB。常用功能开箱即用，独立插件按需下载。</p>
+            <div class="size-art" aria-hidden="true">
+              <div class="parcel">
+                <div class="package">
+                  <img src="./assets/package.svg" alt="" width="176" height="176">
+                  <svg viewBox="0 0 176 176"><g transform="matrix(1 .55 0 1 52 113)"><path d="M0-14V12M-12 1L0 13L12 1"/></g></svg>
+                </div>
+              </div>
+              <strong>&lt; <span id="megabytes">50</span> <small>MB</small></strong>
+              <span>主程序安装包 · 不含插件</span>
+            </div>
+          </article>
+          <article>
+            <h3>AI 引擎，随时切换。</h3>
+            <p>从云端 API 到 CLI 账号授权，按任务选择合适的模型。</p>
+            <div class="art models" aria-hidden="true">
+              <div class="wheel">
+                <div class="model-track"></div>
+                <svg><use href="#icon-check"/></svg>
+              </div>
+            </div>
+          </article>
+          <article class="wide">
+            <h3>五种签到，一处管理。</h3>
+            <p>从签到码到二维码，常用方式都在这里。位置签到支持地图选点，签到记录按课程归档。</p>
+            <div class="art attendance" id="attendance" role="img" aria-label="签到演示：普通、签到码、手势、位置和二维码五种签到方式，以及从待签到到签到成功的通知。">
+              <div class="kinds">
+                <span><svg><use href="#icon-calendar"/></svg>普通</span>
+                <span><svg viewBox="0 0 24 24"><path d="M10 3 6 21M18 3l-4 18M4 8h17M3 16h17"/></svg>签到码</span>
+                <span><svg viewBox="0 0 24 24"><path d="M7 14V4.5a1.5 1.5 0 0 1 3 0V11 3a1.5 1.5 0 0 1 3 0v8-7a1.5 1.5 0 0 1 3 0v8-5a1.5 1.5 0 0 1 3 0v8a7 7 0 0 1-12.6 4L2 13q-1-3 2-2Z"/></svg>手势</span>
+                <span><svg viewBox="0 0 24 24"><circle cx="12" cy="10" r="3"/><path d="M20 10c0 6-8 12-8 12S4 16 4 10a8 8 0 1 1 16 0Z"/></svg>位置</span>
+                <span><svg viewBox="0 0 24 24"><path d="M3 3h6v6H3zM15 3h6v6h-6zM3 15h6v6H3zM15 15h2v2h4v4m-6 0h1m5-8v1"/></svg>二维码</span>
+              </div>
+              <div class="sign-alert">
+                <div class="sign-symbol">
+                  <img src="./assets/logo.png?v=314aa68b" alt="">
+                  <svg viewBox="0 0 24 24"><path pathLength="1" d="m5 12 5 5 9-10"/></svg>
+                </div>
+                <div>高等数学<small><span id="sign-type">普通签到</span> · 09:41</small></div>
+                <div class="sign-state"><span>待签到</span><span>签到成功</span></div>
+              </div>
+            </div>
+          </article>
+          <article class="wide">
+            <h3>灵动岛，抬眼看进度。</h3>
+            <p>切回桌面，也能看到课程进度。轻点灵动岛展开实时通知，随时暂停任务或返回课程。显示方式因设备和系统版本而异。</p>
+            <div id="island" class="demo island" role="img" aria-label="Android 灵动岛示意：展开桌面实时通知，显示课程进度，完成后收起。">
+              <div class="island-screen">
+                <div class="system-bar">9:41
+                  <svg viewBox="0 0 77 16" aria-hidden="true"><use href="#icon-signal"/></svg>
+                </div>
+                <div class="capsule">
+                  <div class="mini"><img src="./assets/logo.png?v=314aa68b" alt=""><span>学习进度</span><span id="mini-percent">68%</span></div>
+                  <div class="live-panel">
+                    <div class="live-course">
+                      <img src="./assets/logo.png?v=314aa68b" alt="">
+                      <div><small>XXT助手 · 正在学习</small><strong>高等数学 · 定积分的应用</strong></div>
+                      <span id="percent">86%</span>
+                    </div>
+                    <div class="meter"><i></i></div>
+                    <div class="live-controls"><span><svg viewBox="0 0 24 24"><path d="M8 5v14m8-14v14" stroke-width="3"/></svg>暂停</span><span>打开<svg><use href="#icon-external"/></svg></span></div>
+                  </div>
+                  <div class="complete"><svg><use href="#icon-check"/></svg>任务已完成　100%</div>
+                </div>
+              </div>
+            </div>
+          </article>
+          <article>
+            <h3>插件，按需安装。</h3>
+            <p>Android 主程序不内嵌插件。XXT考试助手和三款 CLI 工具可独立安装、独立更新。</p>
+            <div class="art tiles" aria-hidden="true">
+              <svg viewBox="0 0 24 24"><path d="m12 2 9 5v10l-9 5-9-5V7zM3 7l9 5 9-5m-9 5v10M7.5 4.5l9 5"/></svg>
+              <svg viewBox="0 0 24 24"><path d="m4 6 6 6-6 6m9 0h7"/></svg>
+              <svg><use href="#icon-ai"/></svg>
+            </div>
+          </article>
+        </div>
+      </div>
+    </section>
+    <section id="engines" class="block container centered">
+      <h2>选择你喜欢的 AI。</h2>
+      <p>自动筛选语言模型，识别可用的思考深度。</p>
+      <div class="segments" role="group" aria-label="引擎类型">
+        <button data-engine="api" aria-pressed="true">云端 API</button><button data-engine="cli" aria-pressed="false">CLI 账号授权</button>
+      </div>
+      <div class="engine-panels">
+        <div id="api">
+          <div class="engines"><b>DeepSeek</b><b>通义千问</b><b>智谱 AI</b><b>豆包</b><b>Kimi</b><b>OpenAI 兼容接口</b></div>
+          <p>填写 API Key 即可连接，也可以使用自定义的 OpenAI 兼容接口。</p>
+        </div>
+        <div id="cli" hidden>
+          <div class="engines"><b>Antigravity (Gemini)</b><b>Claude Code</b><b>Codex</b></div>
+          <p>登录后获取实际可用的模型。Antigravity 支持后台常驻，Android 端按需安装对应插件。</p>
+        </div>
+      </div>
+    </section>
+    <section class="block tinted" id="platforms">
+      <div class="container">
+        <h2>在你喜欢的设备上使用。</h2>
+        <div class="platforms">
+          <article>
+            <h3><svg><use href="#icon-windows"/></svg>Windows x64 <small id="windows-version">已发布</small></h3>
+            <p>WebView2 原生内核，支持 Mica 云母、Acrylic 磨砂与自定义壁纸。</p>
+            <a class="pill" id="windows-link" href="./download/files/XXTAssistant-Windows.exe"><svg><use href="#icon-down"/></svg>下载 Windows 版</a>
+            <div class="crop"><div class="console" role="img" aria-label="Windows 控制台界面"></div></div>
+          </article>
+          <article>
+            <h3><svg class="android-icon"><use href="#icon-android"/></svg>Android <small id="android-version">已发布</small></h3>
+            <p>支持 Material Design、Miuix 和 OLED 三种风格，以及实时通知和课程缓存。</p>
+            <a class="pill" id="android-link" href="./download/files/XxtAssistant-Android.apk"><svg><use href="#icon-down"/></svg>下载 Android 版</a>
+            <div class="crop"><div class="sign" role="img" aria-label="Android 签到界面"></div></div>
+          </article>
+          <aside>macOS <span>全力开发中</span></aside><aside>iOS <span>全力开发中</span></aside>
+        </div>
+      </div>
+    </section>
+    <section class="container block">
+      <h2>三步，开始使用。</h2>
+      <ol class="steps">
+        <li><h3>下载安装</h3><p>选择适合设备的安装包，按提示完成安装。</p></li>
+        <li><h3>登录与配置</h3><p>登录学习通账号，再按需填写 API Key 或授权 CLI。</p></li>
+        <li><h3>打开课程</h3><p>进入课程后，工作台自动识别页面。切到签到页可查看历史记录。</p></li>
+      </ol>
+    </section>
+    <section class="container block faq" id="faq">
+      <div><h2>常见问题。</h2><a class="link" href="https://github.com/Seitensaku/XXTAssistant/issues">在 GitHub 上反馈<svg><use href="#icon-arrow"/></svg></a></div>
+      <div>
+        <button class="question-toggle" aria-controls="free" aria-expanded="false">软件免费吗？在哪里下载？</button>
+        <div class="answer" id="free" inert><div>
+          <p>客户端可从本站<a href="./download/">下载中心</a>或 <a href="https://github.com/Seitensaku/XXTAssistant/releases">GitHub Releases</a> 免费下载。第三方 AI 服务可能收取费用，具体以服务商为准。</p>
+        </div></div>
+        <button class="question-toggle" aria-controls="exam" aria-expanded="false">考试可以使用吗？</button>
+        <div class="answer" id="exam" inert><div>
+          <p>Android 端可通过独立的「XXT考试助手」插件使用考试辅助功能。插件通过系统无障碍服务和悬浮窗工作。</p>
+          <p>据开发者说明，截至 2026 年 12 月 21 日，在其使用环境下，规范使用悬浮窗时未发现被学习通监考模式检测到的情况。如学习通版本更新，开发者将第一时间跟进适配。</p>
+          <p class="notice"><strong>免责声明：</strong>因违规使用导致的成绩异常、考试失效或纪律处分等后果，由使用者自行承担。</p>
+        </div></div>
+        <button class="question-toggle" aria-controls="plugins" aria-expanded="false">Android 插件都需要安装吗？</button>
+        <div class="answer" id="plugins" inert><div>
+          <p>不需要。使用 DeepSeek、通义千问、智谱 AI、豆包、Kimi 或自定义 API 接口，安装主程序即可。</p>
+          <p>使用 Antigravity（Gemini）、Claude Code 或 Codex 的 CLI 账号授权时，只需安装对应的插件。使用考试辅助功能则需要安装「XXT考试助手」。所有插件都可以在<a href="./download/">下载中心</a>单独获取。</p>
+        </div></div>
+        <button class="question-toggle" aria-controls="permissions" aria-expanded="false">为什么手机会把考试插件标记为病毒？</button>
+        <div class="answer" id="permissions" inert><div>
+          <p>考试插件需要无障碍服务、悬浮窗和屏幕内容读取等敏感权限。恶意软件也可能滥用这些权限，因此部分安全软件可能发出风险提示。如果你是从官方渠道下载的本软件，相关风险提示可能是由敏感权限触发的误报。</p>
+          <p>项目源代码公开在 <a href="https://github.com/Seitensaku/XXTAssistant">GitHub</a>。欢迎查阅代码，也可以借助 AI 核对权限用途和数据流向。我们希望你能亲自验证，而不必只凭开发者的一句承诺。</p>
+        </div></div>
+        <button class="question-toggle" aria-controls="privacy" aria-expanded="false">我的学习通账号和 API Key 安全吗？</button>
+        <div class="answer" id="privacy" inert><div>
+          <p>你选择保存的学习通账号、密码和 API Key 保留在设备本地。无需登录或调用服务时，凭据不需要提交给任何官方服务器。</p>
+          <p>登录时，学习通账号和密码用于学习通官方身份验证；查询模型或调用 AI 时，API Key 用于向你选择的服务商验证身份。如果你配置了自定义接口，请确认该地址由你信任的服务方运营。</p>
+        </div></div>
+        <button class="question-toggle" aria-controls="apple" aria-expanded="false">支持 macOS 和 iOS 吗？</button>
+        <div class="answer" id="apple" inert><div>
+          <p>我们正在全力开发 macOS 和 iOS 版，期待很快就能在 Mac、iPhone 和 iPad 上与你见面。发布后，你可以第一时间在<a href="./download/">下载中心</a>获取。</p>
+        </div></div>
+      </div>
+    </section>
+    <section class="tinted block centered philosophy">
+      <h2>把时间，留给值得的事。</h2>
+      <p>从今天开始，用自己的节奏学习。</p>
+      <div class="actions"><a class="pill" href="./download/">前往下载中心</a><a class="link" href="https://github.com/Seitensaku/XXTAssistant/releases">GitHub Releases<svg><use href="#icon-external"/></svg></a></div>
+    </section>
   </main>
+  <footer class="container">
+    <div><a class="identity" href="./"><img src="./assets/logo.png?v=314aa68b" alt="">XXT助手</a>
+      <a href="./download/">下载中心</a><a href="https://github.com/Seitensaku/XXTAssistant">GitHub</a><a href="https://github.com/Seitensaku/XXTAssistant/releases">Releases</a><a href="https://github.com/Seitensaku/XXTAssistant/issues">问题反馈</a>
+    </div>
+    <p>本工具仅供学习交流与效率研究使用，请遵守学校及平台相关规定。工具可以提高效率，但不能代替学习本身。</p>
+    <p>本软件的功能仅限中国大陆以外地区发行，中国大陆地区仅限用于计算机软件开发相关的学习与研究。</p>
+    <p>凡因使用本软件导致的课程不及格、成绩异常、账号受限或封禁、纪律处分及其他一切直接或间接后果，均由使用者自行承担全部责任，软件开发者及下载服务提供方概不承担任何法律及连带责任。</p>
+  </footer>
 </body>
 </html>

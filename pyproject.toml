@@ -1,6 +1,6 @@
 [project]
 name = "studystudio-neo"
-version = "2.2.8"
+version = "2.2.9"
 description = "Cross-platform StudyStudio Neo (Pure Python core + Responsive HTML UI + System WebView)"
 readme = "README.md"
 requires-python = ">=3.10"

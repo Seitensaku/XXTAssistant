@@ -1,0 +1,30 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 176 176" fill="none">
+  <defs>
+    <linearGradient id="lid" x2=".86" y2="1">
+      <stop stop-color="#b9bdc4"/><stop offset=".33" stop-color="white"/>
+      <stop offset=".66" stop-color="#f6f7f8"/><stop offset="1" stop-color="#c9cdd3"/>
+    </linearGradient>
+    <linearGradient id="front" x1=".18" y1="0" x2=".87" y2="1">
+      <stop stop-color="#f9f9fa"/><stop offset=".46" stop-color="#dedfe3"/><stop offset="1" stop-color="#a9adb4"/>
+    </linearGradient>
+    <linearGradient id="side" x1="0" y1=".2" x2=".97" y2=".7">
+      <stop stop-color="#84878d"/><stop offset=".3" stop-color="#a3a7ae"/>
+      <stop offset=".96" stop-color="#d7d8dc"/><stop offset="1" stop-color="#b2b5b9"/>
+    </linearGradient>
+    <linearGradient id="band" x1="0" y1="1" x2=".8" y2="0">
+      <stop stop-color="#888c94"/><stop offset=".4" stop-color="#c4c7cf"/><stop offset="1" stop-color="#92979f"/>
+    </linearGradient>
+    <path id="box" d="M16 53Q16 47 22 43.7L82 10.3Q88 7 94 10.3L154 43.7Q160 47 160 53V123Q160 129 154 132.3L94 165.7Q88 169 82 165.7L22 132.3Q16 129 16 123Z"/>
+    <clipPath id="cut"><use href="#box"/></clipPath>
+  </defs>
+  <g clip-path="url(#cut)">
+    <use href="#box" fill="url(#front)"/>
+    <path d="M88 87L160 47V129L88 169Z" fill="url(#side)"/>
+    <path d="M16 47L88 7L160 47L88 87Z" fill="url(#lid)"/>
+    <path d="M16 47L88 87L160 47M88 87V169" stroke="white" stroke-opacity=".7" stroke-width="1.5"/>
+    <path d="M43 62L115 22L133 32L61 72Z" fill="url(#band)"/>
+    <path d="M43 62L61 72V90L58 86L55 87L52 83L49 84L46 80L43 81Z" fill="#b1b4bb"/>
+    <path d="M52 67L124 27" stroke="#6b6d72" opacity=".35"/>
+  </g>
+  <use href="#box" stroke="#93969c" stroke-opacity=".35"/>
+</svg>
