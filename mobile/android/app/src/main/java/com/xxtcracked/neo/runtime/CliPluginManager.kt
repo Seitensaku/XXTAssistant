@@ -38,6 +38,7 @@ data class CliPluginUiState(
     val checkingUpdate: Boolean = false,
     val updateAvailable: Boolean = false,
     val latestVersion: String = "",
+    val downloadUrl: String = "",
     val percent: Int = 0,
     val message: String = "",
 )
@@ -198,6 +199,7 @@ object CliPluginManager {
                 downloading = false,
                 checkingUpdate = false,
                 updateAvailable = if (!installed || upgraded) false else prev.updateAvailable,
+                downloadUrl = if (!installed || upgraded) "" else prev.downloadUrl,
                 message = when {
                     !installed && bundled -> "已内置在主包"
                     !installed -> ""
@@ -268,6 +270,7 @@ object CliPluginManager {
                         checkingUpdate = false,
                         updateAvailable = true,
                         latestVersion = res.latestVersion,
+                        downloadUrl = res.downloadUrl,
                     )
                     _states.value = nextMap
                     AppUpdateChecker.emitWebToast("检测到更新，请点击立即更新")
@@ -289,7 +292,8 @@ object CliPluginManager {
     fun requestDownloadOrInstall(context: Context, target: String) {
         val key = target.trim().lowercase()
         val spec = specs[key] ?: return
-        val resolvedUrl = getSavedUrlForTarget(context, key)
+        val resolvedUrl = _states.value[key]?.downloadUrl?.trim()?.takeIf { it.isNotBlank() }
+            ?: getSavedUrlForTarget(context, key)
         if (resolvedUrl.startsWith("http://", ignoreCase = true) ||
             resolvedUrl.startsWith("https://", ignoreCase = true)
         ) {

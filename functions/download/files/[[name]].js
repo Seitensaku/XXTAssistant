@@ -199,13 +199,16 @@ async function handleVersionsJson(request) {
     if (!Array.isArray(rel.assets)) continue;
     for (const asset of rel.assets) {
       if (!asset || !asset.name) continue;
+      const urlPath = tag
+        ? `/download/files/${encodeURIComponent(tag)}/${encodeURIComponent(asset.name)}`
+        : `/download/files/${encodeURIComponent(asset.name)}`;
       const entry = {
         filename: String(asset.name),
         tag,
         version: ver,
         updated_at: asset.updated_at || rel.published_at || "",
         size: Number(asset.size || 0),
-        url: new URL(`/download/files/${encodeURIComponent(asset.name)}`, request.url).toString(),
+        url: new URL(urlPath, request.url).toString(),
       };
       if (!Object.prototype.hasOwnProperty.call(files, asset.name)) {
         files[asset.name] = entry;
@@ -229,7 +232,9 @@ async function handleVersionsJson(request) {
     status: 200,
     headers: {
       "Content-Type": "application/json; charset=utf-8",
-      "Cache-Control": "public, max-age=180",
+      "Cache-Control": "no-store, no-cache, must-revalidate, max-age=0",
+      "CDN-Cache-Control": "public, max-age=60",
+      Pragma: "no-cache",
       "Access-Control-Allow-Origin": "*",
       "X-Content-Type-Options": "nosniff",
     },
@@ -361,7 +366,14 @@ export async function onRequest(context) {
     );
   }
   respHeaders.set("Accept-Ranges", "bytes");
-  respHeaders.set("Cache-Control", "public, max-age=300");
+  if (decoded.length === 2) {
+    respHeaders.set("Cache-Control", "public, max-age=3600");
+  } else {
+    // Mutable single-segment "latest" URLs must not be cached by Cloudflare's 4h browser TTL floor or browsers.
+    respHeaders.set("Cache-Control", "no-store, no-cache, must-revalidate, max-age=0");
+    respHeaders.set("CDN-Cache-Control", "no-store");
+    respHeaders.set("Pragma", "no-cache");
+  }
   respHeaders.set("X-Content-Type-Options", "nosniff");
 
   for (const h of ["Content-Length", "Content-Range", "ETag", "Last-Modified"]) {
