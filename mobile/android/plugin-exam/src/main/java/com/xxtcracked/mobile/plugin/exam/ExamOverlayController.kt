@@ -129,7 +129,7 @@ object ExamOverlayController {
         ARMED,
     }
 
-    private const val PANEL_DEFAULT_WIDTH_DP = 304
+    private const val PANEL_DEFAULT_WIDTH_DP = 252
     private const val SURFACE_BG_DEFAULT = 0xC816181C.toInt()
     private const val SURFACE_BG_OLED = 0xD20C0D10.toInt()
     private const val SURFACE_BORDER = 0x26FFFFFF
@@ -546,10 +546,10 @@ object ExamOverlayController {
         // 2) Expanded muted translucent dark-glass control bar
         val panel = LinearLayout(ctx).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(ctx, 12), dp(ctx, 10), dp(ctx, 12), dp(ctx, 10))
+            setPadding(dp(ctx, 8), dp(ctx, 7), dp(ctx, 8), dp(ctx, 7))
             background = GradientDrawable().apply {
                 shape = GradientDrawable.RECTANGLE
-                cornerRadius = dpF(ctx, 16)
+                cornerRadius = dpF(ctx, 13)
                 setColor(SURFACE_BG_DEFAULT)
                 setStroke(dp(ctx, 1), SURFACE_BORDER)
             }
@@ -569,13 +569,13 @@ object ExamOverlayController {
             maxLines = 1
             isSingleLine = true
             setTextColor(PILL_TEXT)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
             typeface = Typeface.DEFAULT_BOLD
-            minWidth = dp(ctx, 76)
-            minHeight = dp(ctx, 42)
-            setPadding(dp(ctx, 18), dp(ctx, 8), dp(ctx, 18), dp(ctx, 8))
+            minWidth = dp(ctx, 92)
+            minHeight = dp(ctx, 22)
+            setPadding(dp(ctx, 22), dp(ctx, 2), dp(ctx, 22), dp(ctx, 2))
             background = GradientDrawable().apply {
-                cornerRadius = dpF(ctx, 12)
+                cornerRadius = dpF(ctx, 8)
                 setColor(PILL_BG)
             }
             setOnClickListener {
@@ -586,13 +586,13 @@ object ExamOverlayController {
             LinearLayout.LayoutParams.WRAP_CONTENT,
             LinearLayout.LayoutParams.WRAP_CONTENT,
         ).apply {
-            marginEnd = dp(ctx, 8)
+            marginEnd = dp(ctx, 6)
         })
 
         val titleView = TextView(ctx).apply {
             text = "考试助手"
             setTextColor(PILL_TEXT)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
             typeface = Typeface.DEFAULT_BOLD
         }
         header.addView(titleView, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
@@ -600,10 +600,10 @@ object ExamOverlayController {
         val solvedBadge = TextView(ctx).apply {
             text = "已答 0"
             setTextColor(0xB8FFFFFF.toInt())
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
-            setPadding(dp(ctx, 7), dp(ctx, 2), dp(ctx, 7), dp(ctx, 2))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 9.5f)
+            setPadding(dp(ctx, 5), dp(ctx, 1), dp(ctx, 5), dp(ctx, 1))
             background = GradientDrawable().apply {
-                cornerRadius = dpF(ctx, 10)
+                cornerRadius = dpF(ctx, 8)
                 setColor(0x18FFFFFF)
             }
         }
@@ -611,7 +611,7 @@ object ExamOverlayController {
             LinearLayout.LayoutParams.WRAP_CONTENT,
             LinearLayout.LayoutParams.WRAP_CONTENT,
         ).apply {
-            marginEnd = dp(ctx, 6)
+            marginEnd = dp(ctx, 4)
         })
         solvedBadgeView = solvedBadge
 
@@ -622,7 +622,7 @@ object ExamOverlayController {
         header.addView(closeBtn)
 
         val expandPad = dp(ctx, 14)
-        val expandRightPad = dp(ctx, 12)
+        val expandRightPad = dp(ctx, 10)
         val updateCollapseDelegates = {
             if (collapseBtn.width > 0 && collapseBtn.height > 0) {
                 val hRect = Rect()
@@ -669,7 +669,7 @@ object ExamOverlayController {
         val statusTv = TextView(ctx).apply {
             text = "就绪"
             setTextColor(0xDCE5E7EB.toInt())
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f)
             maxLines = 2
             ellipsize = TextUtils.TruncateAt.END
         }
@@ -677,7 +677,7 @@ object ExamOverlayController {
             dp(ctx, PANEL_DEFAULT_WIDTH_DP),
             LinearLayout.LayoutParams.WRAP_CONTENT,
         ).apply {
-            topMargin = dp(ctx, 6)
+            topMargin = dp(ctx, 4)
         })
         statusTextView = statusTv
 
@@ -685,7 +685,7 @@ object ExamOverlayController {
         val detailTv = TextView(ctx).apply {
             visibility = View.GONE
             setTextColor(0xFFD6A0A0.toInt())
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f)
             maxLines = 2
             ellipsize = TextUtils.TruncateAt.END
         }
@@ -701,9 +701,9 @@ object ExamOverlayController {
         val expSection = LinearLayout(ctx).apply {
             orientation = LinearLayout.VERTICAL
             visibility = View.GONE
-            setPadding(dp(ctx, 8), dp(ctx, 7), dp(ctx, 8), dp(ctx, 7))
+            setPadding(dp(ctx, 6), dp(ctx, 5), dp(ctx, 6), dp(ctx, 5))
             background = GradientDrawable().apply {
-                cornerRadius = dpF(ctx, 10)
+                cornerRadius = dpF(ctx, 8)
                 setColor(0x28000000)
                 setStroke(dp(ctx, 1), 0x1FFFFFFF)
             }
@@ -716,7 +716,7 @@ object ExamOverlayController {
         val expLabelTv = TextView(ctx).apply {
             text = "解题思路"
             setTextColor(0xCCFFFFFF.toInt())
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f)
             typeface = Typeface.DEFAULT_BOLD
         }
         expHeader.addView(expLabelTv, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
@@ -774,9 +774,9 @@ object ExamOverlayController {
 
         expSection.addView(expWebView, LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.MATCH_PARENT,
-            dp(ctx, 220),
+            dp(ctx, 170),
         ).apply {
-            topMargin = dp(ctx, 6)
+            topMargin = dp(ctx, 4)
         })
 
         val applyBtn = TextView(ctx).apply {
@@ -784,11 +784,11 @@ object ExamOverlayController {
             gravity = Gravity.CENTER
             visibility = View.GONE
             setTextColor(0xFFEFF6FF.toInt())
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
             typeface = Typeface.DEFAULT_BOLD
-            setPadding(dp(ctx, 10), dp(ctx, 8), dp(ctx, 10), dp(ctx, 8))
+            setPadding(dp(ctx, 8), dp(ctx, 5), dp(ctx, 8), dp(ctx, 5))
             background = GradientDrawable().apply {
-                cornerRadius = dpF(ctx, 10)
+                cornerRadius = dpF(ctx, 8)
                 setColor(0x473B82F6)
                 setStroke(dp(ctx, 1), 0x7393C5FD)
             }
@@ -800,14 +800,14 @@ object ExamOverlayController {
             LinearLayout.LayoutParams.MATCH_PARENT,
             LinearLayout.LayoutParams.WRAP_CONTENT,
         ).apply {
-            topMargin = dp(ctx, 6)
+            topMargin = dp(ctx, 5)
         })
 
         panel.addView(expSection, LinearLayout.LayoutParams(
             dp(ctx, PANEL_DEFAULT_WIDTH_DP),
             LinearLayout.LayoutParams.WRAP_CONTENT,
         ).apply {
-            topMargin = dp(ctx, 8)
+            topMargin = dp(ctx, 6)
         })
 
         explanationSection = expSection
@@ -837,10 +837,10 @@ object ExamOverlayController {
         btnStop = stopBtn
 
         btnRow.addView(singleBtn, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
-            marginEnd = dp(ctx, 6)
+            marginEnd = dp(ctx, 4)
         })
         btnRow.addView(autoBtn, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
-            marginEnd = dp(ctx, 6)
+            marginEnd = dp(ctx, 4)
         })
         btnRow.addView(stopBtn, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 0.8f))
 
@@ -849,7 +849,7 @@ object ExamOverlayController {
             dp(ctx, PANEL_DEFAULT_WIDTH_DP),
             LinearLayout.LayoutParams.WRAP_CONTENT,
         ).apply {
-            topMargin = dp(ctx, 8)
+            topMargin = dp(ctx, 6)
         })
 
         expandedPanel = panel
@@ -1022,18 +1022,8 @@ object ExamOverlayController {
     }
 
     private fun updateBubblePulse() {
-        val dot = bubbleDotView
-        if (dot == null || isExpanded || isTemporarilyHidden || !currentState.running) {
-            stopBubblePulse()
-            return
-        }
-        if (pulseAnimator?.isRunning == true) return
-        pulseAnimator = ObjectAnimator.ofFloat(dot, View.ALPHA, 1f, 0.45f).apply {
-            duration = 700L
-            repeatMode = ValueAnimator.REVERSE
-            repeatCount = ValueAnimator.INFINITE
-            start()
-        }
+        // Keep the collapsed bubble steady without blinking/pulsing during thinking or solving.
+        stopBubblePulse()
     }
 
     private fun stopBubblePulse() {
@@ -1212,7 +1202,7 @@ object ExamOverlayController {
     private fun computeTargetExplanationWidth(ctx: Context): Int {
         val dm = ctx.resources.displayMetrics
         return if (explanationZoomed) {
-            (dm.widthPixels * 0.88f).toInt().coerceIn(dp(ctx, PANEL_DEFAULT_WIDTH_DP), dp(ctx, 360))
+            (dm.widthPixels * 0.88f).toInt().coerceIn(dp(ctx, PANEL_DEFAULT_WIDTH_DP), dp(ctx, 340))
         } else {
             dp(ctx, PANEL_DEFAULT_WIDTH_DP)
         }
@@ -1221,9 +1211,9 @@ object ExamOverlayController {
     private fun computeTargetExplanationWebHeight(ctx: Context): Int {
         val dm = ctx.resources.displayMetrics
         return if (explanationZoomed) {
-            (dm.heightPixels * 0.55f).toInt().coerceAtLeast(dp(ctx, 260))
+            (dm.heightPixels * 0.50f).toInt().coerceAtLeast(dp(ctx, 240))
         } else {
-            dp(ctx, 220)
+            dp(ctx, 170)
         }
     }
 
@@ -1440,10 +1430,10 @@ object ExamOverlayController {
             maxLines = 1
             isSingleLine = true
             setTextColor(PILL_TEXT)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
-            setPadding(dp(ctx, 8), dp(ctx, 3), dp(ctx, 8), dp(ctx, 3))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f)
+            setPadding(dp(ctx, 6), dp(ctx, 2), dp(ctx, 6), dp(ctx, 2))
             background = GradientDrawable().apply {
-                cornerRadius = dpF(ctx, 8)
+                cornerRadius = dpF(ctx, 7)
                 setColor(PILL_BG)
             }
             setOnClickListener { onClick() }
@@ -1457,11 +1447,11 @@ object ExamOverlayController {
         text = label
         gravity = Gravity.CENTER
         setTextColor(PILL_TEXT)
-        setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+        setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f)
         typeface = Typeface.DEFAULT_BOLD
-        setPadding(dp(ctx, 6), dp(ctx, 8), dp(ctx, 6), dp(ctx, 8))
+        setPadding(dp(ctx, 4), dp(ctx, 5), dp(ctx, 4), dp(ctx, 5))
         background = GradientDrawable().apply {
-            cornerRadius = dpF(ctx, 10)
+            cornerRadius = dpF(ctx, 8)
             setColor(PILL_BG)
         }
         setOnClickListener { onClick() }

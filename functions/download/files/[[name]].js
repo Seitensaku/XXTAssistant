@@ -65,9 +65,188 @@ function buildUpstreamUrl(segments) {
   return "";
 }
 
-async function fetchRecentReleases() {
+function extractSemverFromText(text) {
+  const m = String(text || "").match(/(\d+\.\d+(?:\.\d+)?)/);
+  return m ? m[1] : "";
+}
+
+function extractReleaseVersion(rel) {
+  if (!rel) return "";
+  const fromTag = extractSemverFromText(rel.tag_name);
+  if (fromTag) return fromTag;
+  const fromName = extractSemverFromText(rel.name);
+  if (fromName) return fromName;
+  if (Array.isArray(rel.assets)) {
+    for (const a of rel.assets) {
+      const fromAsset = extractSemverFromText(a && a.name);
+      if (fromAsset) return fromAsset;
+    }
+  }
+  return String(rel.tag_name || "").replace(/^v/i, "");
+}
+
+function compareSemver(a, b) {
+  const isSemver = (v) => /^\d+\.\d+(?:\.\d+)?$/.test(String(v || ""));
+  const aValid = isSemver(a);
+  const bValid = isSemver(b);
+  if (aValid && !bValid) return 1;
+  if (!aValid && bValid) return -1;
+  if (!aValid && !bValid) return String(a || "").localeCompare(String(b || ""));
+  const ap = String(a).split(".").map((n) => parseInt(n, 10) || 0);
+  const bp = String(b).split(".").map((n) => parseInt(n, 10) || 0);
+  const len = Math.max(ap.length, bp.length);
+  for (let i = 0; i < len; i++) {
+    const av = ap[i] || 0;
+    const bv = bp[i] || 0;
+    if (av !== bv) return av > bv ? 1 : -1;
+  }
+  return 0;
+}
+
+function sortFormalReleases(releases) {
+  return (Array.isArray(releases) ? releases : [])
+    .filter((rel) => rel && !rel.draft && !rel.prerelease)
+    .slice()
+    .sort((a, b) => {
+      const cmp = compareSemver(extractReleaseVersion(b), extractReleaseVersion(a));
+      if (cmp !== 0) return cmp;
+      const tb = Date.parse(b.published_at || b.created_at || "") || 0;
+      const ta = Date.parse(a.published_at || a.created_at || "") || 0;
+      return tb - ta;
+    });
+}
+
+function decodeXmlEntities(str) {
+  return String(str || "")
+    .replace(/&amp;/g, "&")
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;/g, "'");
+}
+
+async function fetchRecentReleasesFromWeb() {
+  const baseRepoUrl = `https://github.com/${GITHUB_OWNER}/${GITHUB_REPO}`;
+  const webHeaders = { "User-Agent": "XxtAssistant-DownloadProxy/1.0" };
+  const descriptors = new Map();
+
+  // 1) Resolve /releases/latest redirect to always include the latest tag
+  try {
+    const latestResp = await fetch(`${baseRepoUrl}/releases/latest`, {
+      method: "GET",
+      headers: webHeaders,
+      redirect: "manual",
+    });
+    const loc = latestResp.headers.get("location") || "";
+    const m = loc.match(/\/releases\/tag\/([^/?#]+)/i);
+    if (m) {
+      const tag = decodeURIComponent(m[1]);
+      descriptors.set(tag, { tag, name: tag, updated: "" });
+    }
+  } catch (_) {}
+
+  // 2) Parse releases.atom for recent tags, titles, and timestamps (no API rate limit)
+  try {
+    const atomResp = await fetch(`${baseRepoUrl}/releases.atom`, {
+      method: "GET",
+      headers: webHeaders,
+    });
+    if (atomResp.ok) {
+      const xml = await atomResp.text();
+      const entryRe = /<entry>([\s\S]*?)<\/entry>/gi;
+      const entries = [];
+      let em;
+      while ((em = entryRe.exec(xml)) !== null) {
+        const block = em[1];
+        const linkMatch = block.match(/\/releases\/tag\/([^"'/?#\s]+)/i);
+        if (!linkMatch) continue;
+        const tag = decodeURIComponent(linkMatch[1]);
+        const titleMatch = block.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
+        const updMatch = block.match(/<updated[^>]*>([\s\S]*?)<\/updated>/i);
+        entries.push({
+          tag,
+          name: titleMatch ? decodeXmlEntities(titleMatch[1].trim()) : tag,
+          updated: updMatch ? updMatch[1].trim() : "",
+        });
+      }
+      entries.sort((a, b) => (Date.parse(b.updated || "") || 0) - (Date.parse(a.updated || "") || 0));
+      for (const e of entries) {
+        const existing = descriptors.get(e.tag);
+        if (!existing) {
+          descriptors.set(e.tag, e);
+        } else {
+          if (e.name && existing.name === existing.tag) existing.name = e.name;
+          if (e.updated && !existing.updated) existing.updated = e.updated;
+        }
+      }
+    }
+  } catch (_) {}
+
+  const selected = Array.from(descriptors.values()).slice(0, 5);
+  if (selected.length === 0) return null;
+
+  const dlPrefix = `/${GITHUB_OWNER}/${GITHUB_REPO}/releases/download/`.toLowerCase();
+  const resolved = await Promise.all(
+    selected.map(async (desc) => {
+      try {
+        const expResp = await fetch(
+          `${baseRepoUrl}/releases/expanded_assets/${encodeURIComponent(desc.tag)}`,
+          { method: "GET", headers: webHeaders },
+        );
+        if (!expResp.ok) return null;
+        const html = await expResp.text();
+        const assets = [];
+        const seen = new Set();
+        const liRe = /<li[\s\S]*?<\/li>/gi;
+        let lm;
+        while ((lm = liRe.exec(html)) !== null) {
+          const li = lm[0];
+          const hrefMatch = li.match(/href="([^"]*\/releases\/download\/[^"]+)"/i);
+          if (!hrefMatch) continue;
+          const href = decodeXmlEntities(hrefMatch[1]);
+          if (!href.toLowerCase().includes(dlPrefix)) continue;
+          const parts = href.split("/");
+          const rawName = parts[parts.length - 1].split("?")[0];
+          if (!rawName) continue;
+          let assetName;
+          try {
+            assetName = decodeURIComponent(rawName);
+          } catch (_) {
+            assetName = rawName;
+          }
+          if (seen.has(assetName)) continue;
+          seen.add(assetName);
+          const timeMatch = li.match(/datetime="([^"]+)"/i);
+          assets.push({
+            name: assetName,
+            updated_at: timeMatch ? timeMatch[1] : desc.updated || "",
+            size: 0,
+            browser_download_url: href.startsWith("http") ? href : `https://github.com${href}`,
+          });
+        }
+        return {
+          tag_name: desc.tag,
+          name: desc.name || desc.tag,
+          draft: false,
+          prerelease: false,
+          published_at: desc.updated || "",
+          assets,
+        };
+      } catch (_) {
+        return null;
+      }
+    }),
+  );
+
+  const list = resolved.filter((r) => r && Array.isArray(r.assets) && r.assets.length > 0);
+  return list.length > 0 ? list : null;
+}
+
+async function fetchRecentReleases(env) {
   const apiUrl = `https://api.github.com/repos/${GITHUB_OWNER}/${GITHUB_REPO}/releases?per_page=20`;
-  const cacheKey = new Request(apiUrl, { method: "GET" });
+  const cacheKey = new Request(`https://cache.local/${GITHUB_OWNER}/${GITHUB_REPO}/releases.json`, {
+    method: "GET",
+  });
   const edgeCache = typeof caches !== "undefined" && caches.default ? caches.default : null;
 
   let releases = null;
@@ -83,25 +262,36 @@ async function fetchRecentReleases() {
   }
 
   if (!Array.isArray(releases)) {
-    const apiResp = await fetch(apiUrl, {
-      method: "GET",
-      headers: {
-        "User-Agent": "XxtAssistant-DownloadProxy/1.0",
-        Accept: "application/vnd.github+json",
-      },
-    });
-    if (!apiResp.ok) return null;
-    const text = await apiResp.text();
-    try {
-      releases = JSON.parse(text);
-    } catch (_) {
-      return null;
+    const apiHeaders = {
+      "User-Agent": "XxtAssistant-DownloadProxy/1.0",
+      Accept: "application/vnd.github+json",
+    };
+    const token = env && env.GITHUB_TOKEN ? String(env.GITHUB_TOKEN).trim() : "";
+    if (token) {
+      apiHeaders.Authorization = `Bearer ${token}`;
     }
-    if (edgeCache && Array.isArray(releases)) {
+
+    try {
+      const apiResp = await fetch(apiUrl, { method: "GET", headers: apiHeaders });
+      if (apiResp.ok) {
+        const parsed = await apiResp.json();
+        if (Array.isArray(parsed)) {
+          releases = parsed;
+        }
+      }
+    } catch (_) {
+      releases = null;
+    }
+
+    if (!Array.isArray(releases) || releases.length === 0) {
+      releases = await fetchRecentReleasesFromWeb();
+    }
+
+    if (edgeCache && Array.isArray(releases) && releases.length > 0) {
       try {
         await edgeCache.put(
           cacheKey,
-          new Response(text, {
+          new Response(JSON.stringify(releases), {
             status: 200,
             headers: {
               "Content-Type": "application/json; charset=utf-8",
@@ -140,11 +330,10 @@ function matchAssetForRequest(assets, filename) {
   return assets.find((a) => a && a.name && aliasRegex.test(String(a.name)) && a.browser_download_url) || null;
 }
 
-async function resolveFallbackAsset(filename) {
-  const releases = await fetchRecentReleases();
-  if (!Array.isArray(releases)) return null;
+async function resolveFallbackAsset(filename, env) {
+  const releases = sortFormalReleases(await fetchRecentReleases(env));
   for (const rel of releases) {
-    if (!rel || rel.draft || rel.prerelease || !Array.isArray(rel.assets)) continue;
+    if (!Array.isArray(rel.assets)) continue;
     const match = matchAssetForRequest(rel.assets, filename);
     if (match) {
       return {
@@ -156,10 +345,10 @@ async function resolveFallbackAsset(filename) {
   return null;
 }
 
-async function handleVersionsJson(request) {
+async function handleVersionsJson(request, env) {
   let releases;
   try {
-    releases = await fetchRecentReleases();
+    releases = await fetchRecentReleases(env);
   } catch (err) {
     return new Response(
       JSON.stringify({ ok: false, error: `Failed to fetch releases: ${err && err.message ? err.message : err}` }),
@@ -188,10 +377,9 @@ async function handleVersionsJson(request) {
   let latestVersion = "";
   const files = {};
 
-  for (const rel of releases) {
-    if (!rel || rel.draft || rel.prerelease) continue;
+  for (const rel of sortFormalReleases(releases)) {
     const tag = String(rel.tag_name || "");
-    const ver = tag.replace(/^v/i, "");
+    const ver = extractReleaseVersion(rel);
     if (!latestTag && tag) {
       latestTag = tag;
       latestVersion = ver;
@@ -242,7 +430,7 @@ async function handleVersionsJson(request) {
 }
 
 export async function onRequest(context) {
-  const { request, params } = context;
+  const { request, params, env } = context;
 
   if (request.method !== "GET" && request.method !== "HEAD") {
     return new Response("Method Not Allowed", {
@@ -283,7 +471,7 @@ export async function onRequest(context) {
 
   const filename = decoded[decoded.length - 1];
   if (decoded.length === 1 && filename.toLowerCase() === "versions.json") {
-    return handleVersionsJson(request);
+    return handleVersionsJson(request, env);
   }
   const ext = getAllowedExtension(filename);
   if (!ext) {
@@ -308,7 +496,7 @@ export async function onRequest(context) {
   try {
     const isSingleAlias = decoded.length === 1 && findAliasRegex(filename) !== null;
     if (isSingleAlias) {
-      const resolved = await resolveFallbackAsset(filename);
+      const resolved = await resolveFallbackAsset(filename, env);
       if (resolved) {
         downloadName = resolved.name;
         upstreamResp = await fetch(resolved.url, {
@@ -330,7 +518,7 @@ export async function onRequest(context) {
     // If the latest release didn't re-upload unchanged assets (e.g. plugins), fall back to the
     // most recent formal release that contains this exact filename or matching alias.
     if (upstreamResp.status === 404 && decoded.length === 1) {
-      const fallback = await resolveFallbackAsset(filename);
+      const fallback = await resolveFallbackAsset(filename, env);
       if (fallback) {
         downloadName = fallback.name;
         upstreamResp = await fetch(fallback.url, {
