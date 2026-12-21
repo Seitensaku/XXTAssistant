@@ -146,6 +146,7 @@ const state = {
   agyOrder: [],
   agyGroups: {},
   cliModels: { agy: { order: [], groups: {} }, claude: [], codex: [] },
+  codexDefaults: { model: "", effort: "" },
   cliModelsLoaded: { agy: false, claude: false, codex: false },
   loadingCliModels: { agy: false, claude: false, codex: false },
   agyDaemon: { status: "idle", message: "" },
@@ -157,7 +158,15 @@ const state = {
   solving: false,
   pageMode: { mode: "other", label: "浏览模式", detail: "请进入学习通章节、作业或考试页面" },
   activeAccount: "",
+  accountLoggedIn: false,
+  activeAccountUid: "",
+  activeAccountName: "",
   accountSwitching: false,
+  pendingNewAccountLogin: null,
+  pendingAccountAuthError: null,
+  authErrorRevealTimer: null,
+  authErrorFocusTimer: null,
+  lastAccountProbeAt: 0,
   taskStartedAtMs: 0,
   stopwatchTimer: null,
   cliCheckedOnce: false,
@@ -809,17 +818,21 @@ async function refreshCliModels(target, { silent = false } = {}) {
       if (!silent) showToast(`agy 已刷新 ${(res.order || []).length} 个模型`);
     } else if (target === "codex") {
       const models = Array.isArray(res.models) ? res.models : [];
+      if (res.defaults && typeof res.defaults === "object") {
+        state.codexDefaults = {
+          model: String(res.defaults.model || "").trim(),
+          effort: String(res.defaults.effort || "").trim().toLowerCase(),
+        };
+      }
       state.presets.codex_models = models;
       state.cliModels.codex = models;
-      syncPresetCli(
-        $("cfgCodexModel"),
-        $("cfgCodexEffort"),
+      syncCodexModels(
         models,
         $("cfgCodexModel")?.value || state.config.codex_model || "",
         $("cfgCodexEffort")?.value || state.config.codex_effort || "",
-        "默认（跟随 codex 设置）"
+        { persistIfAutoPicked: true }
       );
-      if (!silent) showToast(`Codex 已刷新 ${Math.max(0, models.filter((m) => m.id).length)} 个模型`);
+      if (!silent) showToast(`Codex 已刷新 ${models.filter((m) => m && m.id).length} 个模型`);
     } else if (target === "claude") {
       const models = Array.isArray(res.models) ? res.models : [];
       state.presets.claude_models = models;
@@ -1124,6 +1137,111 @@ function resolveSelectedAgy() {
   return { model: baseId, effort };
 }
 
+function formatCodexModelLabel(modelId, rawLabel) {
+  const raw = String(rawLabel || "").trim();
+  if (!raw) return String(modelId || "").trim();
+  return raw.replace(/^(GPT-\d+(?:\.\d+)?)-([A-Za-z][A-Za-z0-9._ -]*)$/, "$1 $2");
+}
+
+function getCodexCleanModels(models) {
+  return (Array.isArray(models) ? models : []).filter((m) => m && String(m.id || "").trim());
+}
+
+function resolveCodexModelDisplayLabel(modelId) {
+  const mid = String(modelId || "").trim();
+  if (!mid) return "";
+  const list = getCodexCleanModels(state.cliModels.codex?.length ? state.cliModels.codex : state.presets.codex_models);
+  const found = list.find((m) => String(m.id || "").trim() === mid);
+  return formatCodexModelLabel(mid, found?.label || mid);
+}
+
+function syncCodexEfforts(models, prefEffort, { persistIfAutoPicked = false } = {}) {
+  const modelSel = $("cfgCodexModel");
+  const effortSel = $("cfgCodexEffort");
+  const effRow = effortSel?.closest ? effortSel.closest(".form-row") : null;
+  const cleanModels = getCodexCleanModels(models);
+  const mid = String(modelSel?.value || "").trim();
+  const found = cleanModels.find((p) => String(p.id || "").trim() === mid) || cleanModels[0] || null;
+  const allowed = [];
+  for (const e of (found && Array.isArray(found.efforts) ? found.efforts : [])) {
+    const ef = String(e || "").trim().toLowerCase();
+    if (ef && !allowed.includes(ef)) allowed.push(ef);
+  }
+  if (!allowed.length) {
+    effRow?.classList.add("hidden");
+    if (effortSel) {
+      populateSelect(effortSel, [], "");
+      effortSel.value = "";
+      effortSel.disabled = true;
+    }
+    return "";
+  }
+  effRow?.classList.remove("hidden");
+  let target = String(prefEffort || "").trim().toLowerCase();
+  const cliDefaultEff = String(state.codexDefaults?.effort || "").trim().toLowerCase();
+  const modelDefaultEff = String(found?.default_effort || "").trim().toLowerCase();
+  if (!target || !allowed.includes(target)) {
+    if (cliDefaultEff && allowed.includes(cliDefaultEff)) {
+      target = cliDefaultEff;
+    } else if (modelDefaultEff && allowed.includes(modelDefaultEff)) {
+      target = modelDefaultEff;
+    } else if (allowed.includes("medium")) {
+      target = "medium";
+    } else if (allowed.includes("high")) {
+      target = "high";
+    } else {
+      target = allowed[0];
+    }
+  }
+  if (effortSel) {
+    effortSel.disabled = false;
+    const labels = state.presets.agy_effort_labels || {};
+    const opts = allowed.map((ef) => ({
+      value: ef,
+      label: labels[ef] || ef,
+    }));
+    populateSelect(effortSel, opts, target);
+  }
+  if (persistIfAutoPicked && state.bootstrapped && !state.config.codex_effort && target) {
+    state.config.codex_effort = target;
+    saveConfigQuiet(false).catch(() => {});
+  }
+  return target;
+}
+
+function syncCodexModels(models, selectedModel, selectedEffort, { persistIfAutoPicked = false } = {}) {
+  const modelSel = $("cfgCodexModel");
+  const cleanModels = getCodexCleanModels(models);
+  const opts = cleanModels.map((p) => ({
+    value: String(p.id).trim(),
+    label: formatCodexModelLabel(p.id, p.label),
+  }));
+  const prevModel = String(selectedModel || "").trim();
+  const cliDefaultModel = String(state.codexDefaults?.model || "").trim();
+  let targetModel = "";
+  if (prevModel && cleanModels.some((p) => String(p.id).trim() === prevModel)) {
+    targetModel = prevModel;
+  } else if (cliDefaultModel && cleanModels.some((p) => String(p.id).trim() === cliDefaultModel)) {
+    targetModel = cliDefaultModel;
+  } else if (cleanModels.length) {
+    targetModel = String(cleanModels[0].id).trim();
+  }
+  if (modelSel) {
+    populateSelect(modelSel, opts, targetModel);
+  }
+  const targetEffort = syncCodexEfforts(cleanModels, selectedEffort, { persistIfAutoPicked: false });
+  if (persistIfAutoPicked && state.bootstrapped) {
+    const needSaveModel = !String(state.config.codex_model || "").trim() && !!targetModel;
+    const needSaveEffort = !String(state.config.codex_effort || "").trim() && !!targetEffort;
+    if (needSaveModel || needSaveEffort) {
+      if (needSaveModel) state.config.codex_model = targetModel;
+      if (needSaveEffort) state.config.codex_effort = targetEffort;
+      saveConfigQuiet(false).catch(() => {});
+    }
+  }
+  return { model: targetModel, effort: targetEffort };
+}
+
 function syncPresetCli(modelSel, effortSel, presets, selectedModel, selectedEffort, defaultLabel) {
   const opts = presets.map((p) => ({ value: p.id, label: p.label }));
   if (selectedModel && !presets.some((p) => p.id === selectedModel)) {
@@ -1176,7 +1294,7 @@ function updateAiCardHeaders() {
     $("summaryClaude").textContent = state.config.claude_model || "默认模型";
   }
   if ($("summaryCodex")) {
-    $("summaryCodex").textContent = state.config.codex_model || "默认模型";
+    $("summaryCodex").textContent = resolveCodexModelDisplayLabel(state.config.codex_model) || "未获取";
   }
 }
 
@@ -1207,7 +1325,8 @@ function updateEngineDetail() {
   } else if (p === "Claude Code (Claude)") {
     lbl.textContent = `模型: ${state.config.claude_model || "未获取"} | 思考深度: ${formatEffortDisplay(state.config.claude_effort) || "未获取"}`;
   } else if (p === "Codex (ChatGPT)") {
-    lbl.textContent = `模型: ${state.config.codex_model || "未获取"} | 思考深度: ${formatEffortDisplay(state.config.codex_effort) || "未获取"}`;
+    const codexLbl = resolveCodexModelDisplayLabel(state.config.codex_model) || "未获取";
+    lbl.textContent = `模型: ${codexLbl} | 思考深度: ${formatEffortDisplay(state.config.codex_effort) || "未获取"}`;
   } else {
     lbl.textContent = "使用默认配置";
   }
@@ -1242,6 +1361,176 @@ function setAccountNotice(text, level = "") {
   el.classList.remove("hidden");
 }
 
+function cancelAccountAuthErrorTimers() {
+  if (state.authErrorRevealTimer) {
+    clearTimeout(state.authErrorRevealTimer);
+    state.authErrorRevealTimer = null;
+  }
+  if (state.authErrorFocusTimer) {
+    clearTimeout(state.authErrorFocusTimer);
+    state.authErrorFocusTimer = null;
+  }
+}
+
+function showAccountAddAuthError(text = "密码/账号错误") {
+  const el = $("accountAddAuthError");
+  if (!el) return;
+  el.textContent = text || "密码/账号错误";
+  el.classList.remove("hidden");
+}
+
+function clearAccountAddAuthError() {
+  const el = $("accountAddAuthError");
+  if (!el) return;
+  el.textContent = "";
+  el.classList.add("hidden");
+}
+
+function collapseAccountAddCard() {
+  const card = $("accountAddCard");
+  if (!card) return;
+  card.classList.add("collapsed");
+  const toggleBtn = card.querySelector("[data-ai-toggle]");
+  if (toggleBtn) {
+    toggleBtn.setAttribute("aria-expanded", "false");
+    const body = $(toggleBtn.getAttribute("aria-controls") || "");
+    if (body) body.inert = true;
+  }
+}
+
+function expandAccountAddCard({
+  username,
+  password,
+  remark,
+  focusField = "user",
+  autoFocus = true,
+  scrollIntoView = true,
+} = {}) {
+  const card = $("accountAddCard");
+  if (!card) return;
+  if (card.classList.contains("collapsed")) {
+    card.classList.remove("collapsed");
+    const toggleBtn = card.querySelector("[data-ai-toggle]");
+    if (toggleBtn) {
+      toggleBtn.setAttribute("aria-expanded", "true");
+      const body = $(toggleBtn.getAttribute("aria-controls") || "");
+      if (body) body.inert = false;
+    }
+  }
+  if (username !== undefined && $("cfgAccUser")) $("cfgAccUser").value = username;
+  if (password !== undefined && $("cfgAccPass")) $("cfgAccPass").value = password;
+  if (remark !== undefined && $("cfgAccRemark")) $("cfgAccRemark").value = remark;
+  if (scrollIntoView) {
+    card.scrollIntoView({ behavior: "smooth", block: "nearest" });
+  }
+  if (autoFocus) {
+    setTimeout(() => {
+      try {
+        const targetEl = focusField === "pass" ? $("cfgAccPass") : $("cfgAccUser");
+        if (targetEl) {
+          targetEl.focus();
+          if (focusField === "pass" && typeof targetEl.setSelectionRange === "function") {
+            const len = String(targetEl.value || "").length;
+            targetEl.setSelectionRange(len, len);
+          }
+          if (typeof ensureFocusedInputAboveKeyboard === "function") {
+            ensureFocusedInputAboveKeyboard(targetEl);
+          }
+        }
+      } catch (_) {}
+    }, 180);
+  }
+}
+
+async function probeAccountStatusQuiet() {
+  if (state.accountSwitching) return;
+  const now = Date.now();
+  if (now - (state.lastAccountProbeAt || 0) < 1500) return;
+  state.lastAccountProbeAt = now;
+  try {
+    const res = await api("/api/accounts/probe", "POST", {});
+    if (res && res.ok) {
+      state.activeAccount = res.active_username || "";
+      state.accountLoggedIn = Boolean(res.logged_in || res.active_username);
+      state.activeAccountUid = res.uid || "";
+      state.activeAccountName = res.display_name || "";
+      if (state.activeAccount) {
+        state.config.last_login_username = state.activeAccount;
+      }
+      renderSavedAccounts();
+    }
+  } catch (_) {}
+}
+
+function startAccountAuthErrorRevealSequence() {
+  const err = state.pendingAccountAuthError;
+  if (!err) return;
+  if (Date.now() - (err.at || 0) > 15000) {
+    state.pendingAccountAuthError = null;
+    return;
+  }
+  cancelAccountAuthErrorTimers();
+  state.pendingAccountAuthError = null;
+
+  closeAiSettingsSubView(false);
+  // 先保持卡片收起并回到设置页最顶部展示 0.5 秒，避免抢在页面切换前弹出键盘
+  collapseAccountAddCard();
+  if (err.username !== undefined && $("cfgAccUser")) $("cfgAccUser").value = err.username;
+  if (err.password !== undefined && $("cfgAccPass")) $("cfgAccPass").value = err.password;
+  if (err.remark !== undefined && $("cfgAccRemark")) $("cfgAccRemark").value = err.remark;
+  showAccountAddAuthError("密码/账号错误");
+  setAccountNotice(err.message || "密码/账号错误", "warn");
+
+  const scrollSettingsToTop = () => {
+    try {
+      const tc = document.querySelector("#tab-settings .tab-content") || document.querySelector(".tab-content");
+      if (tc) tc.scrollTop = 0;
+      window.scrollTo(0, 0);
+    } catch (_) {}
+  };
+  scrollSettingsToTop();
+
+  // 0.5 秒后平滑展开「添加新账号」并滚至密码框，待展开动画接近完成后再聚焦弹键盘
+  state.authErrorRevealTimer = setTimeout(() => {
+    state.authErrorRevealTimer = null;
+    expandAccountAddCard({
+      username: err.username,
+      password: err.password,
+      remark: err.remark,
+      focusField: "pass",
+      autoFocus: false,
+      scrollIntoView: true,
+    });
+    showAccountAddAuthError("密码/账号错误");
+    state.authErrorFocusTimer = setTimeout(() => {
+      state.authErrorFocusTimer = null;
+      const passEl = $("cfgAccPass");
+      if (passEl && !$("accountAddCard")?.classList.contains("collapsed")) {
+        try {
+          passEl.focus();
+          if (typeof passEl.setSelectionRange === "function") {
+            const len = String(passEl.value || "").length;
+            passEl.setSelectionRange(len, len);
+          }
+          if (typeof ensureFocusedInputAboveKeyboard === "function") {
+            ensureFocusedInputAboveKeyboard(passEl);
+          }
+        } catch (_) {}
+      }
+    }, 260);
+  }, 500);
+}
+
+window.__neoOnSettingsTabShown = () => {
+  const err = state.pendingAccountAuthError;
+  if (err && Date.now() - (err.at || 0) < 15000) {
+    startAccountAuthErrorRevealSequence();
+    return;
+  }
+  state.pendingAccountAuthError = null;
+  probeAccountStatusQuiet();
+};
+
 function renderSavedAccounts() {
   const badge = $("activeAccountBadge");
   if (badge) {
@@ -1250,6 +1539,11 @@ function renderSavedAccounts() {
       badge.className = "acc-status-pill";
     } else if (state.activeAccount) {
       badge.textContent = `已登录: ${state.activeAccount}`;
+      badge.className = "acc-status-pill logged-in";
+    } else if (state.accountLoggedIn) {
+      badge.textContent = state.activeAccountName
+        ? `已登录: ${state.activeAccountName}`
+        : (state.activeAccountUid ? `已登录 (UID:${state.activeAccountUid})` : "已登录");
       badge.className = "acc-status-pill logged-in";
     } else {
       badge.textContent = "未登录";
@@ -1278,23 +1572,7 @@ function renderSavedAccounts() {
     empty.setAttribute("role", "button");
     empty.tabIndex = 0;
     empty.title = "点击展开添加新账号";
-    const openAddAccountCard = () => {
-      const card = $("accountAddCard");
-      if (!card) return;
-      if (card.classList.contains("collapsed")) {
-        card.classList.remove("collapsed");
-        const toggleBtn = card.querySelector("[data-ai-toggle]");
-        if (toggleBtn) {
-          toggleBtn.setAttribute("aria-expanded", "true");
-          const body = $(toggleBtn.getAttribute("aria-controls") || "");
-          if (body) body.inert = false;
-        }
-      }
-      card.scrollIntoView({ behavior: "smooth", block: "nearest" });
-      setTimeout(() => {
-        try { $("cfgAccUser")?.focus(); } catch (_) {}
-      }, 180);
-    };
+    const openAddAccountCard = () => expandAccountAddCard();
     empty.addEventListener("click", openAddAccountCard);
     empty.addEventListener("keydown", (ev) => {
       if (ev.key === "Enter" || ev.key === " ") {
@@ -1407,6 +1685,9 @@ function handleAccountStateEvent(d) {
   if (!d) return;
   const prevAcc = state.activeAccount || "";
   state.activeAccount = d.active_username || "";
+  state.accountLoggedIn = Boolean(d.logged_in || d.active_username);
+  state.activeAccountUid = d.uid || "";
+  state.activeAccountName = d.display_name || "";
   if (state.activeAccount && state.activeAccount !== prevAcc) {
     state.signSignedIds = {};
   }
@@ -1414,7 +1695,51 @@ function handleAccountStateEvent(d) {
   if (state.activeAccount) {
     state.config.last_login_username = state.activeAccount;
   }
-  if (d.error) {
+  if (d.logged_in && !d.switching) {
+    state.pendingNewAccountLogin = null;
+    state.pendingAccountAuthError = null;
+    cancelAccountAuthErrorTimers();
+    clearAccountAddAuthError();
+  }
+  if (d.auth_error) {
+    const pendingNew = state.pendingNewAccountLogin;
+    const u = String(d.failed_username || pendingNew?.username || "").trim();
+    const p = d.failed_password !== undefined && d.failed_password !== ""
+      ? String(d.failed_password)
+      : String(pendingNew?.password || "");
+    const r = d.failed_remark !== undefined && d.failed_remark !== ""
+      ? String(d.failed_remark)
+      : String(pendingNew?.remark || "");
+    const msg = d.error || "密码/账号错误";
+    if (pendingNew && u && pendingNew.username === u) {
+      state.pendingNewAccountLogin = null;
+      api("/api/accounts/delete", "POST", { username: u })
+        .then((res) => {
+          if (res?.config) {
+            state.config = res.config;
+            renderSavedAccounts();
+          }
+        })
+        .catch(() => {});
+    }
+    state.pendingAccountAuthError = { username: u, password: p, remark: r, message: msg, at: Date.now() };
+    setAccountNotice(msg, "warn");
+    showToast(msg);
+    const isAndroidHost = Boolean(
+      window.AndroidAppUpdateBridge || window.AndroidDebugLogBridge || window.AndroidSubViewBridge
+    );
+    if (isAndroidHost && window.__neoAndroidPanelInteractive !== true) {
+      // Android 当前不在设置页时，等待原生切换完成并触发 window.__neoOnSettingsTabShown() 后再执行分步动画，防止键盘提前弹出
+      renderSavedAccounts();
+      return;
+    }
+    const settingsBtn = document.querySelector('.tab-btn[data-tab="settings"]');
+    if (settingsBtn && !settingsBtn.classList.contains("active")) {
+      settingsBtn.click();
+    } else {
+      startAccountAuthErrorRevealSequence();
+    }
+  } else if (d.error) {
     setAccountNotice(d.error, "warn");
     showToast(d.error);
   } else if (d.notice) {
@@ -1525,18 +1850,13 @@ function applyConfigToUi(cfg) {
 
   $("cfgCodexSource").value = cfg.codex_source || "auto";
   $("cfgCodexPath").value = cfg.codex_path || "codex";
-  const codexList = Array.isArray(state.cliModels.codex) && state.cliModels.codex.length
-    ? state.cliModels.codex
-    : (state.presets.codex_models || []);
-  state.cliModels.codex = codexList;
-  syncPresetCli(
-    $("cfgCodexModel"),
-    $("cfgCodexEffort"),
-    codexList,
-    cfg.codex_model || "",
-    cfg.codex_effort || "",
-    "默认（跟随 codex 设置）"
+  const codexList = getCodexCleanModels(
+    Array.isArray(state.cliModels.codex) && state.cliModels.codex.length
+      ? state.cliModels.codex
+      : (state.presets.codex_models || [])
   );
+  state.cliModels.codex = codexList;
+  syncCodexModels(codexList, cfg.codex_model || "", cfg.codex_effort || "", { persistIfAutoPicked: true });
   syncCliModelVisibility("codex");
 
   syncCustomPathRows();
@@ -2057,12 +2377,15 @@ function bindEvents() {
         void panel.offsetWidth;
         panel.classList.add("active");
       }
-      if (target === "settings" && !state.cliCheckedOnce) {
-        state.cliCheckedOnce = true;
-        for (const t of API_PROVIDER_TARGETS) {
-          const spec = API_PROVIDER_SPECS[t];
-          if (($(spec.keyEl)?.value || "").trim()) {
-            checkApiProviderStatus(t, { preferFlash: false, silent: true });
+      if (target === "settings") {
+        window.__neoOnSettingsTabShown?.();
+        if (!state.cliCheckedOnce) {
+          state.cliCheckedOnce = true;
+          for (const t of API_PROVIDER_TARGETS) {
+            const spec = API_PROVIDER_SPECS[t];
+            if (($(spec.keyEl)?.value || "").trim()) {
+              checkApiProviderStatus(t, { preferFlash: false, silent: true });
+            }
           }
         }
       }
@@ -2115,6 +2438,7 @@ function bindEvents() {
       if (srcModel) {
         srcModel.value = val;
         if (cliTarget === "agy") syncAgyEfforts($("cfgAgyEffort")?.value || "");
+        else if (cliTarget === "codex") syncCodexEfforts(state.cliModels.codex || state.presets.codex_models || [], $("cfgCodexEffort")?.value || "");
         else syncPresetCliEffort(srcModel, $(`cfg${cap}Effort`), state.cliModels[cliTarget] || [], $(`cfg${cap}Effort`)?.value || "", `默认（跟随 ${cliTarget} 设置）`);
       }
       syncCliModelVisibility(cliTarget);
@@ -2177,6 +2501,11 @@ function bindEvents() {
       if (!card) return;
       const willOpen = card.classList.contains("collapsed");
       const cardKey = card.dataset.aiCard || btn.dataset.aiToggle || "";
+      if (!willOpen && cardKey === "account-add") {
+        state.pendingAccountAuthError = null;
+        cancelAccountAuthErrorTimers();
+        clearAccountAddAuthError();
+      }
       if (willOpen && AI_ENGINE_CARD_KEYS.has(cardKey)) {
         document.querySelectorAll(".ai-card[data-ai-card]").forEach((other) => {
           if (other !== card && AI_ENGINE_CARD_KEYS.has(other.dataset.aiCard || "")) {
@@ -2388,6 +2717,11 @@ function bindEvents() {
       showToast("请先输入账号和密码");
       return;
     }
+    const existedBefore = (state.config.saved_accounts || []).some((a) => (a.username || "").trim() === username);
+    state.pendingNewAccountLogin = existedBefore ? null : { username, password, remark };
+    state.pendingAccountAuthError = null;
+    cancelAccountAuthErrorTimers();
+    clearAccountAddAuthError();
     try {
       const res = await api("/api/accounts/save", "POST", { username, password, remark });
       state.config = res.config;
@@ -2402,7 +2736,16 @@ function bindEvents() {
         eyeBtn.querySelector(".pwd-eye-hide")?.classList.add("hidden");
       }
       $("cfgAccRemark").value = "";
-      $("accountAddCard")?.classList.add("collapsed");
+      const addCard = $("accountAddCard");
+      if (addCard) {
+        addCard.classList.add("collapsed");
+        const toggleBtn = addCard.querySelector("[data-ai-toggle]");
+        if (toggleBtn) {
+          toggleBtn.setAttribute("aria-expanded", "false");
+          const body = $(toggleBtn.getAttribute("aria-controls") || "");
+          if (body) body.inert = true;
+        }
+      }
       renderSavedAccounts();
       showToast(`已保存账号 ${username}，正在自动登录...`);
       await handleSwitchAccount(username);
@@ -2610,12 +2953,9 @@ function bindEvents() {
     saveConfigQuiet(false);
   };
   $("cfgCodexModel").onchange = () => {
-    syncPresetCliEffort(
-      $("cfgCodexModel"),
-      $("cfgCodexEffort"),
+    syncCodexEfforts(
       state.cliModels.codex || state.presets.codex_models || [],
-      $("cfgCodexEffort").value,
-      "默认（跟随 codex 设置）"
+      $("cfgCodexEffort").value
     );
     syncCliModelVisibility("codex");
     syncActiveAiSelectCard();
@@ -2860,27 +3200,31 @@ function openFluentFlyout(sel, trigger, syncLabel) {
 
   document.body.appendChild(flyout);
 
-  // 智能定位：默认在触发框下方，底部空间不足时自动向上翻开
+  // 智能定位：严格按视口可用空间限制宽高，避免窄屏或极矮视口越界
+  const margin = 8;
   const rect = trigger.getBoundingClientRect();
   const flyHeight = Math.min(260, flyout.scrollHeight + 2);
-  const spaceBelow = window.innerHeight - rect.bottom - 10;
-  const spaceAbove = rect.top - 10;
+  const spaceBelow = Math.max(0, window.innerHeight - rect.bottom - margin - 4);
+  const spaceAbove = Math.max(0, rect.top - margin - 4);
   const flipUp = spaceBelow < flyHeight && spaceAbove > spaceBelow;
 
-  const width = Math.max(rect.width, 160);
-  const left = Math.max(8, Math.min(rect.left, window.innerWidth - width - 8));
+  const maxViewportWidth = Math.max(120, window.innerWidth - margin * 2);
+  const width = Math.min(maxViewportWidth, Math.max(rect.width, Math.min(160, maxViewportWidth)));
+  const left = Math.max(margin, Math.min(rect.left, window.innerWidth - width - margin));
   flyout.style.width = `${width}px`;
   flyout.style.left = `${left}px`;
 
   if (flipUp) {
     flyout.classList.add("flip-up");
-    const bottomOffset = window.innerHeight - rect.top + 4;
-    flyout.style.bottom = `${Math.max(8, bottomOffset)}px`;
-    flyout.style.maxHeight = `${Math.max(110, Math.min(260, spaceAbove - 4))}px`;
+    const bottomOffset = Math.max(margin, window.innerHeight - rect.top + 4);
+    const maxAvail = Math.max(36, window.innerHeight - bottomOffset - margin);
+    flyout.style.bottom = `${bottomOffset}px`;
+    flyout.style.maxHeight = `${Math.min(260, maxAvail)}px`;
   } else {
-    const topOffset = rect.bottom + 4;
-    flyout.style.top = `${Math.max(8, topOffset)}px`;
-    flyout.style.maxHeight = `${Math.max(110, Math.min(260, spaceBelow - 4))}px`;
+    const topOffset = Math.max(margin, rect.bottom + 4);
+    const maxAvail = Math.max(36, window.innerHeight - topOffset - margin);
+    flyout.style.top = `${topOffset}px`;
+    flyout.style.maxHeight = `${Math.min(260, maxAvail)}px`;
   }
 
   trigger.classList.add("open");
@@ -2931,6 +3275,7 @@ function openFluentFlyout(sel, trigger, syncLabel) {
   };
 
   document.addEventListener("mousedown", onDocMouseDown, true);
+  document.addEventListener("touchstart", onDocMouseDown, { capture: true, passive: true });
   document.addEventListener("keydown", onKeyDown, true);
   window.addEventListener("resize", onScrollOrResize);
   document.addEventListener("scroll", onScrollOrResize, true);
@@ -2941,6 +3286,7 @@ function openFluentFlyout(sel, trigger, syncLabel) {
     trigger,
     cleanup: () => {
       document.removeEventListener("mousedown", onDocMouseDown, true);
+      document.removeEventListener("touchstart", onDocMouseDown, true);
       document.removeEventListener("keydown", onKeyDown, true);
       window.removeEventListener("resize", onScrollOrResize);
       document.removeEventListener("scroll", onScrollOrResize, true);
@@ -5391,6 +5737,92 @@ function bindOnboardingEvents() {
   $("btnReplayOnboarding")?.addEventListener("click", () => openOnboarding());
 }
 
+function getLocalDateKey() {
+  const now = new Date();
+  const y = now.getFullYear();
+  const m = String(now.getMonth() + 1).padStart(2, "0");
+  const d = String(now.getDate()).padStart(2, "0");
+  return `${y}-${m}-${d}`;
+}
+
+const WIN_UPDATE_STORAGE = {
+  lastAutoDate: "xxt_win_update_last_auto_date",
+  ignoredVer: "xxt_win_update_ignored_ver",
+  tempIgnoredDate: "xxt_win_update_temp_ignored_date",
+};
+
+let desktopUpdateModalBound = false;
+let desktopPendingUpdateVersion = "";
+
+function closeDesktopUpdateModal() {
+  const modal = $("modalDesktopUpdate");
+  if (modal) modal.classList.add("hidden");
+}
+
+function openDesktopUpdateModal(info) {
+  const modal = $("modalDesktopUpdate");
+  const list = $("desktopUpdateList");
+  if (!modal || !list || !info) return;
+
+  const curVer = String(info.current_version || "").trim() || "?";
+  const latestVer = String(info.latest_version || "").trim() || "?";
+  const downloadUrl = String(info.download_url || "").trim();
+  desktopPendingUpdateVersion = latestVer;
+
+  list.innerHTML = "";
+  const row = document.createElement("div");
+  row.className = "update-item-row";
+
+  const meta = document.createElement("div");
+  meta.className = "update-item-meta";
+  const nameEl = document.createElement("div");
+  nameEl.className = "update-item-name";
+  nameEl.textContent = "XXT助手 Windows 主程序";
+  const verEl = document.createElement("div");
+  verEl.className = "update-item-ver";
+  verEl.textContent = `当前 v${curVer} → 最新 v${latestVer}`;
+  meta.appendChild(nameEl);
+  meta.appendChild(verEl);
+
+  const actBtn = document.createElement("button");
+  actBtn.type = "button";
+  actBtn.className = "btn btn-sm btn-primary";
+  actBtn.textContent = "立即更新";
+  actBtn.addEventListener("click", async () => {
+    try {
+      await api("/api/app/open-update-download", "POST", { url: downloadUrl });
+      showToast("已在浏览器打开下载链接，下载完成后请运行安装程序");
+    } catch (_) {
+      showToast("打开下载链接失败，请稍后重试");
+    }
+  });
+
+  row.appendChild(meta);
+  row.appendChild(actBtn);
+  list.appendChild(row);
+
+  if (!desktopUpdateModalBound) {
+    desktopUpdateModalBound = true;
+    $("btnDesktopUpdateClose")?.addEventListener("click", () => closeDesktopUpdateModal());
+    $("btnDesktopUpdateIgnoreVersion")?.addEventListener("click", () => {
+      try {
+        if (desktopPendingUpdateVersion) {
+          localStorage.setItem(WIN_UPDATE_STORAGE.ignoredVer, desktopPendingUpdateVersion);
+        }
+      } catch (_) {}
+      closeDesktopUpdateModal();
+    });
+    $("btnDesktopUpdateIgnoreToday")?.addEventListener("click", () => {
+      try {
+        localStorage.setItem(WIN_UPDATE_STORAGE.tempIgnoredDate, getLocalDateKey());
+      } catch (_) {}
+      closeDesktopUpdateModal();
+    });
+  }
+
+  modal.classList.remove("hidden");
+}
+
 function initDesktopUpdateButton(supported) {
   if (!supported || window.AndroidAppUpdateBridge || window.AndroidDebugLogBridge) {
     return;
@@ -5410,76 +5842,233 @@ function initDesktopUpdateButton(supported) {
     footerRow.appendChild(btn);
   }
 
-  const updState = {
-    checking: false,
-    updateAvailable: false,
-    downloadUrl: "",
-  };
+  let checking = false;
   const renderBtn = () => {
-    if (updState.checking) {
-      btn.disabled = true;
-      btn.classList.remove("btn-primary");
-      btn.textContent = "检查中...";
-    } else if (updState.updateAvailable) {
-      btn.disabled = false;
-      btn.classList.add("btn-primary");
-      btn.textContent = "立即更新";
-    } else {
-      btn.disabled = false;
-      btn.classList.remove("btn-primary");
-      btn.textContent = "检查更新";
-    }
+    btn.disabled = checking;
+    btn.classList.remove("btn-primary");
+    btn.textContent = checking ? "检查中..." : "检查更新";
   };
   renderBtn();
 
   btn.addEventListener("click", async () => {
-    if (updState.checking) return;
-    if (updState.updateAvailable) {
-      try {
-        await api("/api/app/open-update-download", "POST", {
-          url: updState.downloadUrl || "",
-        });
-        showToast("已在浏览器打开下载链接，下载完成后请运行安装程序");
-      } catch (e) {
-        showToast("打开下载链接失败，请稍后重试");
-      }
-      return;
-    }
-
-    updState.checking = true;
+    if (checking) return;
+    checking = true;
     renderBtn();
     try {
       const res = await api("/api/app/check-update", "POST", {});
       if (res && res.ok && res.update_available) {
-        updState.checking = false;
-        updState.updateAvailable = true;
-        updState.downloadUrl = String(res.download_url || "");
-        renderBtn();
-        showToast("检测到更新，请点击立即更新");
+        openDesktopUpdateModal(res);
       } else if (res && res.ok) {
-        updState.checking = false;
-        updState.updateAvailable = false;
-        renderBtn();
         showToast("当前已是最新版本");
       } else {
-        updState.checking = false;
-        updState.updateAvailable = false;
-        renderBtn();
         showToast("检查更新失败，请稍后重试");
       }
     } catch (_) {
-      updState.checking = false;
-      updState.updateAvailable = false;
-      renderBtn();
       showToast("检查更新失败，请稍后重试");
+    } finally {
+      checking = false;
+      renderBtn();
     }
   });
+
+  // Daily first-launch silent update check for Windows
+  setTimeout(async () => {
+    const today = getLocalDateKey();
+    let lastAuto = "";
+    let tempIgnored = "";
+    let ignoredVer = "";
+    try {
+      lastAuto = localStorage.getItem(WIN_UPDATE_STORAGE.lastAutoDate) || "";
+      tempIgnored = localStorage.getItem(WIN_UPDATE_STORAGE.tempIgnoredDate) || "";
+      ignoredVer = localStorage.getItem(WIN_UPDATE_STORAGE.ignoredVer) || "";
+    } catch (_) {}
+    if (lastAuto === today) return;
+    if (tempIgnored === today) {
+      try { localStorage.setItem(WIN_UPDATE_STORAGE.lastAutoDate, today); } catch (_) {}
+      return;
+    }
+    try {
+      const res = await api("/api/app/check-update", "POST", {});
+      if (res && res.ok) {
+        try { localStorage.setItem(WIN_UPDATE_STORAGE.lastAutoDate, today); } catch (_) {}
+        const latestVer = String(res.latest_version || "").trim();
+        if (res.update_available && (!latestVer || latestVer !== ignoredVer)) {
+          openDesktopUpdateModal(res);
+        }
+      }
+    } catch (_) {}
+  }, 1500);
+}
+
+const androidImeState = {
+  androidImeDp: 0,
+  focusedEl: null,
+  paddedContainer: null,
+  origPaddingBottom: "",
+  clearTimer: null,
+};
+
+function isAndroidKeyboardEnv() {
+  return Boolean(
+    window.AndroidAppUpdateBridge ||
+    window.AndroidDebugLogBridge ||
+    window.AndroidSubViewBridge ||
+    /Android/i.test(navigator.userAgent || "")
+  );
+}
+
+function isEditableInput(el) {
+  if (!el || el.nodeType !== 1) return false;
+  if (el.isContentEditable) return true;
+  const tag = (el.tagName || "").toUpperCase();
+  if (tag === "TEXTAREA") return true;
+  if (tag === "INPUT") {
+    const t = String(el.type || "text").toLowerCase();
+    return !["checkbox", "radio", "button", "submit", "reset", "file", "hidden", "range", "color"].includes(t);
+  }
+  return false;
+}
+
+function findScrollContainerForInput(el) {
+  let node = el?.parentElement || null;
+  while (node && node !== document.body && node !== document.documentElement) {
+    try {
+      const st = window.getComputedStyle(node);
+      const oy = st ? st.overflowY : "";
+      if ((oy === "auto" || oy === "scroll") && node.scrollHeight >= node.clientHeight) {
+        return node;
+      }
+    } catch (_) {}
+    node = node.parentElement;
+  }
+  return (
+    el?.closest?.(".tab-content") ||
+    document.querySelector(".tab-content") ||
+    document.scrollingElement ||
+    document.documentElement
+  );
+}
+
+function restoreAndroidImePadding() {
+  const c = androidImeState.paddedContainer;
+  if (c) {
+    c.style.paddingBottom = androidImeState.origPaddingBottom || "";
+    androidImeState.paddedContainer = null;
+    androidImeState.origPaddingBottom = "";
+  }
+}
+
+function ensureFocusedInputAboveKeyboard(el) {
+  if (!isAndroidKeyboardEnv() || !el || !isEditableInput(el)) return;
+  if (window.__neoAndroidPanelInteractive === false) return;
+  const container = findScrollContainerForInput(el);
+  if (!container) return;
+
+  const extraPad = Math.max(180, Math.round((androidImeState.androidImeDp || 0) * 0.65));
+  if (androidImeState.paddedContainer !== container) {
+    restoreAndroidImePadding();
+    androidImeState.paddedContainer = container;
+    androidImeState.origPaddingBottom = container.style.paddingBottom || "";
+  }
+  const curPad = parseFloat(container.style.paddingBottom || "0") || 0;
+  if (curPad < extraPad) {
+    container.style.paddingBottom = `${extraPad}px`;
+  }
+
+  try {
+    const vv = window.visualViewport;
+    const visibleTop = (vv ? vv.offsetTop : 0) + 12;
+    const visibleBottom = Math.min(window.innerHeight, vv ? (vv.offsetTop + vv.height) : window.innerHeight) - 24;
+    const targetBlock = el.closest?.(".form-row") || el;
+    const rect = targetBlock.getBoundingClientRect();
+    if (rect.bottom > visibleBottom) {
+      const delta = rect.bottom - visibleBottom + 16;
+      const maxUp = Math.max(0, rect.top - visibleTop);
+      const scrollByPx = Math.min(delta, maxUp > 0 ? maxUp : delta);
+      if (typeof container.scrollBy === "function") {
+        container.scrollBy({ top: scrollByPx, behavior: "smooth" });
+      } else {
+        container.scrollTop += scrollByPx;
+      }
+    } else if (rect.top < visibleTop) {
+      const delta = rect.top - visibleTop - 12;
+      if (typeof container.scrollBy === "function") {
+        container.scrollBy({ top: delta, behavior: "smooth" });
+      } else {
+        container.scrollTop += delta;
+      }
+    }
+  } catch (_) {}
+}
+
+function initAndroidKeyboardAvoidance() {
+  if (!isAndroidKeyboardEnv()) return;
+
+  window.__neoOnAndroidImeChanged = (imeDp) => {
+    const nextDp = Math.max(0, Number(imeDp) || 0);
+    androidImeState.androidImeDp = nextDp;
+    if (nextDp > 0 && androidImeState.focusedEl && isEditableInput(androidImeState.focusedEl)) {
+      if (androidImeState.clearTimer) {
+        clearTimeout(androidImeState.clearTimer);
+        androidImeState.clearTimer = null;
+      }
+      setTimeout(() => ensureFocusedInputAboveKeyboard(androidImeState.focusedEl), 40);
+      setTimeout(() => ensureFocusedInputAboveKeyboard(androidImeState.focusedEl), 200);
+    } else if (nextDp === 0) {
+      if (androidImeState.clearTimer) clearTimeout(androidImeState.clearTimer);
+      androidImeState.clearTimer = setTimeout(() => {
+        androidImeState.clearTimer = null;
+        if (androidImeState.androidImeDp === 0 && !isEditableInput(document.activeElement)) {
+          restoreAndroidImePadding();
+        }
+      }, 120);
+    }
+  };
+
+  document.addEventListener("focusin", (e) => {
+    if (!isEditableInput(e.target)) return;
+    if (androidImeState.clearTimer) {
+      clearTimeout(androidImeState.clearTimer);
+      androidImeState.clearTimer = null;
+    }
+    androidImeState.focusedEl = e.target;
+    setTimeout(() => {
+      if (androidImeState.focusedEl === e.target) ensureFocusedInputAboveKeyboard(e.target);
+    }, 80);
+    setTimeout(() => {
+      if (androidImeState.focusedEl === e.target) ensureFocusedInputAboveKeyboard(e.target);
+    }, 320);
+  });
+
+  document.addEventListener("focusout", () => {
+    if (androidImeState.clearTimer) clearTimeout(androidImeState.clearTimer);
+    androidImeState.clearTimer = setTimeout(() => {
+      androidImeState.clearTimer = null;
+      if (isEditableInput(document.activeElement)) {
+        androidImeState.focusedEl = document.activeElement;
+        return;
+      }
+      androidImeState.focusedEl = null;
+      if (androidImeState.androidImeDp === 0) {
+        restoreAndroidImePadding();
+      }
+    }, 220);
+  });
+
+  if (window.visualViewport && typeof window.visualViewport.addEventListener === "function") {
+    window.visualViewport.addEventListener("resize", () => {
+      if (androidImeState.focusedEl && isEditableInput(androidImeState.focusedEl)) {
+        ensureFocusedInputAboveKeyboard(androidImeState.focusedEl);
+      }
+    });
+  }
 }
 
 async function init() {
   applyTheme();
   syncActionButtonsVisibility();
   enhanceFluentSelects();
+  initAndroidKeyboardAvoidance();
   bindEvents();
   bindSignEvents();
   bindOnboardingEvents();
@@ -5500,10 +6089,16 @@ async function init() {
       kimi: { ...(presetProfiles.kimi || {}), ...(serverCachedProfiles.kimi || {}) },
       custom: { ...(presetProfiles.custom || {}), ...(serverCachedProfiles.custom || {}) },
     };
+    state.codexDefaults = (state.presets.codex_defaults && typeof state.presets.codex_defaults === "object")
+      ? {
+          model: String(state.presets.codex_defaults.model || "").trim(),
+          effort: String(state.presets.codex_defaults.effort || "").trim().toLowerCase(),
+        }
+      : { model: "", effort: "" };
     state.cliModels = {
       agy: { order: state.presets.agy_order || [], groups: state.presets.agy_groups || {} },
       claude: Array.isArray(state.presets.claude_models) ? state.presets.claude_models : [],
-      codex: Array.isArray(state.presets.codex_models) ? state.presets.codex_models : [],
+      codex: getCodexCleanModels(state.presets.codex_models),
     };
     state.agyDaemon = data.agy_daemon || { status: "idle", message: "" };
     state.portableClis = data.portable_clis || {};
@@ -5520,6 +6115,9 @@ async function init() {
       }
     }
     state.activeAccount = data.active_account || "";
+    state.accountLoggedIn = Boolean(data.account_logged_in || data.active_account);
+    state.activeAccountUid = data.active_account_uid || "";
+    state.activeAccountName = data.active_account_name || "";
     state.browserMuted = typeof data.browser_muted === "boolean"
       ? data.browser_muted
       : !!data.config.browser_muted;
@@ -5554,6 +6152,18 @@ async function init() {
 
     applyConfigToUi(data.config);
     state.bootstrapped = true;
+    // 若已加载 Codex 模型列表且尚未保存过 Codex 模型/思考深度，持久化首次自动选中的默认值
+    if ((state.cliModels.codex || []).length > 0) {
+      const autoCodexModel = String($("cfgCodexModel")?.value || "").trim();
+      const autoCodexEffort = String($("cfgCodexEffort")?.value || "").trim();
+      const needSaveCodexModel = !String(state.config.codex_model || "").trim() && !!autoCodexModel;
+      const needSaveCodexEffort = !String(state.config.codex_effort || "").trim() && !!autoCodexEffort;
+      if (needSaveCodexModel || needSaveCodexEffort) {
+        if (needSaveCodexModel) state.config.codex_model = autoCodexModel;
+        if (needSaveCodexEffort) state.config.codex_effort = autoCodexEffort;
+        saveConfigQuiet(false).catch(() => {});
+      }
+    }
     for (const t of ["agy", "claude", "codex"]) {
       const h = state.cliAuthHints[t];
       const hasCached = t === "agy"

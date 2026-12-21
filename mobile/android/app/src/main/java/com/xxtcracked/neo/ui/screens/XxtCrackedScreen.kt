@@ -25,6 +25,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
@@ -96,11 +97,13 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.xxtcracked.neo.R
 import com.xxtcracked.neo.runtime.AndroidCameraQrManager
+import com.xxtcracked.neo.runtime.AppUpdateChecker
 import com.xxtcracked.neo.runtime.CliPluginManager
 import com.xxtcracked.neo.runtime.DebugLogExporter
 import com.xxtcracked.neo.runtime.ExamPluginLauncher
 import com.xxtcracked.neo.runtime.PythonBackendManager
 import com.xxtcracked.neo.ui.components.AppTab
+import com.xxtcracked.neo.ui.components.AppUpdateSummaryDialog
 import com.xxtcracked.neo.ui.components.BingMapPickerSheet
 import com.xxtcracked.neo.ui.components.CliPluginInstallDialog
 import com.xxtcracked.neo.ui.components.GeminiStatusPill
@@ -146,6 +149,7 @@ fun XxtCrackedScreen(
     val webModalOpen by PythonBackendManager.webModalOpen.collectAsState()
     val webSubViewOpen by PythonBackendManager.webSubViewOpen.collectAsState()
     val pluginDialogTarget by CliPluginManager.installDialogTarget.collectAsState()
+    val updateDialogState by AppUpdateChecker.updateDialogState.collectAsState()
     val cameraQrState by AndroidCameraQrManager.uiState.collectAsState()
     val browserModeFlow = remember { PythonBackendManager.chaoxingController?.browserMode }
     val browserMode by (browserModeFlow?.collectAsState() ?: remember { mutableStateOf(ChaoxingBrowserMode.DESKTOP) })
@@ -170,6 +174,8 @@ fun XxtCrackedScreen(
     }
 
     val studyV2State = rememberStudyV2StateHolder()
+    val imeBottomPx = WindowInsets.ime.getBottom(LocalDensity.current)
+    val imeVisible = imeBottomPx > 0
 
     var activeTabKey by rememberSaveable { mutableStateOf(AppTab.STUDY.key) }
     val activeTab = AppTab.fromKey(activeTabKey)
@@ -233,6 +239,14 @@ fun XxtCrackedScreen(
                     snackbarHostState.showSnackbar(
                         if (user.isNotBlank()) "已切换至账号 $user，正在刷新课程" else "账号切换完成，正在刷新课程",
                     )
+                }
+                payload.startsWith("auth_error:") -> {
+                    val err = payload.removePrefix("auth_error:").trim().ifBlank { "账号或密码错误，请核对后重试" }
+                    studyV2State.onAccountSwitchFailed()
+                    studyConsoleExpanded = false
+                    PythonBackendManager.setWebSubViewOpen(false)
+                    activeTabKey = AppTab.SETTINGS.key
+                    snackbarHostState.showSnackbar(err)
                 }
                 payload.startsWith("fail:") -> {
                     val err = payload.removePrefix("fail:").trim().ifBlank { "账号切换失败" }
@@ -606,7 +620,7 @@ fun XxtCrackedScreen(
                 liveState = liveState,
                 showLiveUpdatePromoPrompt = showLiveUpdatePromoPrompt,
                 onboardingFullscreen = onboardingFullscreen,
-                dialogOverlayOpen = showBingMap || oauthUrl != null || pluginDialogTarget != null,
+                dialogOverlayOpen = showBingMap || oauthUrl != null || pluginDialogTarget != null || updateDialogState.visible,
                 onRequestLiveUpdatePermission = onRequestLiveUpdatePermission,
                 onExportLogs = onShareLogs,
                 onGoToAccountSettings = { selectTab(AppTab.SETTINGS) },
@@ -724,7 +738,7 @@ fun XxtCrackedScreen(
                 },
                 snackbarHost = { SnackbarHost(snackbarHostState) },
                 bottomBar = {
-                    if (!onboardingFullscreen) {
+                    if (!onboardingFullscreen && !imeVisible) {
                         ModalScrimLockContainer(locked = webModalOpen) {
                             NavigationBar(
                                 containerColor = MaterialTheme.colorScheme.surfaceContainer,
@@ -768,6 +782,23 @@ fun XxtCrackedScreen(
         CliPluginInstallDialog(
             target = target,
             onDismiss = { CliPluginManager.dismissInstallDialog() },
+        )
+    }
+
+    LaunchedEffect(uiUrl, onboardingFullscreen) {
+        if (uiUrl.isNotBlank() && !onboardingFullscreen) {
+            kotlinx.coroutines.delay(1200L)
+            AppUpdateChecker.checkAllInstalledUpdates(context, isAutoDaily = true)
+        }
+    }
+
+    if (updateDialogState.visible) {
+        AppUpdateSummaryDialog(
+            items = updateDialogState.items,
+            onUpdateItem = { item -> AppUpdateChecker.openUpdateItemDownload(context, item) },
+            onIgnoreForever = { AppUpdateChecker.ignoreCurrentUpdateVersion(context) },
+            onIgnoreToday = { AppUpdateChecker.temporarilyIgnoreToday(context) },
+            onDismiss = { AppUpdateChecker.dismissUpdateDialog() },
         )
     }
 

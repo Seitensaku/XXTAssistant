@@ -24,6 +24,7 @@ import webbrowser
 import zlib
 from dataclasses import dataclass
 from typing import Any
+from urllib.parse import unquote
 
 from .ai_engine import provider_needs_screenshots, run_ai_inference
 from .config import get_auto_login_credentials, load_config, set_last_login_account
@@ -279,6 +280,37 @@ class NullBrowserBridge(BrowserBridge):
         raise RuntimeError("当前运行在纯网页模式（--web-only），未挂载内置系统 WebView。")
 
 
+_CREDENTIAL_ERROR_KEYWORDS = (
+    "用户名或密码",
+    "账号或密码",
+    "帐号或密码",
+    "手机号或密码",
+    "登录名或密码",
+    "密码错误",
+    "密码不正确",
+    "密码有误",
+    "账号不存在",
+    "帐号不存在",
+    "用户不存在",
+    "该用户不存在",
+    "手机号未注册",
+    "未注册",
+    "手机号格式",
+    "账号格式",
+    "密码不能为空",
+    "用户名不能为空",
+    "账号不能为空",
+)
+
+
+def is_chaoxing_credential_error(err_msg: str) -> bool:
+    """Return True if a Chaoxing login error indicates wrong username/password (not CAPTCHA/slider)."""
+    text = str(err_msg or "").strip()
+    if not text:
+        return False
+    return any(kw in text for kw in _CREDENTIAL_ERROR_KEYWORDS)
+
+
 class PipelineController:
     """Coordinates mode detection, auto-login, exam/homework solving (with live timer), and chapter auto-runner."""
 
@@ -295,6 +327,9 @@ class PipelineController:
         self._startup_course_running = False
         self._switching_account = False
         self._active_username = ""
+        self._logged_in = False
+        self._active_uid = ""
+        self._active_display_name = ""
         self._current_url = CHAOXING_HOME_URL
         self._page_mode: dict[str, Any] = {
             "mode": "other",
@@ -541,26 +576,113 @@ class PipelineController:
         with self._lock:
             return self._active_username
 
+    def _extract_cookie_account_info(self) -> tuple[str, str]:
+        """Read (_uid/UID, __neo_cx_user) directly from browser cookies."""
+        uid = ""
+        tracked = ""
+        try:
+            cookies = self.bridge.get_chaoxing_cookies(timeout=2.5) or []
+        except Exception:
+            cookies = []
+        for item in cookies:
+            if not isinstance(item, dict):
+                continue
+            name = str(item.get("name") or "").strip()
+            val = str(item.get("value") or "").strip()
+            if not val:
+                continue
+            if name in ("_uid", "UID") and not uid:
+                uid = val
+            elif name == "__neo_cx_user" and not tracked:
+                try:
+                    tracked = unquote(val).strip()
+                except Exception:
+                    tracked = val
+        return uid, tracked
+
+    def _sync_account_from_cookies(self) -> bool:
+        """Fast cookie-only sync so bootstrap knows if a Chaoxing session is already logged in."""
+        cur_url = (self.bridge.get_url() or self._current_url or "").lower()
+        if "passport2.chaoxing.com" in cur_url and ("/login" in cur_url or "/mlogin" in cur_url):
+            return False
+        cookie_uid, cookie_tracked = self._extract_cookie_account_info()
+        if not cookie_uid:
+            return False
+        cfg = load_config()
+        with self._lock:
+            self._logged_in = True
+            self._active_uid = cookie_uid
+            if not self._active_username:
+                self._active_username = cookie_tracked or str(cfg.get("last_login_username") or "").strip()
+            elif cookie_tracked:
+                self._active_username = cookie_tracked
+        return True
+
+    def get_account_status(self, fast_cookie_check: bool = False) -> dict[str, Any]:
+        with self._lock:
+            logged_in = self._logged_in
+            switching = self._switching_account
+        if fast_cookie_check and not logged_in and not switching and self.bridge.is_available():
+            try:
+                self._sync_account_from_cookies()
+            except Exception:
+                pass
+        with self._lock:
+            return {
+                "active_username": self._active_username,
+                "logged_in": self._logged_in,
+                "uid": self._active_uid,
+                "display_name": self._active_display_name,
+                "switching": self._switching_account,
+            }
+
     def _emit_account_state(
         self,
         logged_in: bool = False,
         switching: bool | None = None,
         notice: str = "",
         error: str = "",
+        uid: str | None = None,
+        display_name: str | None = None,
+        auth_error: bool = False,
+        failed_username: str = "",
+        failed_password: str = "",
+        failed_remark: str = "",
     ) -> None:
         with self._lock:
             active_u = self._active_username
             sw = self._switching_account if switching is None else switching
+            cur_uid = self._active_uid if uid is None else uid
+            cur_name = self._active_display_name if display_name is None else display_name
         event_bus.publish(
             "account_state",
             {
                 "active_username": active_u,
                 "logged_in": logged_in,
+                "uid": cur_uid,
+                "display_name": cur_name,
                 "switching": sw,
                 "notice": notice,
                 "error": error,
+                "auth_error": bool(auth_error),
+                "failed_username": failed_username,
+                "failed_password": failed_password,
+                "failed_remark": failed_remark,
             },
         )
+
+    def _find_saved_account_remark(self, username: str) -> str:
+        u = (username or "").strip()
+        if not u:
+            return ""
+        try:
+            cfg = load_config()
+            for item in cfg.get("saved_accounts") or []:
+                if isinstance(item, dict) and str(item.get("username") or "").strip() == u:
+                    return str(item.get("remark") or "").strip()
+        except Exception:
+            pass
+        return ""
 
     def _probe_logged_in_account(self) -> dict[str, Any]:
         """Inspect Chaoxing session state & synchronize active_username / last_login_username."""
@@ -570,28 +692,64 @@ class PipelineController:
             raw = self.bridge.eval_js(build_detect_logged_in_account_js(), frame_id=None, timeout=5.0)
             info = parse_js_json(raw)
             if not isinstance(info, dict) or not info.get("ok"):
+                info = {}
+            cookie_uid, cookie_tracked = self._extract_cookie_account_info()
+            if not info and not cookie_uid:
                 return {"ok": False, "loggedIn": False, "isLoginPage": False, "trackedUser": ""}
-            logged_in = bool(info.get("loggedIn"))
+
             is_login = bool(info.get("isLoginPage"))
-            tracked = str(info.get("trackedUser") or "").strip()
+            js_logged_in = bool(info.get("loggedIn"))
+            js_uid = str(info.get("uid") or "").strip()
+            js_tracked = str(info.get("trackedUser") or "").strip()
+            js_display_name = str(info.get("displayName") or "").strip()
             cfg = load_config()
 
             if is_login:
+                logged_in = False
                 with self._lock:
+                    self._logged_in = False
+                    self._active_uid = ""
+                    self._active_display_name = ""
                     if not self._switching_account:
                         self._active_username = ""
-            elif logged_in:
-                resolved = tracked or self._active_username or str(cfg.get("last_login_username") or "").strip()
-                if resolved:
+            else:
+                logged_in = bool(js_logged_in or cookie_uid)
+                uid = js_uid or cookie_uid
+                tracked = js_tracked or cookie_tracked
+                if logged_in:
                     with self._lock:
-                        self._active_username = resolved
-                    if resolved != cfg.get("last_login_username"):
+                        cur_active = self._active_username
+                    resolved = tracked or cur_active or str(cfg.get("last_login_username") or "").strip()
+                    with self._lock:
+                        self._logged_in = True
+                        self._active_uid = uid
+                        if js_display_name:
+                            self._active_display_name = js_display_name
+                        if resolved:
+                            self._active_username = resolved
+                    if resolved and resolved != cfg.get("last_login_username"):
                         try:
                             set_last_login_account(resolved)
                         except Exception:
                             pass
+                else:
+                    with self._lock:
+                        self._logged_in = False
             self._emit_account_state(logged_in=logged_in)
-            return info
+            merged = dict(info) if info else {}
+            with self._lock:
+                cur_display = self._active_display_name
+            merged.update(
+                {
+                    "ok": True,
+                    "loggedIn": logged_in,
+                    "isLoginPage": is_login,
+                    "uid": "" if is_login else (js_uid or cookie_uid),
+                    "trackedUser": "" if is_login else (js_tracked or cookie_tracked),
+                    "displayName": "" if is_login else (js_display_name or cur_display),
+                }
+            )
+            return merged
         except Exception:
             return {"ok": False, "loggedIn": False, "isLoginPage": False, "trackedUser": ""}
 
@@ -702,14 +860,71 @@ class PipelineController:
         finally:
             self._startup_course_running = False
 
+    def _poll_auto_login_result(self, u: str, p: str, checks: int = 4) -> str:
+        """Poll briefly after auto-login submit. Returns 'ok', 'error', or 'pending'."""
+        for _ in range(checks):
+            time.sleep(0.6)
+            if self._switching_account or not self.bridge.is_available():
+                return "error"
+            try:
+                raw = self.bridge.eval_js(build_detect_logged_in_account_js(), frame_id=None, timeout=4.0)
+                st = parse_js_json(raw)
+                if not isinstance(st, dict) or not st.get("ok"):
+                    continue
+                if st.get("loggedIn") and not st.get("isLoginPage"):
+                    with self._lock:
+                        self._logged_in = True
+                        self._active_username = u
+                        self._active_uid = str(st.get("uid") or "").strip()
+                        dn = str(st.get("displayName") or "").strip()
+                        if dn:
+                            self._active_display_name = dn
+                    try:
+                        set_last_login_account(u, p)
+                    except Exception:
+                        pass
+                    self._emit_account_state(logged_in=True)
+                    return "ok"
+                err = str(st.get("loginError") or "").strip()
+                if err:
+                    if is_chaoxing_credential_error(err):
+                        remark = self._find_saved_account_remark(u)
+                        with self._lock:
+                            self._active_username = ""
+                            self._logged_in = False
+                            self._active_uid = ""
+                            self._active_display_name = ""
+                            self._auto_login_attempted = True
+                        event_bus.emit_log(f"[自动登录] {err}", level="warning")
+                        self._emit_account_state(
+                            logged_in=False,
+                            switching=False,
+                            error=err,
+                            auth_error=True,
+                            failed_username=u,
+                            failed_password=p,
+                            failed_remark=remark,
+                        )
+                    return "error"
+            except Exception:
+                pass
+        return "pending"
+
     def _auto_login_with_retry(self) -> None:
-        """Run startup auto-login quickly; if page JS missed the first click, retry once after 2.2s."""
+        """Run startup auto-login quickly; poll for success/credential error, and retry once if JS missed click."""
         res = self.try_auto_login()
         if not res.get("ok"):
             return
+        u = str(res.get("username") or "").strip()
+        p = str(res.get("password") or "").strip()
 
         def _check_and_retry() -> None:
             try:
+                if self._switching_account or not self.bridge.is_available():
+                    return
+                outcome = self._poll_auto_login_result(u, p, checks=4)
+                if outcome != "pending":
+                    return
                 if self._switching_account or not self.bridge.is_available():
                     return
                 if "passport2.chaoxing.com" not in (self.bridge.get_url() or "").lower():
@@ -717,11 +932,13 @@ class PipelineController:
                 raw = self.bridge.eval_js(build_detect_logged_in_account_js(), frame_id=None, timeout=4.0)
                 st = parse_js_json(raw)
                 if isinstance(st, dict) and st.get("isLoginPage") and not st.get("loginError"):
-                    self.try_auto_login()
+                    retry_res = self.try_auto_login(u, p)
+                    if retry_res.get("ok"):
+                        self._poll_auto_login_result(u, p, checks=5)
             except Exception:
                 pass
 
-        threading.Timer(2.2, _check_and_retry).start()
+        threading.Thread(target=_check_and_retry, daemon=True).start()
 
     def _collapse_answer_sheet(self, log_once: bool = False) -> bool:
         """Auto-collapse Chaoxing's right-side answer card (答题卡) so options/formulas are never blocked."""
@@ -796,14 +1013,13 @@ class PipelineController:
             parsed = parse_js_json(res)
             val = parsed if isinstance(parsed, str) else str(res or "")
             if "LOGIN_SUBMITTED" in val:
-                with self._lock:
-                    self._active_username = u
-                try:
-                    set_last_login_account(u, p)
-                except Exception:
-                    pass
                 event_bus.emit_log(f"自动登录: 已使用账号 {u} 触发登录")
-                return {"ok": True, "message": f"已使用账号 {u} 触发自动登录"}
+                return {
+                    "ok": True,
+                    "username": u,
+                    "password": p,
+                    "message": f"已使用账号 {u} 触发自动登录",
+                }
             return {"ok": False, "message": "当前不是登录页"}
         except Exception as e:
             msg = f"自动登录执行异常: {e}"
@@ -830,9 +1046,12 @@ class PipelineController:
             if self._switching_account:
                 return False, "正在切换账号中，请稍候...", False
 
+        with self._lock:
+            prev_confirmed_user = self._active_username if self._logged_in else ""
+
         probe = self._probe_logged_in_account()
         logged_in = bool(probe.get("loggedIn"))
-        cur_user = str(probe.get("trackedUser") or self._active_username or "").strip()
+        cur_user = str(probe.get("trackedUser") or prev_confirmed_user or "").strip()
         if logged_in and cur_user and cur_user == target_u:
             msg = f"当前已登录账号 {target_u}，与所选账号一致，无需重复切换。"
             event_bus.emit_log(f"[账号管理] {msg}")
@@ -859,6 +1078,7 @@ class PipelineController:
         return True, f"正在退出当前账号并登录 {target_u}...", False
 
     def _run_account_switch(self, target_u: str, target_p: str, need_logout: bool) -> None:
+        target_remark = self._find_saved_account_remark(target_u)
         try:
             # 等待上一账号正在执行的作答/刷课线程响应停止信号（最多等待 4s），避免与新账号登录并发抢占 WebView
             stop_deadline = time.time() + 4.0
@@ -874,7 +1094,6 @@ class PipelineController:
                 # 若旧线程正阻塞在 AI 网络请求中，先立即通知前端/灵动岛清空运行态；旧线程返回后会因 _stop_requested 立即中止
                 self._emit_task_state(False, kind="", stage="", stage_label="", mode="other", started_at=0.0)
 
-            set_last_login_account(target_u, target_p)
             try:
                 self.bridge.eval_js(build_clear_tracked_account_cookie_js(), frame_id=None, timeout=4.0)
             except Exception:
@@ -915,6 +1134,7 @@ class PipelineController:
             # 等待跳转离开登录页，或捕获登录失败提示
             login_ok = False
             err_msg = ""
+            final_st: dict[str, Any] = {}
             for _ in range(20):
                 time.sleep(0.6)
                 try:
@@ -923,29 +1143,52 @@ class PipelineController:
                     if isinstance(st, dict) and st.get("ok"):
                         if st.get("loggedIn") and not st.get("isLoginPage"):
                             login_ok = True
+                            final_st = st
                             break
                         if st.get("loginError"):
-                            err_msg = str(st["loginError"])
+                            err_msg = str(st["loginError"]).strip()
                             break
                 except Exception:
                     pass
 
             if login_ok:
+                uid = str(final_st.get("uid") or "").strip()
+                dn = str(final_st.get("displayName") or "").strip()
                 with self._lock:
+                    self._logged_in = True
                     self._active_username = target_u
+                    self._active_uid = uid
+                    self._active_display_name = dn
                 set_last_login_account(target_u, target_p)
                 event_bus.emit_log(f"[账号切换] 已成功登录账号: {target_u}")
                 self._emit_account_state(
                     logged_in=True,
                     switching=False,
                     notice=f"已成功切换并登录账号 {target_u}",
+                    uid=uid,
+                    display_name=dn,
                 )
             else:
                 with self._lock:
                     self._active_username = ""
+                    self._logged_in = False
+                    self._active_uid = ""
+                    self._active_display_name = ""
+                is_auth_err = is_chaoxing_credential_error(err_msg)
+                if is_auth_err:
+                    with self._lock:
+                        self._auto_login_attempted = True
                 fail_text = err_msg or "登录未完成（可能需要验证码或账号密码有误，请查看左侧页面）"
                 event_bus.emit_log(f"[账号切换] {fail_text}", level="warning")
-                self._emit_account_state(logged_in=False, switching=False, error=fail_text)
+                self._emit_account_state(
+                    logged_in=False,
+                    switching=False,
+                    error=fail_text,
+                    auth_error=is_auth_err,
+                    failed_username=target_u if is_auth_err else "",
+                    failed_password=target_p if is_auth_err else "",
+                    failed_remark=target_remark if is_auth_err else "",
+                )
         except Exception as e:
             err = f"账号切换异常: {e}"
             event_bus.emit_log(f"[账号切换] {err}", level="error")

@@ -107,7 +107,7 @@ fun StudyWorkspaceV2Content(
 
     // Trigger initial course load once the backend is ready (uses local cache if refreshed < 30min ago)
     LaunchedEffect(uiUrl) {
-        if (uiUrl.isNotBlank() && studyState.courses.isEmpty() && !studyState.coursesLoading) {
+        if (uiUrl.isNotBlank() && !studyState.coursesLoading) {
             studyState.ensureCoursesLoadedOnStartup()
         }
     }

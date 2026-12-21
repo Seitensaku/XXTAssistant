@@ -69,6 +69,17 @@ object ExamOverlayController {
         private var isError = false
         private var showCheckmark = false
         private var isRunning = false
+        private var ringColor = ExamOverlayColorPrefs.DEFAULT_CHAOXING_BLUE
+        private var checkColor = ExamOverlayColorPrefs.DEFAULT_CHAOXING_BLUE
+
+        fun updateColors(ring: Int, check: Int) {
+            val r = ring or 0xFF000000.toInt()
+            val c = check or 0xFF000000.toInt()
+            if (ringColor == r && checkColor == c) return
+            ringColor = r
+            checkColor = c
+            invalidate()
+        }
 
         fun updateVisual(error: Boolean, check: Boolean, running: Boolean) {
             if (isError == error && showCheckmark == check && isRunning == running) return
@@ -104,9 +115,10 @@ object ExamOverlayController {
                 canvas.drawCircle(cx, cy, radius, errorBorderPaint)
             } else {
                 ringPaint.strokeWidth = strokeW
-                ringPaint.color = BUBBLE_RING_BLUE
+                ringPaint.color = ringColor
                 canvas.drawCircle(cx, cy, radius, ringPaint)
                 if (showCheckmark) {
+                    checkPaint.color = checkColor
                     checkPaint.strokeWidth = TypedValue.applyDimension(
                         TypedValue.COMPLEX_UNIT_DIP,
                         2.2f,
@@ -135,8 +147,8 @@ object ExamOverlayController {
     private const val SURFACE_BORDER = 0x26FFFFFF
     private const val PILL_BG = 0x24FFFFFF
     private const val PILL_TEXT = 0xE0FFFFFF.toInt()
-    private const val BUBBLE_RING_BLUE = 0xFF4DB7FF.toInt()
-    private const val BUBBLE_CHECK_BLUE = 0xFF1DA4FF.toInt()
+    private const val BUBBLE_RING_BLUE = ExamOverlayColorPrefs.DEFAULT_CHAOXING_BLUE
+    private const val BUBBLE_CHECK_BLUE = ExamOverlayColorPrefs.DEFAULT_CHAOXING_BLUE
     private const val BUBBLE_ERROR_RED = 0xDCF87171.toInt()
     private const val DOT_BORDER = 0x44FFFFFF
     private const val CLOSE_RED_COLOR = 0xC8D93025.toInt()
@@ -203,6 +215,7 @@ object ExamOverlayController {
                 isHidingAnimated = false
                 rootContainer?.visibility = View.VISIBLE
                 syncHostThemeAsync(appCtx)
+                refreshAppearanceColors(appCtx)
                 renderState(currentState)
                 if (wasHiding) {
                     animateOverlayOpen()
@@ -441,6 +454,15 @@ object ExamOverlayController {
         }
     }
 
+    fun refreshAppearanceColors(context: Context) {
+        val appCtx = context.applicationContext
+        runOnMain {
+            val ring = ExamOverlayColorPrefs.getRingColor(appCtx)
+            val check = ExamOverlayColorPrefs.getCheckColor(appCtx)
+            bubbleIndicatorView?.updateColors(ring, check)
+        }
+    }
+
     private fun updateBubbleIndicator() {
         bubbleIndicatorView?.updateVisual(
             error = hasUnreadError,
@@ -528,6 +550,10 @@ object ExamOverlayController {
 
         val bDot = BubbleIndicatorView(ctx).apply {
             elevation = dpF(ctx, 2)
+            updateColors(
+                ring = ExamOverlayColorPrefs.getRingColor(ctx),
+                check = ExamOverlayColorPrefs.getCheckColor(ctx),
+            )
         }
         bubble.addView(
             bDot,

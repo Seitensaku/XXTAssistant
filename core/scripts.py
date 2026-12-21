@@ -518,6 +518,12 @@ def build_auto_login_js(username: str, password: str) -> str:
             try {{
                 document.cookie = '__neo_cx_user=' + encodeURIComponent({json.dumps(username)}) + '; domain=.chaoxing.com; path=/; max-age=2592000';
             }} catch (e) {{}}
+            // 清除上一次登录残留的错误提示文本，避免本次提交后误判旧错误
+            try {{
+                document.querySelectorAll('#err-txt, #show_error, #err_msg, #errorMsg, #loginError, #err_pwd, #err_phone, .err-txt, .err-tip, .error-txt, .error-tip, .tip_error, .ipt-err').forEach((el) => {{
+                    try {{ el.textContent = ''; }} catch (e) {{}}
+                }});
+            }} catch (e) {{}}
             // 自动勾选超星「下次自动登录」（自定义 <div class="auto-lg-next"><span class="check-input">）及原生复选框
             try {{
                 const autoSpan = document.querySelector('.auto-lg-next .check-input');
@@ -725,13 +731,56 @@ def build_detect_logged_in_account_js() -> str:
             const uid = (readCookie('_uid') || readCookie('UID') || '').trim();
             const hasSession = !isLoginPage && (!!uid || /(chaoxing\.com|xuexitong\.com)/i.test(host));
 
+            const isVis = (el) => {
+                if (!el) return false;
+                try {
+                    const st = window.getComputedStyle(el);
+                    if (!st || st.display === 'none' || st.visibility === 'hidden' || parseFloat(st.opacity) <= 0) return false;
+                    const r = el.getBoundingClientRect();
+                    return r.width > 0 && r.height > 0;
+                } catch (e) {
+                    return false;
+                }
+            };
+
+            let displayName = '';
+            if (hasSession) {
+                const nameIgnore = /^(登录|注册|首页|课程|消息|退出|退出登录|个人中心|空间|学习空间)$/;
+                const nameEls = document.querySelectorAll('.personalName, .user-name, .userName, #userName, .header_user_name, .user_name, .account-name');
+                for (const el of nameEls) {
+                    if (!isVis(el)) continue;
+                    const txt = (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim();
+                    if (txt && txt.length <= 30 && !nameIgnore.test(txt)) {
+                        displayName = txt;
+                        break;
+                    }
+                }
+            }
+
             let loginError = '';
             if (isLoginPage) {
-                const errEl = document.querySelector('#err-txt, .err-tip, .error-txt, .err-txt, .tip_error');
-                if (errEl) {
-                    const st = window.getComputedStyle(errEl);
-                    if (st && st.display !== 'none' && st.visibility !== 'hidden') {
-                        loginError = (errEl.innerText || '').trim().slice(0, 80);
+                const errEls = document.querySelectorAll(
+                    '#err-txt, #show_error, #err_msg, #errorMsg, #loginError, #err_pwd, #err_phone, #phoneMsg, #pwdMsg, .err-txt, .err-tip, .error-txt, .error-tip, .tip_error, .ipt-err, .err_msg, .login-err, .error-msg, .msg-error, .toast, .weui-toast__content, .pop_box .pop_con, .dialog_content'
+                );
+                for (const el of errEls) {
+                    if (!isVis(el)) continue;
+                    const txt = (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim();
+                    if (txt) {
+                        loginError = txt.slice(0, 100);
+                        break;
+                    }
+                }
+                if (!loginError) {
+                    const credRe = /用户名或密码|账号或密码|帐号或密码|手机号或密码|登录名或密码|密码错误|密码不正确|密码有误|账号不存在|帐号不存在|用户不存在|手机号未注册|该用户不存在/;
+                    const nodes = document.querySelectorAll('p, span, div, em, label, li');
+                    for (const el of nodes) {
+                        if (!isVis(el)) continue;
+                        if (el.children && el.children.length > 2) continue;
+                        const txt = (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim();
+                        if (txt && txt.length <= 80 && credRe.test(txt)) {
+                            loginError = txt;
+                            break;
+                        }
                     }
                 }
             }
@@ -742,6 +791,7 @@ def build_detect_logged_in_account_js() -> str:
                 loggedIn: hasSession,
                 uid: uid,
                 trackedUser: trackedUser,
+                displayName: displayName,
                 loginError: loginError
             });
         } catch (e) {

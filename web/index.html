@@ -249,8 +249,9 @@
             </div>
           </button>
           <div class="ai-card-collapse"><div class="ai-card-body">
+            <div id="accountAddAuthError" class="status-text error hidden" role="alert"></div>
             <div class="form-row">
-              <label for="cfgAccUser">手机号/学号</label>
+              <label for="cfgAccUser">手机号</label>
               <input id="cfgAccUser" class="input" type="text" autocomplete="off" placeholder="输入学习通账号" />
             </div>
             <div class="form-row">
@@ -966,7 +967,7 @@
 
           <div class="ob-card">
             <div class="form-row">
-              <label for="obAccUser">手机号/学号</label>
+              <label for="obAccUser">手机号</label>
               <input id="obAccUser" class="input" type="text" autocomplete="off" placeholder="输入学习通登录账号" />
             </div>
             <div class="form-row">
@@ -1239,6 +1240,23 @@
         <div class="inline-row" style="margin-top:12px;">
           <button type="button" id="btnObSkipAccBack" class="btn btn-primary flex-1">返回填写账号</button>
           <button type="button" id="btnObSkipAccConfirm" class="btn flex-1">我已知晓，仍然跳过</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ==================== 弹窗：发现新版本（Windows 主程序更新） ==================== -->
+  <div id="modalDesktopUpdate" class="modal hidden">
+    <div class="modal-card">
+      <div class="modal-header">
+        <span>发现新版本</span>
+        <button type="button" id="btnDesktopUpdateClose" class="btn btn-xs">关闭</button>
+      </div>
+      <div class="modal-body">
+        <div id="desktopUpdateList" class="update-item-list"></div>
+        <div class="update-modal-actions">
+          <button type="button" id="btnDesktopUpdateIgnoreVersion" class="btn flex-1">忽略本次更新</button>
+          <button type="button" id="btnDesktopUpdateIgnoreToday" class="btn flex-1">暂时忽略本次更新</button>
         </div>
       </div>
     </div>

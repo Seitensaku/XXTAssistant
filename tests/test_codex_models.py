@@ -68,9 +68,30 @@ class CodexCatalogParserTests(unittest.TestCase):
         parsed = config.parse_codex_models_payload(_debug_models_payload())
         self.assertEqual([item["id"] for item in parsed], ["gpt-6.3-astra", "gpt-6.2-sol"])
         self.assertEqual(parsed[0]["label"], "GPT-6.3-Astra")
-        self.assertEqual(parsed[0]["efforts"], ["", "low", "high"])
+        self.assertEqual(parsed[0]["efforts"], ["low", "high"])
         self.assertEqual(parsed[1]["label"], "GPT-6.2-Sol")
-        self.assertEqual(parsed[1]["efforts"], ["", "medium"])
+        self.assertEqual(parsed[1]["efforts"], ["medium"])
+
+    def test_parse_extracts_default_effort_without_changing_raw_id(self) -> None:
+        payload = json.dumps(
+            {
+                "models": [
+                    {
+                        "slug": "gpt-6.2-sol",
+                        "display_name": "GPT-6.2-Sol",
+                        "visibility": "list",
+                        "default_reasoning_level": "high",
+                        "supported_reasoning_levels": [{"effort": "low"}, {"effort": "high"}],
+                    }
+                ]
+            }
+        )
+        parsed = config.parse_codex_models_payload(payload)
+        self.assertEqual(len(parsed), 1)
+        self.assertEqual(parsed[0]["id"], "gpt-6.2-sol")
+        self.assertEqual(parsed[0]["label"], "GPT-6.2-Sol")
+        self.assertEqual(parsed[0]["efforts"], ["low", "high"])
+        self.assertEqual(parsed[0]["default_effort"], "high")
 
     def test_parse_keeps_hidden_default_model(self) -> None:
         parsed = config.parse_codex_models_payload(
@@ -133,14 +154,22 @@ class CodexCatalogSourceTests(unittest.TestCase):
         self._write_cli_cache("2026-12-01T00:00:00Z", ["old-model"])
         self._write_snapshot("2026-12-15T00:00:00Z", ["gpt-6.3-astra"])
         models = config.load_codex_models()
-        self.assertEqual(models[0]["id"], "")
-        self.assertEqual([item["id"] for item in models[1:]], ["gpt-6.3-astra"])
+        self.assertEqual([item["id"] for item in models], ["gpt-6.3-astra"])
+        self.assertEqual(models[0]["efforts"], ["high"])
 
     def test_load_prefers_newer_cli_cache(self) -> None:
         self._write_cli_cache("2026-12-15T00:00:00Z", ["gpt-6.3-astra"])
         self._write_snapshot("2026-12-01T00:00:00Z", ["old-model"])
         models = config.load_codex_models()
-        self.assertEqual([item["id"] for item in models[1:]], ["gpt-6.3-astra"])
+        self.assertEqual([item["id"] for item in models], ["gpt-6.3-astra"])
+
+    def test_read_codex_cli_defaults_from_config_toml(self) -> None:
+        (self.home / ".codex" / "config.toml").write_text(
+            'model = "gpt-6.2-sol"\nmodel_reasoning_effort = "High"\n',
+            encoding="utf-8",
+        )
+        self.assertEqual(config.read_codex_cli_defaults(), ("gpt-6.2-sol", "high"))
+        self.assertEqual(config.get_codex_defaults(), {"model": "gpt-6.2-sol", "effort": "high"})
 
     def test_load_returns_empty_without_any_live_source(self) -> None:
         models = config.load_codex_models()
@@ -181,10 +210,11 @@ class CodexCatalogSourceTests(unittest.TestCase):
         self.assertEqual(seen["cmd"], ["codex-test-bin", "debug", "models"])
         self.assertEqual(seen["timeout_sec"], 17)
         self.assertNotIn("--bundled", seen["cmd"])
-        self.assertEqual([item["id"] for item in models[1:]], ["gpt-6.3-astra", "gpt-6.2-sol"])
+        self.assertEqual([item["id"] for item in models], ["gpt-6.3-astra", "gpt-6.2-sol"])
         self.assertTrue(self.snapshot.is_file())
         saved = json.loads(self.snapshot.read_text(encoding="utf-8"))
         self.assertEqual([item["id"] for item in saved["models"]], ["gpt-6.3-astra", "gpt-6.2-sol"])
+        self.assertEqual(saved["models"][0]["efforts"], ["low", "high"])
 
     def test_online_fetch_empty_catalog_raises_login_hint(self) -> None:
         with patch.object(ai_engine, "resolve_cli_binary", return_value="codex-test-bin"):
@@ -203,7 +233,7 @@ class CodexCatalogSourceTests(unittest.TestCase):
                 {},
                 command_runner=lambda _cmd, _timeout: _debug_models_payload(),
             )
-        self.assertEqual([item["id"] for item in models[1:]], ["gpt-6.3-astra", "gpt-6.2-sol"])
+        self.assertEqual([item["id"] for item in models], ["gpt-6.3-astra", "gpt-6.2-sol"])
         save_mock.assert_called_once()
 
     def test_online_fetch_timeout_becomes_runtime_error(self) -> None:
@@ -242,17 +272,19 @@ class CodexRefreshRouteTests(unittest.TestCase):
 
     def test_refresh_route_uses_online_fetcher(self) -> None:
         models = [
-            {"id": "", "label": "默认（跟随 codex 设置）", "efforts": [""]},
-            {"id": "gpt-6.3-astra", "label": "GPT-6.3-Astra", "efforts": ["", "low"]},
+            {"id": "gpt-6.3-astra", "label": "GPT-6.3-Astra", "efforts": ["low"]},
         ]
+        defaults = {"model": "gpt-6.3-astra", "effort": "low"}
         with (
             patch("core.server.event_bus.emit_log"),
             patch("core.server.fetch_available_models", return_value=models) as mocked,
+            patch("core.server.get_codex_defaults", return_value=defaults),
         ):
             status, body = self._post_refresh()
         self.assertEqual(status, 200)
         self.assertTrue(body.get("ok"))
         self.assertEqual(body.get("models"), models)
+        self.assertEqual(body.get("defaults"), defaults)
         mocked.assert_called_once()
 
     def test_refresh_route_surfaces_online_failure(self) -> None:

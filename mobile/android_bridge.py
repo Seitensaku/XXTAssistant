@@ -972,6 +972,7 @@ class _LiveUpdateTelemetryRelay:
 
                 elif etype == "account_state":
                     is_sw = bool(data.get("switching"))
+                    is_auth_err = bool(data.get("auth_error"))
                     if is_sw:
                         if not was_switching_account:
                             was_switching_account = True
@@ -995,6 +996,14 @@ class _LiveUpdateTelemetryRelay:
                                     self._on_account_switch("start:" + str(data.get("active_username") or ""))
                                 except Exception:
                                     pass
+                    elif is_auth_err:
+                        was_switching_account = False
+                        if self._on_account_switch:
+                            try:
+                                err_txt = str(data.get("error") or "").strip()
+                                self._on_account_switch("auth_error:" + (err_txt or "账号或密码错误"))
+                            except Exception:
+                                pass
                     elif was_switching_account:
                         was_switching_account = False
                         if self._on_account_switch:

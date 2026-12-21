@@ -82,6 +82,35 @@ data class CachedCourseSnapshot(
 object StudyCourseCacheStore {
     private const val PREFS_NAME = "study_v2_course_cache"
     private const val KEY_PREFIX = "snapshot_v1_"
+    private const val KEY_LAST_ACTIVE_UID = "last_active_uid"
+
+    fun getLastActiveUid(context: Context): String {
+        val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val saved = prefs.getString(KEY_LAST_ACTIVE_UID, null)?.trim().orEmpty()
+        if (saved.isNotBlank()) return saved
+        var bestUid = ""
+        var bestTs = -1L
+        for ((k, v) in prefs.all) {
+            if (!k.startsWith(KEY_PREFIX)) continue
+            val raw = (v as? String)?.trim().orEmpty()
+            if (raw.isBlank()) continue
+            val candidateUid = k.removePrefix(KEY_PREFIX).trim()
+            if (candidateUid.isBlank()) continue
+            val parsed = runCatching {
+                val root = JSONObject(raw)
+                val arr = root.optJSONArray("courses")
+                if (arr != null && arr.length() > 0) root.optLong("lastRefreshedAtMs", 0L) else -1L
+            }.getOrDefault(-1L)
+            if (parsed > bestTs) {
+                bestTs = parsed
+                bestUid = candidateUid
+            }
+        }
+        if (bestUid.isNotBlank()) {
+            prefs.edit().putString(KEY_LAST_ACTIVE_UID, bestUid).apply()
+        }
+        return bestUid
+    }
 
     fun resolveCurrentChaoxingUid(): String {
         val cm = runCatching { CookieManager.getInstance() }.getOrNull() ?: return ""
@@ -147,6 +176,7 @@ object StudyCourseCacheStore {
                 .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
                 .edit()
                 .putString("$KEY_PREFIX$uid", root.toString())
+                .putString(KEY_LAST_ACTIVE_UID, uid)
                 .apply()
         }
     }

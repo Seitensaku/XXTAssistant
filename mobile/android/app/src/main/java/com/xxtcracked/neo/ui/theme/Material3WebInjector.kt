@@ -1090,12 +1090,7 @@ object Material3WebInjector {
                   updBtn.setAttribute('data-update-mode', 'check');
                   updBtn.addEventListener('click', function() {
                     if (updBtn.disabled) return;
-                    var mode = updBtn.getAttribute('data-update-mode') || 'check';
-                    if (mode === 'update') {
-                      if (window.AndroidAppUpdateBridge && window.AndroidAppUpdateBridge.downloadUpdate) {
-                        window.AndroidAppUpdateBridge.downloadUpdate();
-                      }
-                    } else if (window.AndroidAppUpdateBridge && window.AndroidAppUpdateBridge.checkUpdate) {
+                    if (window.AndroidAppUpdateBridge && window.AndroidAppUpdateBridge.checkUpdate) {
                       window.AndroidAppUpdateBridge.checkUpdate();
                     }
                   });
@@ -1111,11 +1106,6 @@ object Material3WebInjector {
                       btn.className = 'btn btn-xs';
                       btn.textContent = '检查中...';
                       btn.setAttribute('data-update-mode', 'checking');
-                    } else if (info.updateAvailable) {
-                      btn.disabled = false;
-                      btn.className = 'btn btn-xs btn-primary';
-                      btn.textContent = '立即更新';
-                      btn.setAttribute('data-update-mode', 'update');
                     } else {
                       btn.disabled = false;
                       btn.className = 'btn btn-xs';
@@ -1327,6 +1317,9 @@ object Material3WebInjector {
                   document.querySelectorAll('.tab-panel').forEach(function(p){
                     p.classList.toggle('active', p.id === 'tab-$safeKey');
                   });
+                }
+                if ('$safeKey' === 'settings' && typeof window.__neoOnSettingsTabShown === 'function') {
+                  window.__neoOnSettingsTabShown();
                 }
               } catch(e) {}
             })();

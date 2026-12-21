@@ -687,6 +687,11 @@ select.input option {
   color: var(--warn);
 }
 
+.status-text.error {
+  color: var(--danger);
+  font-weight: 600;
+}
+
 .log-card, .flex-1-card {
   flex: 1;
   min-height: 200px;
@@ -954,6 +959,46 @@ body.modal-open .app-shell {
   color: var(--accent);
   border-color: var(--accent);
   outline: none;
+}
+
+.update-item-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.update-item-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--input-bg);
+}
+
+.update-item-meta {
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.update-item-name {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.update-item-ver {
+  font-size: 12px;
+  color: var(--muted);
+  margin-top: 2px;
+}
+
+.update-modal-actions {
+  display: flex;
+  gap: 10px;
+  margin-top: 14px;
 }
 
 .account-item {
@@ -1283,19 +1328,28 @@ body.modal-open .app-shell {
 .fluent-flyout {
   position: fixed;
   z-index: 300;
+  box-sizing: border-box;
+  max-width: calc(100vw - 16px);
   padding: 4px;
   background: var(--flyout-bg);
   backdrop-filter: blur(28px) saturate(1.25);
+  -webkit-backdrop-filter: blur(28px) saturate(1.25);
   border: 1px solid var(--flyout-border);
   border-radius: 10px;
   box-shadow: var(--flyout-shadow);
-  max-height: min(260px, calc(100vh - 20px));
+  max-height: min(260px, calc(100vh - 16px));
   overflow-y: auto;
   display: flex;
   flex-direction: column;
   gap: 2px;
   transform-origin: top center;
   animation: win11FlyoutDown 180ms var(--ease-decelerate) both;
+}
+
+@supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+  .fluent-flyout {
+    background: var(--modal-bg, var(--select-option-bg));
+  }
 }
 
 .fluent-flyout.flip-up {
@@ -1344,11 +1398,13 @@ body.modal-open .app-shell {
 .fluent-option {
   position: relative;
   width: 100%;
+  min-height: 32px;
   border: none;
   background: transparent;
   color: var(--text);
   font-family: inherit;
   font-size: 12.5px;
+  line-height: 1.35;
   text-align: left;
   padding: 7px 10px 7px 14px;
   border-radius: 6px;
@@ -1364,6 +1420,12 @@ body.modal-open .app-shell {
 .fluent-option:hover,
 .fluent-option.focused {
   background: var(--flyout-hover);
+}
+
+.fluent-option:focus-visible {
+  background: var(--flyout-hover);
+  outline: 2px solid rgba(var(--primary-rgb), 0.45);
+  outline-offset: -2px;
 }
 
 .fluent-option.selected {

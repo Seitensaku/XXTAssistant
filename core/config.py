@@ -138,14 +138,13 @@ CLAUDE_PRESET_MODELS = [
 ]
 
 CODEX_PRESET_MODELS = [
-    ("", "默认（跟随 codex 设置）", ["", "low", "medium", "high", "xhigh", "max", "ultra"]),
-    ("gpt-6-luna", "GPT-6-Luna", ["", "low", "medium", "high", "xhigh", "max"]),
-    ("gpt-5.6-terra", "GPT-5.6-Terra", ["", "low", "medium", "high", "xhigh", "max", "ultra"]),
-    ("gpt-5.6-luna", "GPT-5.6-Luna", ["", "low", "medium", "high", "xhigh", "max"]),
-    ("gpt-5.4", "GPT-5.4", ["", "low", "medium", "high", "xhigh"]),
-    ("gpt-5.3-codex", "GPT-5.3 Codex", ["", "low", "medium", "high", "xhigh"]),
-    ("o3", "o3", ["", "low", "medium", "high"]),
-    ("o4-mini", "o4-mini", ["", "low", "medium", "high"]),
+    ("gpt-6-luna", "GPT-6-Luna", ["low", "medium", "high", "xhigh", "max"]),
+    ("gpt-5.6-terra", "GPT-5.6-Terra", ["low", "medium", "high", "xhigh", "max", "ultra"]),
+    ("gpt-5.6-luna", "GPT-5.6-Luna", ["low", "medium", "high", "xhigh", "max"]),
+    ("gpt-5.4", "GPT-5.4", ["low", "medium", "high", "xhigh"]),
+    ("gpt-5.3-codex", "GPT-5.3 Codex", ["low", "medium", "high", "xhigh"]),
+    ("o3", "o3", ["low", "medium", "high"]),
+    ("o4-mini", "o4-mini", ["low", "medium", "high"]),
 ]
 
 CODEX_MODELS_CACHE_FILE = DATA_DIR / "codex_models_cache.json"
@@ -227,7 +226,36 @@ def _codex_parse_efforts(raw_effs: Any) -> list[str]:
             effort = str(effort or "").strip().lower()
             if effort and effort not in efforts:
                 efforts.append(effort)
-    return ([""] + efforts) if efforts else []
+    return efforts
+
+
+def read_codex_cli_defaults() -> tuple[str, str]:
+    """Read (default_model, default_reasoning_effort) from ~/.codex/config.toml."""
+    default_model = ""
+    default_effort = ""
+    cfg_toml = Path.home() / ".codex" / "config.toml"
+    if cfg_toml.exists():
+        try:
+            text = cfg_toml.read_text(encoding="utf-8", errors="replace")
+            m_model = re.search(r'^\s*model\s*=\s*"([^"]+)"', text, re.MULTILINE)
+            if m_model:
+                default_model = m_model.group(1).strip()
+            m_eff = re.search(
+                r'^\s*(?:model_reasoning_effort|reasoning_effort)\s*=\s*"([^"]+)"',
+                text,
+                re.MULTILINE,
+            )
+            if m_eff:
+                default_effort = m_eff.group(1).strip().lower()
+        except Exception:
+            pass
+    return default_model, default_effort
+
+
+def get_codex_defaults() -> dict[str, str]:
+    """Return Codex CLI configured defaults as a JSON-friendly dict."""
+    model, effort = read_codex_cli_defaults()
+    return {"model": model, "effort": effort}
 
 
 def _codex_item_is_hidden(item: dict[str, Any]) -> bool:
@@ -293,13 +321,24 @@ def parse_codex_models_payload(
             or item.get("efforts")
             or []
         )
-        result.append(
-            {
-                "id": slug,
-                "label": label or slug,
-                "efforts": _codex_parse_efforts(raw_efforts),
-            }
-        )
+        efforts = _codex_parse_efforts(raw_efforts)
+        default_eff = str(
+            item.get("default_reasoning_level")
+            or item.get("default_reasoning_effort")
+            or item.get("defaultReasoningEffort")
+            or item.get("default_effort")
+            or ""
+        ).strip().lower()
+        if default_eff and efforts and default_eff not in efforts:
+            efforts.append(default_eff)
+        entry: dict[str, Any] = {
+            "id": slug,
+            "label": label or slug,
+            "efforts": efforts,
+        }
+        if default_eff:
+            entry["default_effort"] = default_eff
+        result.append(entry)
         seen.add(slug)
     return result
 
@@ -336,15 +375,7 @@ def load_codex_models(
 ) -> list[dict[str, Any]]:
     """Return the freshest Codex catalog from the app snapshot or ~/.codex/models_cache.json."""
     codex_dir = Path.home() / ".codex"
-    default_model = ""
-    cfg_toml = codex_dir / "config.toml"
-    if cfg_toml.exists():
-        try:
-            m = re.search(r'^\s*model\s*=\s*"([^"]+)"', cfg_toml.read_text(encoding="utf-8", errors="replace"), re.MULTILINE)
-            if m:
-                default_model = m.group(1).strip()
-        except Exception:
-            pass
+    default_model, _ = read_codex_cli_defaults()
 
     sources: list[tuple[float, int, list[dict[str, Any]]]] = []
     for priority, source_path in (
@@ -372,24 +403,37 @@ def load_codex_models(
     if not selected and not include_presets_fallback:
         return []
 
-    default_label = f"默认（跟随 codex 设置: {default_model}）" if default_model else "默认（跟随 codex 设置）"
-    result: list[dict[str, Any]] = [
-        {"id": "", "label": default_label, "efforts": []}
-    ]
-    seen: set[str] = {""}
+    result: list[dict[str, Any]] = []
+    seen: set[str] = set()
 
     for item in selected:
+        if not isinstance(item, dict):
+            continue
         model_id = str(item.get("id") or "").strip()
-        if model_id and model_id not in seen:
-            result.append(item)
-            seen.add(model_id)
+        if not model_id or model_id in seen:
+            continue
+        efforts: list[str] = []
+        for ef in item.get("efforts") or []:
+            ef_clean = str(ef or "").strip().lower()
+            if ef_clean and ef_clean not in efforts:
+                efforts.append(ef_clean)
+        entry: dict[str, Any] = {
+            "id": model_id,
+            "label": str(item.get("label") or model_id).strip() or model_id,
+            "efforts": efforts,
+        }
+        default_eff = str(item.get("default_effort") or "").strip().lower()
+        if default_eff:
+            entry["default_effort"] = default_eff
+        result.append(entry)
+        seen.add(model_id)
 
-    if len(result) == 1 and include_presets_fallback:
+    if not result and include_presets_fallback:
         for mid, lbl, effs in CODEX_PRESET_MODELS:
-            if mid not in seen:
-                result.append({"id": mid, "label": lbl, "efforts": list(effs)})
+            if mid and mid not in seen:
+                result.append({"id": mid, "label": lbl, "efforts": [e for e in effs if e]})
                 seen.add(mid)
-    return result if len(result) > 1 else []
+    return result
 
 
 def save_codex_models_snapshot(models: list[dict[str, Any]]) -> None:
@@ -402,12 +446,16 @@ def save_codex_models_snapshot(models: list[dict[str, Any]]) -> None:
         if not model_id:
             continue
         label = str(item.get("label") or model_id).strip() or model_id
-        efforts = [
-            str(effort or "").strip().lower()
-            for effort in (item.get("efforts") or [])
-            if str(effort or "").strip()
-        ]
-        cleaned.append({"id": model_id, "label": label, "efforts": ([""] + efforts) if efforts else []})
+        efforts: list[str] = []
+        for effort in item.get("efforts") or []:
+            ef_clean = str(effort or "").strip().lower()
+            if ef_clean and ef_clean not in efforts:
+                efforts.append(ef_clean)
+        entry: dict[str, Any] = {"id": model_id, "label": label, "efforts": efforts}
+        default_eff = str(item.get("default_effort") or "").strip().lower()
+        if default_eff:
+            entry["default_effort"] = default_eff
+        cleaned.append(entry)
     if not cleaned:
         return
     payload = {
@@ -1080,10 +1128,7 @@ def upsert_saved_account(username: str, password: str, remark: str = "") -> dict
     if not updated:
         accounts.append({"username": u, "password": p, "remark": r})
     cfg["saved_accounts"] = accounts
-    if not cfg.get("last_login_username"):
-        cfg["last_login_username"] = u
-    if not cfg.get("cx_username") or cfg.get("cx_username") == u:
-        cfg["cx_username"] = u
+    if cfg.get("cx_username") == u:
         cfg["cx_password"] = p
     return save_config(cfg)
 
@@ -1254,7 +1299,7 @@ def build_ai_provider_catalog(
 ) -> list[dict[str, Any]]:
     """Build dynamic AI provider catalog strictly from AI_PROVIDERS so future additions auto-appear in onboarding."""
     agy_cnt = len(agy_order or [])
-    codex_cnt = max(0, len(codex_models or []) - 1)
+    codex_cnt = len([m for m in (codex_models or []) if isinstance(m, dict) and m.get("id")])
     claude_cnt = max(0, len(CLAUDE_PRESET_MODELS) - 1)
     ds_cnt = len(DEEPSEEK_PRESET_MODELS)
     count_map = {
@@ -1330,4 +1375,5 @@ def get_presets_payload(cli_auth_hints: dict[str, dict[str, Any]] | None = None)
         "agy_efforts": [{"label": lbl, "value": val} for lbl, val in AGY_EFFORT_OPTIONS],
         "claude_models": claude_models,
         "codex_models": codex_models,
+        "codex_defaults": get_codex_defaults() if codex_logged else {"model": "", "effort": ""},
     }

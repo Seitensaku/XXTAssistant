@@ -24,7 +24,10 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.ime
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.viewinterop.AndroidView
 import com.xxtcracked.neo.runtime.AndroidCameraPermissionHelper
 import com.xxtcracked.neo.runtime.AndroidCameraQrManager
@@ -113,11 +116,38 @@ fun ChaoxingWebViewSlot(
     val initJs = PythonBackendManager.getAlwaysForegroundInitJs()
     val latestTouchLocked by rememberUpdatedState(touchLocked)
     val latestOnLockedTouch by rememberUpdatedState(onLockedTouch)
+    val density = LocalDensity.current
+    val imeBottomDp = with(density) { WindowInsets.ime.getBottom(this).toDp().value }
+    var chaoxingWvRef by remember { mutableStateOf<WebView?>(null) }
+
+    LaunchedEffect(imeBottomDp, visible) {
+        val wv = chaoxingWvRef ?: return@LaunchedEffect
+        if (visible && imeBottomDp > 0f) {
+            wv.postDelayed({
+                wv.evaluateJavascript(
+                    """
+                    (function(){
+                      try {
+                        var el = document.activeElement;
+                        if (!el) return;
+                        var tag = (el.tagName || '').toUpperCase();
+                        if (tag === 'INPUT' || tag === 'TEXTAREA' || el.isContentEditable) {
+                          el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                        }
+                      } catch (_) {}
+                    })();
+                    """.trimIndent(),
+                    null,
+                )
+            }, 90L)
+        }
+    }
 
     AndroidView(
         modifier = modifier,
         factory = { ctx ->
             val wv = PythonBackendManager.chaoxingController!!.getOrCreateWebView(ctx, initJs)
+            chaoxingWvRef = wv
             (wv.parent as? ViewGroup)?.removeView(wv)
             wv.layoutParams = ViewGroup.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
@@ -383,6 +413,10 @@ fun ControlPanelWebViewSlot(
     val latestExamPluginStatusJson by rememberUpdatedState(examPluginStatusJson)
     val mainAppUpdateState by AppUpdateChecker.mainAppState.collectAsState()
     val mainAppUpdateStateJson = remember(mainAppUpdateState) { serializeMainAppUpdateState(mainAppUpdateState) }
+    val density = LocalDensity.current
+    val imeBottomDp = with(density) { WindowInsets.ime.getBottom(this).toDp().value }
+    val isPanelVisibleInteractive = interactive && !dialogOverlayOpen
+    val latestPanelVisibleInteractive by rememberUpdatedState(isPanelVisibleInteractive)
 
     LaunchedEffect(m3SkinJs) {
         val wv = webViewRef ?: return@LaunchedEffect
@@ -422,17 +456,28 @@ fun ControlPanelWebViewSlot(
         }
     }
 
-    LaunchedEffect(targetWebTab, interactive) {
+    LaunchedEffect(targetWebTab, interactive, dialogOverlayOpen) {
         val wv = webViewRef ?: return@LaunchedEffect
         val tab = targetWebTab
+        val panelActive = interactive && !dialogOverlayOpen
         if (tab != "settings") {
             PythonBackendManager.setWebSubViewOpen(false)
         }
+        wv.evaluateJavascript("window.__neoAndroidPanelInteractive = $panelActive;", null)
         wv.evaluateJavascript(Material3WebInjector.buildSwitchTabJs(tab)) {
             wv.postDelayed({
                 if (latestTargetTab == tab) latestOnTabReady?.invoke(tab)
             }, 36L)
         }
+    }
+
+    LaunchedEffect(imeBottomDp, isPanelVisibleInteractive) {
+        val wv = webViewRef ?: return@LaunchedEffect
+        val imeVal = if (isPanelVisibleInteractive) imeBottomDp.toInt().coerceAtLeast(0) else 0
+        wv.evaluateJavascript(
+            "window.__neoOnAndroidImeChanged && window.__neoOnAndroidImeChanged($imeVal);",
+            null,
+        )
     }
 
     LaunchedEffect(Unit) {
@@ -484,6 +529,7 @@ fun ControlPanelWebViewSlot(
 
     LaunchedEffect(interactive, dialogOverlayOpen) {
         val wv = webViewRef ?: return@LaunchedEffect
+        wv.evaluateJavascript("window.__neoAndroidPanelInteractive = ${interactive && !dialogOverlayOpen};", null)
         if (interactive && !dialogOverlayOpen) {
             wv.isFocusable = true
             wv.isFocusableInTouchMode = true
@@ -645,6 +691,7 @@ fun ControlPanelWebViewSlot(
                     override fun onPageFinished(view: WebView, url: String) {
                         DebugLogExporter.recordAppEvent("PanelWV", "onPageFinished url=$url size=${view.width}x${view.height}")
                         val tab = latestTargetTab
+                        view.evaluateJavascript("window.__neoAndroidPanelInteractive = $latestPanelVisibleInteractive;", null)
                         view.evaluateJavascript(latestSkinJs, null)
                         view.evaluateJavascript(Material3WebInjector.buildSwitchTabJs(tab)) {
                             view.postDelayed({ latestOnTabReady?.invoke(tab) }, 70L)

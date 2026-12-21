@@ -53,6 +53,7 @@ from .config import (
     append_sign_history,
     delete_saved_account,
     delete_sign_location,
+    get_codex_defaults,
     get_presets_payload,
     group_agy_models,
     load_config,
@@ -406,6 +407,16 @@ class NeoAppServer:
                     cli_auth_hints = {
                         k: get_local_cli_auth_hint(k, cfg) for k in CLI_DISPLAY_NAMES.keys()
                     }
+                    acc_status = server_ref.controller.get_account_status(fast_cookie_check=True)
+                    if (
+                        not acc_status["logged_in"]
+                        and server_ref.controller.bridge.is_available()
+                        and not acc_status["switching"]
+                    ):
+                        threading.Thread(
+                            target=server_ref.controller._probe_logged_in_account,
+                            daemon=True,
+                        ).start()
                     self._send_json(
                         {
                             "ok": True,
@@ -421,7 +432,10 @@ class NeoAppServer:
                             "page_mode": server_ref.controller.get_page_mode(),
                             "solving": server_ref.controller.is_running,
                             "task_state": server_ref.controller.get_task_state(),
-                            "active_account": server_ref.controller.get_active_account(),
+                            "active_account": acc_status["active_username"],
+                            "account_logged_in": acc_status["logged_in"],
+                            "active_account_uid": acc_status["uid"],
+                            "active_account_name": acc_status["display_name"],
                             "browser_muted": server_ref.controller.bridge.get_muted(),
                             "cli_installs": cli_installer.get_states(),
                             "cli_auth_hints": cli_auth_hints,
@@ -645,6 +659,13 @@ class NeoAppServer:
                         self._send_json({"ok": True, "config": saved})
                         return
 
+                    if path == "/api/accounts/probe":
+                        acc_status = server_ref.controller.get_account_status(fast_cookie_check=False)
+                        if not acc_status["switching"] and server_ref.controller.bridge.is_available():
+                            server_ref.controller._probe_logged_in_account()
+                        self._send_json({"ok": True, **server_ref.controller.get_account_status(fast_cookie_check=False)})
+                        return
+
                     if path == "/api/accounts/switch":
                         u = str(body.get("username") or "").strip()
                         ok, msg, already = server_ref.controller.switch_account(u)
@@ -780,11 +801,18 @@ class NeoAppServer:
                                 mark_cli_engine_session_healthy("codex", cfg)
                             try:
                                 event_bus.emit_log(
-                                    f"Codex 模型列表已联网刷新（共 {max(0, len(models) - 1)} 个可选模型）。"
+                                    f"Codex 模型列表已联网刷新（共 {len([m for m in models if isinstance(m, dict) and m.get('id')])} 个可选模型）。"
                                 )
                             except Exception:
                                 pass
-                            self._send_json({"ok": True, "target": target, "models": models})
+                            self._send_json(
+                                {
+                                    "ok": True,
+                                    "target": target,
+                                    "models": models,
+                                    "defaults": get_codex_defaults(),
+                                }
+                            )
                             return
                         if target == "claude":
                             for k in ("claude_path", "claude_source"):

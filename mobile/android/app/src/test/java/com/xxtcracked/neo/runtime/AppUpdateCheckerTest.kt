@@ -57,4 +57,27 @@ class AppUpdateCheckerTest {
             ),
         )
     }
+
+    @Test
+    fun buildBatchFingerprint_isOrderIndependent() {
+        val a = UpdateSummaryItem("main", "主程序", "2.2.6", "2.2.7", "https://x", "main:2.2.7")
+        val b = UpdateSummaryItem("exam", "考试插件", "2.2.6", "2.2.7", "https://y", "exam:2.2.7")
+        assertEquals(
+            AppUpdateChecker.buildBatchFingerprint(listOf(a, b)),
+            AppUpdateChecker.buildBatchFingerprint(listOf(b, a)),
+        )
+    }
+
+    @Test
+    fun shouldSuppressAutoPrompt_honorsVersionAndTodayIgnore() {
+        val fp = "exam:2.2.7|main:2.2.7"
+        assertFalse(AppUpdateChecker.shouldSuppressAutoPrompt("2026-12-22", fp, "", ""))
+        // Permanent ignore for same version batch
+        assertTrue(AppUpdateChecker.shouldSuppressAutoPrompt("2026-12-23", fp, fp, ""))
+        // New version batch re-prompts
+        assertFalse(AppUpdateChecker.shouldSuppressAutoPrompt("2026-12-23", "exam:2.2.8|main:2.2.8", fp, ""))
+        // Temporary ignore applies only to today
+        assertTrue(AppUpdateChecker.shouldSuppressAutoPrompt("2026-12-22", fp, "", "2026-12-22"))
+        assertFalse(AppUpdateChecker.shouldSuppressAutoPrompt("2026-12-23", fp, "", "2026-12-22"))
+    }
 }

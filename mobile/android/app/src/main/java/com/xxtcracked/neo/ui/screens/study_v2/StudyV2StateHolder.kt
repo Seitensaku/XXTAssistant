@@ -132,7 +132,20 @@ class StudyV2StateHolder(
     private var highlightRequestSeq: Long = 0L
 
     init {
-        hydrateAuxiliaryCachesIfNeeded()
+        val startupUid = StudyCourseCacheStore.resolveCurrentChaoxingUid()
+            .ifBlank { StudyCourseCacheStore.getLastActiveUid(appContext) }
+        if (startupUid.isNotBlank()) {
+            val snapshot = StudyCourseCacheStore.load(appContext, startupUid)
+            if (snapshot != null && snapshot.courses.isNotEmpty()) {
+                cachedUid = startupUid
+                lastCoursesRefreshedAtMs = snapshot.lastRefreshedAtMs
+                courses = snapshot.courses
+                loggedIn = true
+                coursesLoadedOnce = true
+                coursesError = null
+            }
+        }
+        hydrateAuxiliaryCachesIfNeeded(startupUid)
     }
 
     val isCoursesPullRefreshEnabled: Boolean
@@ -326,31 +339,37 @@ class StudyV2StateHolder(
      * - If there is no local cache or last refresh was >= 30 minutes ago, automatically refreshes.
      */
     fun ensureCoursesLoadedOnStartup() {
-        val uid = cachedUid.ifBlank { StudyCourseCacheStore.resolveCurrentChaoxingUid() }
+        val uid = cachedUid
+            .ifBlank { StudyCourseCacheStore.resolveCurrentChaoxingUid() }
+            .ifBlank { StudyCourseCacheStore.getLastActiveUid(appContext) }
         if (uid.isNotBlank()) {
             hydrateAuxiliaryCachesIfNeeded(uid)
         }
-        if (courses.isNotEmpty() || coursesLoading || progressLoading) return
-        val snapshot = StudyCourseCacheStore.load(appContext, uid)
-        if (snapshot != null && snapshot.courses.isNotEmpty()) {
-            cachedUid = uid
-            lastCoursesRefreshedAtMs = snapshot.lastRefreshedAtMs
-            courses = snapshot.courses
-            loggedIn = true
-            coursesLoadedOnce = true
-            coursesError = null
+        if (coursesLoading || progressLoading) return
+        if (courses.isEmpty()) {
+            val snapshot = StudyCourseCacheStore.load(appContext, uid)
+            if (snapshot != null && snapshot.courses.isNotEmpty()) {
+                cachedUid = uid
+                lastCoursesRefreshedAtMs = snapshot.lastRefreshedAtMs
+                courses = snapshot.courses
+                loggedIn = true
+                coursesLoadedOnce = true
+                coursesError = null
+            }
+        }
+        if (courses.isNotEmpty()) {
             val now = System.currentTimeMillis()
-            val ageMs = if (snapshot.lastRefreshedAtMs > 0L) now - snapshot.lastRefreshedAtMs else Long.MAX_VALUE
+            val ageMs = if (lastCoursesRefreshedAtMs > 0L) now - lastCoursesRefreshedAtMs else Long.MAX_VALUE
             if (ageMs in 0L until AUTO_REFRESH_INTERVAL_MS) {
                 DebugLogExporter.recordAppEvent(
                     "StudyV2",
-                    "loaded cached courses: count=${snapshot.courses.size}, age=${ageMs / 1000L}s (<1800s), skip auto refresh",
+                    "loaded cached courses: count=${courses.size}, age=${ageMs / 1000L}s (<1800s), skip auto refresh",
                 )
                 return
             }
             DebugLogExporter.recordAppEvent(
                 "StudyV2",
-                "cached courses stale: count=${snapshot.courses.size}, age=${ageMs / 1000L}s (>=1800s), triggering auto refresh",
+                "cached courses stale: count=${courses.size}, age=${ageMs / 1000L}s (>=1800s), triggering auto refresh",
             )
         }
         refreshCourses(forceProgress = true)
@@ -371,9 +390,11 @@ class StudyV2StateHolder(
                 return@launch
             }
             val isLoggedIn = obj.optBoolean("loggedIn", true)
-            loggedIn = isLoggedIn
+            loggedIn = isLoggedIn || courses.isNotEmpty()
             if (!obj.optBoolean("ok", false)) {
-                coursesError = obj.optString("error", "获取课程失败")
+                if (courses.isEmpty()) {
+                    coursesError = obj.optString("error", "获取课程失败")
+                }
                 coursesLoadedOnce = true
                 coursesLoading = false
                 return@launch
@@ -586,7 +607,7 @@ class StudyV2StateHolder(
                 }
                 val (ok, meta, parsedList) = parsedResult
                 val (isLoggedIn, errorMsg) = meta
-                loggedIn = isLoggedIn
+                loggedIn = isLoggedIn || courses.isNotEmpty()
                 if (!ok) {
                     homeworksError = errorMsg
                     homeworksLoadedOnce = true
@@ -716,7 +737,7 @@ class StudyV2StateHolder(
                 }
                 val (ok, meta, parsedList) = parsedResult
                 val (isLoggedIn, errorMsg, wu) = meta
-                loggedIn = isLoggedIn
+                loggedIn = isLoggedIn || courses.isNotEmpty()
                 if (!ok) {
                     inboxError = errorMsg
                     inboxLoadedOnce = true

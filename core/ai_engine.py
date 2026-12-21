@@ -32,6 +32,7 @@ from .config import (
     parse_claude_models_payload,
     parse_codex_models_payload,
     QWEN_PRESET_MODELS,
+    read_codex_cli_defaults,
     save_agy_models_snapshot,
     save_claude_models_snapshot,
     save_codex_models_snapshot,
@@ -2019,7 +2020,8 @@ def fetch_codex_models_online(
     except FileNotFoundError as e:
         raise RuntimeError(f"未找到 Codex CLI: {bin_path}") from e
 
-    models = parse_codex_models_payload(raw, include_hidden=False)
+    default_model, _ = read_codex_cli_defaults()
+    models = parse_codex_models_payload(raw, default_model=default_model, include_hidden=False)
     if not models:
         raise RuntimeError(
             "Codex 返回的模型列表为空，请确认已登录 Codex 账号；"
