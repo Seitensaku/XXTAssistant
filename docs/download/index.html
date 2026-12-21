@@ -9,21 +9,31 @@
       color-scheme: light dark;
       --bg: #f6f8fc;
       --card: #ffffff;
+      --card-sub: #f1f5f9;
       --border: rgba(15, 23, 42, 0.1);
       --text: #0f172a;
       --muted: #64748b;
       --accent: #2563eb;
+      --accent-hover: #1d4ed8;
       --accent-soft: rgba(37, 99, 235, 0.1);
+      --accent-border: rgba(37, 99, 235, 0.35);
+      --btn-muted-bg: rgba(15, 23, 42, 0.05);
+      --btn-muted-text: #475569;
     }
     @media (prefers-color-scheme: dark) {
       :root {
         --bg: #0b1220;
         --card: #121b2e;
+        --card-sub: #19243b;
         --border: rgba(255, 255, 255, 0.1);
         --text: #e2e8f0;
         --muted: #94a3b8;
         --accent: #60a5fa;
-        --accent-soft: rgba(96, 165, 250, 0.14);
+        --accent-hover: #3b82f6;
+        --accent-soft: rgba(96, 165, 250, 0.16);
+        --accent-border: rgba(96, 165, 250, 0.42);
+        --btn-muted-bg: rgba(255, 255, 255, 0.06);
+        --btn-muted-text: #cbd5e1;
       }
     }
     * { box-sizing: border-box; }
@@ -35,18 +45,150 @@
       line-height: 1.6;
     }
     .wrap {
-      max-width: 820px;
+      max-width: 780px;
       margin: 0 auto;
-      padding: 36px 20px 64px;
+      padding: 40px 20px 64px;
     }
-    h1 { margin: 0 0 8px; font-size: 26px; }
+    h1 { margin: 0 0 8px; font-size: 28px; letter-spacing: -0.01em; }
     .sub { margin: 0 0 24px; color: var(--muted); font-size: 14px; }
+
+    .hero-card {
+      background: var(--card);
+      border: 1px solid var(--accent-border);
+      border-radius: 20px;
+      padding: 24px 24px 22px;
+      box-shadow: 0 10px 30px rgba(37, 99, 235, 0.08);
+    }
+    .hero-top {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+      margin-bottom: 10px;
+    }
+    .tag {
+      display: inline-flex;
+      align-items: center;
+      padding: 2px 10px;
+      border-radius: 999px;
+      font-size: 12px;
+      font-weight: 600;
+      background: var(--accent-soft);
+      color: var(--accent);
+    }
+    .hero-title {
+      margin: 0 0 6px;
+      font-size: 22px;
+      font-weight: 700;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+    }
+    .hero-hint {
+      margin: 0 0 8px;
+      font-size: 13px;
+      color: var(--muted);
+    }
+    .hero-file {
+      font-size: 13px;
+      color: var(--muted);
+      word-break: break-all;
+      margin-bottom: 18px;
+    }
+    .hero-actions {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 12px;
+    }
+    .btn-hero {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      padding: 12px 28px;
+      border-radius: 12px;
+      background: #2563eb;
+      color: #ffffff;
+      text-decoration: none;
+      font-weight: 700;
+      font-size: 15px;
+      transition: background-color 0.16s ease, transform 0.16s ease;
+    }
+    .btn-hero:hover {
+      background: #1d4ed8;
+      transform: translateY(-1px);
+    }
+
+    .action-bar {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 12px;
+      margin-top: 16px;
+    }
+    .toggle-btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      cursor: pointer;
+      font-family: inherit;
+      border-radius: 12px;
+      padding: 11px 20px;
+      font-size: 14px;
+      transition: all 0.16s ease;
+    }
+    .toggle-btn-primary {
+      flex: 1 1 200px;
+      background: var(--accent-soft);
+      color: var(--accent);
+      border: 1px solid var(--accent-border);
+      font-weight: 700;
+    }
+    .toggle-btn-primary:hover {
+      border-color: var(--accent);
+    }
+    .toggle-btn-secondary {
+      flex: 0 1 auto;
+      background: var(--btn-muted-bg);
+      color: var(--btn-muted-text);
+      border: 1px solid var(--border);
+      font-weight: 500;
+    }
+    .toggle-btn-secondary:hover {
+      color: var(--text);
+      border-color: var(--muted);
+    }
+    .toggle-btn .chev {
+      display: inline-block;
+      transition: transform 0.2s ease;
+      font-size: 12px;
+    }
+    .toggle-btn[aria-expanded="true"] .chev {
+      transform: rotate(180deg);
+    }
+
+    .collapse-panel {
+      display: grid;
+      grid-template-rows: 0fr;
+      opacity: 0;
+      transition: grid-template-rows 0.24s ease, opacity 0.2s ease, margin-top 0.2s ease;
+      margin-top: 0;
+    }
+    .collapse-panel.open {
+      grid-template-rows: 1fr;
+      opacity: 1;
+      margin-top: 14px;
+    }
+    .collapse-inner {
+      overflow: hidden;
+    }
+
     .card {
       background: var(--card);
       border: 1px solid var(--border);
       border-radius: 16px;
       padding: 18px 20px;
-      margin-bottom: 16px;
     }
     .card h2 {
       margin: 0 0 12px;
@@ -69,7 +211,11 @@
       border: 1px solid var(--border);
       border-radius: 12px;
     }
-    .file-meta { min-width: 0; }
+    .file-item.is-upcoming {
+      opacity: 0.72;
+      background: var(--card-sub);
+    }
+    .file-meta { min-width: 0; flex: 1 1 220px; }
     .file-name {
       font-weight: 600;
       font-size: 14px;
@@ -103,86 +249,136 @@
       white-space: nowrap;
     }
     .btn:hover { opacity: 0.85; }
+    .btn-upcoming {
+      display: inline-block;
+      padding: 8px 16px;
+      border-radius: 10px;
+      background: var(--btn-muted-bg);
+      color: var(--muted);
+      border: 1px dashed var(--border);
+      font-weight: 600;
+      font-size: 13px;
+      white-space: nowrap;
+      cursor: default;
+    }
     .nav {
-      margin-top: 20px;
+      margin-top: 24px;
       font-size: 13px;
       color: var(--muted);
     }
     .nav a { color: var(--accent); text-decoration: none; }
-    code {
-      font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
-      font-size: 12px;
-    }
   </style>
 </head>
 <body>
   <main class="wrap">
     <h1>XXT助手 · 下载中心</h1>
     <p class="sub">
-      所有文件均自动同步自 GitHub Releases 最新版本，并通过本站域名流式加速下载（支持断点续传）。
+      所有安装包均自动同步自 GitHub Releases 最新版本，并通过本站域名加速下载。
     </p>
 
-    <section class="card">
-      <h2>Windows 端安装包</h2>
-      <ul class="file-list">
-        <li class="file-item" data-asset-alias="XXTAssistant-Windows.exe">
-          <div class="file-meta">
-            <div class="file-name">XXTAssistant_v2.2.6_x64_Windows.exe</div>
-            <div class="file-desc">XXT助手 Windows x64 安装程序（自动同步最新版）</div>
-          </div>
-          <a class="btn" href="./files/XXTAssistant-Windows.exe">直接下载</a>
-        </li>
-      </ul>
-    </section>
-
-    <section class="card">
-      <h2>Android 端安装包（主包 + 独立插件）</h2>
-      <ul class="file-list">
-        <li class="file-item" data-asset-alias="XxtAssistant-Android.apk">
-          <div class="file-meta">
-            <div class="file-name">aaaXxtAssistant_v2.2.6_Android.apk</div>
-            <div class="file-desc">XXT助手主程序（com.XxtAssistant.mobile）</div>
-          </div>
-          <a class="btn" href="./files/XxtAssistant-Android.apk">直接下载</a>
-        </li>
-        <li class="file-item" data-asset-alias="XxtAssistant-Plugin-exam.apk">
-          <div class="file-meta">
-            <div class="file-name">XxtAssistant-Plugin-exam.apk</div>
-            <div class="file-desc">XXT考试助手独立插件（悬浮窗 + 无障碍）</div>
-          </div>
-          <a class="btn" href="./files/XxtAssistant-Plugin-exam.apk">直接下载</a>
-        </li>
-        <li class="file-item" data-asset-alias="XxtAssistant-Plugin-agy.apk">
-          <div class="file-meta">
-            <div class="file-name">XxtAssistant-Plugin-agy.apk</div>
-            <div class="file-desc">Antigravity (Gemini) CLI 插件</div>
-          </div>
-          <a class="btn" href="./files/XxtAssistant-Plugin-agy.apk">直接下载</a>
-        </li>
-        <li class="file-item" data-asset-alias="XxtAssistant-Plugin-claude.apk">
-          <div class="file-meta">
-            <div class="file-name">XxtAssistant-Plugin-claude.apk</div>
-            <div class="file-desc">Claude Code CLI 插件</div>
-          </div>
-          <a class="btn" href="./files/XxtAssistant-Plugin-claude.apk">直接下载</a>
-        </li>
-        <li class="file-item" data-asset-alias="XxtAssistant-Plugin-codex.apk">
-          <div class="file-meta">
-            <div class="file-name">XxtAssistant-Plugin-codex.apk</div>
-            <div class="file-desc">Codex (ChatGPT) CLI 插件</div>
-          </div>
-          <a class="btn" href="./files/XxtAssistant-Plugin-codex.apk">直接下载</a>
-        </li>
-      </ul>
-    </section>
-
-    <section class="card">
-      <h2>规则说明</h2>
-      <div class="file-desc">
-        <div>• 最新版直链格式：<code>/download/files/&lt;Release附件文件名&gt;</code></div>
-        <div>• 指定版本直链格式：<code>/download/files/&lt;Release标签名&gt;/&lt;Release附件文件名&gt;</code></div>
+    <!-- 根据浏览器 UA 自动推荐的首推下载卡片 -->
+    <section class="hero-card" id="recommendedCard" data-asset-alias="XXTAssistant-Windows.exe">
+      <div class="hero-top">
+        <span class="tag" id="recBadge">为您推荐</span>
+        <span class="file-ver" id="recVer" style="margin-left:0;display:none;"></span>
+      </div>
+      <h2 class="hero-title" id="recTitle">Windows x64 客户端</h2>
+      <p class="hero-hint" id="recHint">已根据您的设备自动推荐最合适的版本。</p>
+      <div class="hero-file file-name" id="recFile">XXTAssistant_v2.2.7_x64_Windows.exe</div>
+      <div class="hero-actions">
+        <a class="btn btn-hero" id="recDownloadBtn" href="./files/XXTAssistant-Windows.exe">立即下载</a>
       </div>
     </section>
+
+    <!-- 操作按钮：更多系统版本（显眼） / 其他下载（插件） -->
+    <div class="action-bar">
+      <button type="button" class="toggle-btn toggle-btn-primary" id="btnMoreSystems" aria-expanded="false" aria-controls="panelMoreSystems">
+        <span>更多系统版本</span>
+        <span class="chev" aria-hidden="true">▾</span>
+      </button>
+      <button type="button" class="toggle-btn toggle-btn-secondary" id="btnOtherDownloads" aria-expanded="false" aria-controls="panelOtherDownloads">
+        <span>其他下载</span>
+        <span class="chev" aria-hidden="true">▾</span>
+      </button>
+    </div>
+
+    <!-- 更多系统版本（仅显示各操作系统版本，不显示插件） -->
+    <div class="collapse-panel" id="panelMoreSystems" aria-hidden="true">
+      <div class="collapse-inner">
+        <section class="card">
+          <h2>所有系统版本</h2>
+          <ul class="file-list">
+            <li class="file-item" data-asset-alias="XXTAssistant-Windows.exe">
+              <div class="file-meta">
+                <div class="file-name">XXTAssistant_v2.2.7_x64_Windows.exe</div>
+                <div class="file-desc">Windows x64 客户端（自动同步最新版）</div>
+              </div>
+              <a class="btn" href="./files/XXTAssistant-Windows.exe">直接下载</a>
+            </li>
+            <li class="file-item" data-asset-alias="XxtAssistant-Android.apk">
+              <div class="file-meta">
+                <div class="file-name">aaaXxtAssistant_v2.2.7_Android.apk</div>
+                <div class="file-desc">Android 客户端（com.XxtAssistant.mobile）</div>
+              </div>
+              <a class="btn" href="./files/XxtAssistant-Android.apk">直接下载</a>
+            </li>
+            <li class="file-item is-upcoming">
+              <div class="file-meta">
+                <div class="file-name">macOS 客户端</div>
+                <div class="file-desc">Apple Silicon / Intel 桌面版</div>
+              </div>
+              <span class="btn-upcoming">敬请期待</span>
+            </li>
+            <li class="file-item is-upcoming">
+              <div class="file-meta">
+                <div class="file-name">iOS 客户端</div>
+                <div class="file-desc">iPhone / iPad 移动版</div>
+              </div>
+              <span class="btn-upcoming">敬请期待</span>
+            </li>
+          </ul>
+        </section>
+      </div>
+    </div>
+
+    <!-- 其他下载（独立插件） -->
+    <div class="collapse-panel" id="panelOtherDownloads" aria-hidden="true">
+      <div class="collapse-inner">
+        <section class="card">
+          <h2>Android 独立插件</h2>
+          <ul class="file-list">
+            <li class="file-item" data-asset-alias="XxtAssistant-Plugin-exam.apk">
+              <div class="file-meta">
+                <div class="file-name">XxtAssistant-Plugin-exam.apk</div>
+                <div class="file-desc">XXT考试助手独立插件（悬浮窗 + 无障碍）</div>
+              </div>
+              <a class="btn" href="./files/XxtAssistant-Plugin-exam.apk">直接下载</a>
+            </li>
+            <li class="file-item" data-asset-alias="XxtAssistant-Plugin-agy.apk">
+              <div class="file-meta">
+                <div class="file-name">XxtAssistant-Plugin-agy.apk</div>
+                <div class="file-desc">Antigravity (Gemini) CLI 插件</div>
+              </div>
+              <a class="btn" href="./files/XxtAssistant-Plugin-agy.apk">直接下载</a>
+            </li>
+            <li class="file-item" data-asset-alias="XxtAssistant-Plugin-claude.apk">
+              <div class="file-meta">
+                <div class="file-name">XxtAssistant-Plugin-claude.apk</div>
+                <div class="file-desc">Claude Code CLI 插件</div>
+              </div>
+              <a class="btn" href="./files/XxtAssistant-Plugin-claude.apk">直接下载</a>
+            </li>
+            <li class="file-item" data-asset-alias="XxtAssistant-Plugin-codex.apk">
+              <div class="file-meta">
+                <div class="file-name">XxtAssistant-Plugin-codex.apk</div>
+                <div class="file-desc">Codex (ChatGPT) CLI 插件</div>
+              </div>
+              <a class="btn" href="./files/XxtAssistant-Plugin-codex.apk">直接下载</a>
+            </li>
+          </ul>
+        </section>
+      </div>
+    </div>
 
     <div class="nav">
       <a href="../">返回主页</a>
@@ -190,6 +386,79 @@
   </main>
   <script>
     (function () {
+      function detectRecommendation(ua, platform, maxTouchPoints) {
+        var u = String(ua || "");
+        var p = String(platform || "");
+        var touch = Number(maxTouchPoints || 0);
+        var isAndroid = /Android/i.test(u);
+        var isIOS = /iPhone|iPad|iPod/i.test(u) || (/Macintosh/i.test(u) && touch > 1) || (/MacIntel/i.test(p) && touch > 1);
+        var isMac = !isIOS && (/Macintosh|Mac OS X/i.test(u) || /Mac/i.test(p));
+        var isWin = /Windows|Win32|Win64/i.test(u) || /Win/i.test(p);
+
+        if (isAndroid || isIOS) {
+          return {
+            alias: "XxtAssistant-Android.apk",
+            title: "Android 客户端",
+            badge: isIOS ? "检测到 iOS 设备" : "检测到 Android 设备",
+            hint: isIOS
+              ? "当前检测到 iOS 设备（iOS 版敬请期待），暂为您推荐 Android 客户端。"
+              : "已根据您的设备自动推荐 Android 客户端。",
+            fallbackFile: "aaaXxtAssistant_v2.2.7_Android.apk",
+            fallbackHref: "./files/XxtAssistant-Android.apk"
+          };
+        }
+        return {
+          alias: "XXTAssistant-Windows.exe",
+          title: "Windows x64 客户端",
+          badge: isMac ? "检测到 macOS 设备" : (isWin ? "检测到 Windows 设备" : "推荐桌面版"),
+          hint: isMac
+            ? "当前检测到 macOS 设备（macOS 版敬请期待），暂为您推荐 Windows x64 客户端。"
+            : "已根据您的设备自动推荐 Windows x64 客户端。",
+          fallbackFile: "XXTAssistant_v2.2.7_x64_Windows.exe",
+          fallbackHref: "./files/XXTAssistant-Windows.exe"
+        };
+      }
+
+      var rec = detectRecommendation(
+        navigator.userAgent,
+        navigator.platform,
+        navigator.maxTouchPoints
+      );
+      var heroCard = document.getElementById("recommendedCard");
+      if (heroCard) heroCard.setAttribute("data-asset-alias", rec.alias);
+      var recBadge = document.getElementById("recBadge");
+      if (recBadge) recBadge.textContent = rec.badge;
+      var recTitle = document.getElementById("recTitle");
+      if (recTitle) recTitle.textContent = rec.title;
+      var recHint = document.getElementById("recHint");
+      if (recHint) recHint.textContent = rec.hint;
+      var recFile = document.getElementById("recFile");
+      if (recFile) recFile.textContent = rec.fallbackFile;
+      var recBtn = document.getElementById("recDownloadBtn");
+      if (recBtn) recBtn.setAttribute("href", rec.fallbackHref);
+
+      function setupToggle(btnId, panelId, otherBtnId, otherPanelId) {
+        var btn = document.getElementById(btnId);
+        var panel = document.getElementById(panelId);
+        var otherBtn = document.getElementById(otherBtnId);
+        var otherPanel = document.getElementById(otherPanelId);
+        if (!btn || !panel) return;
+        btn.addEventListener("click", function () {
+          var willOpen = !panel.classList.contains("open");
+          if (willOpen && otherPanel && otherBtn) {
+            otherPanel.classList.remove("open");
+            otherPanel.setAttribute("aria-hidden", "true");
+            otherBtn.setAttribute("aria-expanded", "false");
+          }
+          panel.classList.toggle("open", willOpen);
+          panel.setAttribute("aria-hidden", willOpen ? "false" : "true");
+          btn.setAttribute("aria-expanded", willOpen ? "true" : "false");
+        });
+      }
+
+      setupToggle("btnMoreSystems", "panelMoreSystems", "btnOtherDownloads", "panelOtherDownloads");
+      setupToggle("btnOtherDownloads", "panelOtherDownloads", "btnMoreSystems", "panelMoreSystems");
+
       fetch("./files/versions.json", { cache: "no-store" })
         .then(function (r) { return r.ok ? r.json() : null; })
         .then(function (data) {
@@ -199,19 +468,36 @@
             var alias = item.getAttribute("data-asset-alias");
             var entry = alias && data.files[alias];
             if (!entry || !entry.filename) return;
+            var isHero = item.id === "recommendedCard";
+            var verText = entry.version ? ("v" + String(entry.version).replace(/^v/i, "")) : "";
+            var targetUrl = entry.url || ("./files/" + encodeURIComponent(entry.filename));
+
+            if (isHero) {
+              var hFile = document.getElementById("recFile");
+              if (hFile) hFile.textContent = entry.filename;
+              var hVer = document.getElementById("recVer");
+              if (hVer && verText) {
+                hVer.textContent = verText;
+                hVer.style.display = "inline-block";
+              }
+              var hBtn = document.getElementById("recDownloadBtn");
+              if (hBtn) hBtn.setAttribute("href", targetUrl);
+              return;
+            }
+
             var nameEl = item.querySelector(".file-name");
             if (nameEl) {
               nameEl.textContent = entry.filename;
-              if (entry.version) {
+              if (verText) {
                 var badge = document.createElement("span");
                 badge.className = "file-ver";
-                badge.textContent = "v" + String(entry.version).replace(/^v/i, "");
+                badge.textContent = verText;
                 nameEl.appendChild(badge);
               }
             }
             var linkEl = item.querySelector("a.btn");
             if (linkEl) {
-              linkEl.setAttribute("href", entry.url || ("./files/" + encodeURIComponent(entry.filename)));
+              linkEl.setAttribute("href", targetUrl);
             }
           });
         })
