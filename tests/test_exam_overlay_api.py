@@ -574,6 +574,83 @@ class ExamOverlayServerApiTests(unittest.TestCase):
             self.assertFalse(after["engine_ok"])
         ai_engine.clear_all_ai_engine_session_health()
 
+    def test_windows_app_update_helpers_and_routes(self) -> None:
+        from core import server as srv
+
+        self.assertEqual(srv.compare_semver("v2.2.7", "2.2.6"), 1)
+        self.assertEqual(srv.compare_semver("2.10.0", "2.2.9"), 1)
+        self.assertEqual(srv.compare_semver("v2.2.6", "2.2.6"), 0)
+        self.assertEqual(srv.compare_semver("2.2.5", "2.2.6"), -1)
+        self.assertRegex(srv.get_local_app_version(), r"^\d+\.\d+(?:\.\d+)?$")
+
+        class _FakeResp:
+            def __init__(self, payload: dict) -> None:
+                self._raw = json.dumps(payload).encode("utf-8")
+
+            def read(self) -> bytes:
+                return self._raw
+
+            def __enter__(self) -> "_FakeResp":
+                return self
+
+            def __exit__(self, *args: object) -> None:
+                return None
+
+        newer_payload = {
+            "ok": True,
+            "latest_version": "2.2.7",
+            "files": {
+                "XXTAssistant-Windows.exe": {
+                    "filename": "XXTAssistant_v2.2.7_x64_Windows.exe",
+                    "version": "2.2.7",
+                    "url": "https://xxt.reistone.top/download/files/XXTAssistant_v2.2.7_x64_Windows.exe",
+                }
+            },
+        }
+        with patch("core.server.get_local_app_version", return_value="2.2.6"), patch(
+            "core.server.urllib.request.urlopen",
+            return_value=_FakeResp(newer_payload),
+        ):
+            status, data = self._post("/api/app/check-update", {})
+            self.assertEqual(status, 200)
+            self.assertTrue(data["ok"])
+            self.assertTrue(data["update_available"])
+            self.assertEqual(data["latest_version"], "2.2.7")
+            self.assertEqual(data["filename"], "XXTAssistant_v2.2.7_x64_Windows.exe")
+
+        with patch("core.server.get_local_app_version", return_value="2.2.7"), patch(
+            "core.server.urllib.request.urlopen",
+            return_value=_FakeResp(newer_payload),
+        ):
+            status, data = self._post("/api/app/check-update", {})
+            self.assertEqual(status, 200)
+            self.assertTrue(data["ok"])
+            self.assertFalse(data["update_available"])
+
+        with patch("core.server.urllib.request.urlopen", side_effect=OSError("offline")):
+            res = srv.check_windows_app_update(timeout_sec=1)
+            self.assertFalse(res["ok"])
+            self.assertFalse(res["update_available"])
+
+        with patch.object(self.controller.bridge, "open_external_url") as mock_open:
+            status, data = self._post(
+                "/api/app/open-update-download",
+                {"url": "https://evil.example.com/bad.exe"},
+            )
+            self.assertEqual(status, 200)
+            self.assertEqual(data["url"], srv.WINDOWS_UPDATE_FALLBACK_URL)
+            mock_open.assert_called_once_with(srv.WINDOWS_UPDATE_FALLBACK_URL)
+
+        with patch.object(self.controller.bridge, "open_external_url") as mock_open:
+            target_url = "https://xxt.reistone.top/download/files/XXTAssistant_v2.2.7_x64_Windows.exe"
+            status, data = self._post(
+                "/api/app/open-update-download",
+                {"url": target_url},
+            )
+            self.assertEqual(status, 200)
+            self.assertEqual(data["url"], target_url)
+            mock_open.assert_called_once_with(target_url)
+
 
 if __name__ == "__main__":
     unittest.main()

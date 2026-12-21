@@ -502,7 +502,8 @@ select.input option {
   border-color: var(--border) !important;
   color: var(--btn-disabled-text) !important;
   cursor: not-allowed;
-  opacity: 0.72;
+  opacity: 0.52;
+  filter: grayscale(0.35);
 }
 
 .btn-primary {

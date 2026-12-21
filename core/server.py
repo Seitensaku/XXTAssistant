@@ -13,6 +13,7 @@ import re
 import sys
 import threading
 import time
+import urllib.request
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
@@ -62,7 +63,7 @@ from .config import (
     upsert_sign_location,
 )
 from .exam_overlay_engine import solve_exam_overlay
-from .paths import DATA_DIR, LOG_FILE, QUESTION_CACHE_FILE, WEB_DIR, event_bus
+from .paths import DATA_DIR, LOG_FILE, NEO_ROOT, QUESTION_CACHE_FILE, WEB_DIR, event_bus
 from .sign_engine import (
     ChaoxingSignClient,
     locate_current_position,
@@ -83,6 +84,103 @@ from .wallpaper import (
 
 _EXAM_BRIDGE_TOKEN_LOCK = threading.Lock()
 _EXAM_BRIDGE_TOKEN: str | None = None
+
+WINDOWS_VERSIONS_JSON_URL = "https://xxt.reistone.top/download/files/versions.json"
+WINDOWS_UPDATE_ASSET_KEY = "XXTAssistant-Windows.exe"
+WINDOWS_UPDATE_FALLBACK_URL = "https://xxt.reistone.top/download/files/XXTAssistant-Windows.exe"
+_WINDOWS_UPDATE_ALLOWED_PREFIX = "https://xxt.reistone.top/download/files/"
+_WINDOWS_EXE_NAME_RE = re.compile(
+    r"^xxtassistant[_-]v?[\d.]+[_-]x64[_-](?:windows|installer)\.exe$",
+    re.IGNORECASE,
+)
+
+
+def get_local_app_version() -> str:
+    pyproject = NEO_ROOT / "pyproject.toml"
+    try:
+        text = pyproject.read_text(encoding="utf-8")
+    except OSError:
+        return "0.0.0"
+    m = re.search(r'(?m)^\s*version\s*=\s*"([0-9]+(?:\.[0-9]+){1,3})"', text)
+    return m.group(1) if m else "0.0.0"
+
+
+def compare_semver(remote: str, local: str) -> int:
+    def _parts(raw: str) -> list[int]:
+        clean = str(raw or "").strip().lstrip("vV")
+        if not clean:
+            return [0]
+        out: list[int] = []
+        for seg in clean.split("."):
+            dm = re.match(r"(\d+)", seg)
+            out.append(int(dm.group(1)) if dm else 0)
+        return out
+
+    rp = _parts(remote)
+    lp = _parts(local)
+    max_len = max(len(rp), len(lp))
+    for i in range(max_len):
+        rv = rp[i] if i < len(rp) else 0
+        lv = lp[i] if i < len(lp) else 0
+        if rv != lv:
+            return 1 if rv > lv else -1
+    return 0
+
+
+def check_windows_app_update(timeout_sec: int = 10) -> dict[str, Any]:
+    local_ver = get_local_app_version()
+    req = urllib.request.Request(
+        WINDOWS_VERSIONS_JSON_URL,
+        headers={
+            "Accept": "application/json",
+            "User-Agent": f"XxtAssistant-Windows/{local_ver}",
+        },
+        method="GET",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=timeout_sec) as resp:
+            raw = resp.read().decode("utf-8", errors="replace")
+        data = json.loads(raw)
+    except Exception as e:
+        return {
+            "ok": False,
+            "current_version": local_ver,
+            "update_available": False,
+            "error": str(e),
+        }
+
+    files = data.get("files") if isinstance(data, dict) else None
+    if not isinstance(files, dict):
+        files = {}
+    entry = files.get(WINDOWS_UPDATE_ASSET_KEY)
+    if not isinstance(entry, dict):
+        for fname, val in files.items():
+            if isinstance(val, dict) and _WINDOWS_EXE_NAME_RE.match(str(fname)):
+                entry = val
+                break
+
+    if not isinstance(entry, dict):
+        return {
+            "ok": True,
+            "current_version": local_ver,
+            "latest_version": str((data or {}).get("latest_version") or "").lstrip("vV"),
+            "update_available": False,
+            "filename": "",
+            "download_url": WINDOWS_UPDATE_FALLBACK_URL,
+        }
+
+    remote_ver = str(entry.get("version") or entry.get("tag") or "").strip().lstrip("vV")
+    filename = str(entry.get("filename") or "").strip()
+    download_url = str(entry.get("url") or "").strip() or WINDOWS_UPDATE_FALLBACK_URL
+    update_available = bool(remote_ver and compare_semver(remote_ver, local_ver) > 0)
+    return {
+        "ok": True,
+        "current_version": local_ver,
+        "latest_version": remote_ver,
+        "update_available": update_available,
+        "filename": filename,
+        "download_url": download_url,
+    }
 
 
 def set_exam_bridge_token(token: str | None) -> str:
@@ -312,6 +410,8 @@ class NeoAppServer:
                         {
                             "ok": True,
                             "config": cfg,
+                            "app_version": get_local_app_version(),
+                            "desktop_update_supported": (sys.platform == "win32"),
                             "presets": get_presets_payload(cli_auth_hints=cli_auth_hints),
                             "platform": server_ref.controller.bridge.platform_name,
                             "theme": server_ref.controller.bridge.get_system_theme(),
@@ -439,6 +539,18 @@ class NeoAppServer:
                         if refresh:
                             refresh()
                         self._send_json({"ok": True, "config": saved})
+                        return
+
+                    if path == "/api/app/check-update":
+                        self._send_json(check_windows_app_update(timeout_sec=10))
+                        return
+
+                    if path == "/api/app/open-update-download":
+                        url = str(body.get("url") or "").strip()
+                        if not url.startswith(_WINDOWS_UPDATE_ALLOWED_PREFIX):
+                            url = WINDOWS_UPDATE_FALLBACK_URL
+                        server_ref.controller.bridge.open_external_url(url)
+                        self._send_json({"ok": True, "url": url})
                         return
 
                     if path == "/api/config":

@@ -5391,6 +5391,91 @@ function bindOnboardingEvents() {
   $("btnReplayOnboarding")?.addEventListener("click", () => openOnboarding());
 }
 
+function initDesktopUpdateButton(supported) {
+  if (!supported || window.AndroidAppUpdateBridge || window.AndroidDebugLogBridge) {
+    return;
+  }
+  const footerRow = document.querySelector("#tab-settings .settings-footer-row");
+  if (!footerRow || $("btnCheckDesktopUpdate")) return;
+
+  const btn = document.createElement("button");
+  btn.type = "button";
+  btn.id = "btnCheckDesktopUpdate";
+  btn.className = "btn btn-xs";
+  btn.textContent = "检查更新";
+  const replayBtn = $("btnReplayOnboarding");
+  if (replayBtn && replayBtn.parentNode === footerRow) {
+    footerRow.insertBefore(btn, replayBtn);
+  } else {
+    footerRow.appendChild(btn);
+  }
+
+  const updState = {
+    checking: false,
+    updateAvailable: false,
+    downloadUrl: "",
+  };
+  const renderBtn = () => {
+    if (updState.checking) {
+      btn.disabled = true;
+      btn.classList.remove("btn-primary");
+      btn.textContent = "检查中...";
+    } else if (updState.updateAvailable) {
+      btn.disabled = false;
+      btn.classList.add("btn-primary");
+      btn.textContent = "立即更新";
+    } else {
+      btn.disabled = false;
+      btn.classList.remove("btn-primary");
+      btn.textContent = "检查更新";
+    }
+  };
+  renderBtn();
+
+  btn.addEventListener("click", async () => {
+    if (updState.checking) return;
+    if (updState.updateAvailable) {
+      try {
+        await api("/api/app/open-update-download", "POST", {
+          url: updState.downloadUrl || "",
+        });
+        showToast("已在浏览器打开下载链接，下载完成后请运行安装程序");
+      } catch (e) {
+        showToast("打开下载链接失败，请稍后重试");
+      }
+      return;
+    }
+
+    updState.checking = true;
+    renderBtn();
+    try {
+      const res = await api("/api/app/check-update", "POST", {});
+      if (res && res.ok && res.update_available) {
+        updState.checking = false;
+        updState.updateAvailable = true;
+        updState.downloadUrl = String(res.download_url || "");
+        renderBtn();
+        showToast("检测到更新，请点击立即更新");
+      } else if (res && res.ok) {
+        updState.checking = false;
+        updState.updateAvailable = false;
+        renderBtn();
+        showToast("当前已是最新版本");
+      } else {
+        updState.checking = false;
+        updState.updateAvailable = false;
+        renderBtn();
+        showToast("检查更新失败，请稍后重试");
+      }
+    } catch (_) {
+      updState.checking = false;
+      updState.updateAvailable = false;
+      renderBtn();
+      showToast("检查更新失败，请稍后重试");
+    }
+  });
+}
+
 async function init() {
   applyTheme();
   syncActionButtonsVisibility();
@@ -5450,6 +5535,7 @@ async function init() {
     if (data.platform === "macos_wkwebview") {
       document.documentElement.dataset.platform = "macos";
     }
+    initDesktopUpdateButton(Boolean(data.desktop_update_supported));
     $("platformBadge").textContent = badgeMap[data.platform] || data.platform || "已连接";
     $("inputNavUrl").value = data.current_url || "";
 
