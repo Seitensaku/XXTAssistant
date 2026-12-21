@@ -29,11 +29,13 @@ import androidx.compose.ui.viewinterop.AndroidView
 import com.xxtcracked.neo.runtime.AndroidCameraPermissionHelper
 import com.xxtcracked.neo.runtime.AndroidCameraQrManager
 import com.xxtcracked.neo.runtime.AndroidScreenShareManager
+import com.xxtcracked.neo.runtime.AppUpdateChecker
 import com.xxtcracked.neo.runtime.CliPluginManager
 import com.xxtcracked.neo.runtime.CliPluginUiState
 import com.xxtcracked.neo.runtime.DebugLogExporter
 import com.xxtcracked.neo.runtime.ExamPluginLauncher
 import com.xxtcracked.neo.runtime.ExamPluginStatus
+import com.xxtcracked.neo.runtime.MainAppUpdateState
 import com.xxtcracked.neo.runtime.PythonBackendManager
 import com.xxtcracked.neo.service.LiveUpdateState
 import com.xxtcracked.neo.ui.theme.Material3WebInjector
@@ -285,6 +287,11 @@ private class AndroidExamPluginJsBridge(
     }
 
     @JavascriptInterface
+    fun checkPluginUpdate() {
+        ExamPluginLauncher.checkForUpdate(context)
+    }
+
+    @JavascriptInterface
     fun uninstallPlugin() {
         ExamPluginLauncher.uninstall(context)
     }
@@ -295,10 +302,38 @@ private class AndroidExamPluginJsBridge(
     }
 }
 
+private class AndroidAppUpdateJsBridge(
+    private val context: Context,
+) {
+    @JavascriptInterface
+    fun getStatusJson(): String = AppUpdateChecker.getMainAppStateJson()
+
+    @JavascriptInterface
+    fun checkUpdate() {
+        AppUpdateChecker.checkMainAppUpdate(context)
+    }
+
+    @JavascriptInterface
+    fun downloadUpdate() {
+        AppUpdateChecker.openMainAppDownload(context)
+    }
+}
+
 private fun serializeExamPluginStatus(st: ExamPluginStatus): String = JSONObject().apply {
     put("installed", st.installed)
     put("versionName", st.versionName)
     put("versionCode", st.versionCode)
+    put("checkingUpdate", st.checkingUpdate)
+    put("updateAvailable", st.updateAvailable)
+    put("latestVersion", st.latestVersion)
+    put("downloadUrl", st.downloadUrl)
+}.toString()
+
+private fun serializeMainAppUpdateState(st: MainAppUpdateState): String = JSONObject().apply {
+    put("checking", st.checking)
+    put("updateAvailable", st.updateAvailable)
+    put("latestVersion", st.latestVersion)
+    put("downloadUrl", st.downloadUrl)
 }.toString()
 
 private fun serializeCliPluginStates(states: Map<String, CliPluginUiState>): String {
@@ -346,6 +381,8 @@ fun ControlPanelWebViewSlot(
     val examPluginStatus by ExamPluginLauncher.status.collectAsState()
     val examPluginStatusJson = remember(examPluginStatus) { serializeExamPluginStatus(examPluginStatus) }
     val latestExamPluginStatusJson by rememberUpdatedState(examPluginStatusJson)
+    val mainAppUpdateState by AppUpdateChecker.mainAppState.collectAsState()
+    val mainAppUpdateStateJson = remember(mainAppUpdateState) { serializeMainAppUpdateState(mainAppUpdateState) }
 
     LaunchedEffect(m3SkinJs) {
         val wv = webViewRef ?: return@LaunchedEffect
@@ -366,6 +403,23 @@ fun ControlPanelWebViewSlot(
             "window.__neoAndroidRefreshExamPlugin && window.__neoAndroidRefreshExamPlugin(${JSONObject.quote(examPluginStatusJson)});",
             null,
         )
+    }
+
+    LaunchedEffect(mainAppUpdateStateJson) {
+        val wv = webViewRef ?: return@LaunchedEffect
+        wv.evaluateJavascript(
+            "window.__neoAndroidRefreshMainUpdate && window.__neoAndroidRefreshMainUpdate(${JSONObject.quote(mainAppUpdateStateJson)});",
+            null,
+        )
+    }
+
+    LaunchedEffect(Unit) {
+        AppUpdateChecker.webToastEvents.collect { msg ->
+            webViewRef?.evaluateJavascript(
+                "window.showToast && window.showToast(${JSONObject.quote(msg)});",
+                null,
+            )
+        }
     }
 
     LaunchedEffect(targetWebTab, interactive) {
@@ -499,6 +553,10 @@ fun ControlPanelWebViewSlot(
                 addJavascriptInterface(
                     AndroidExamPluginJsBridge(ctx.applicationContext),
                     "AndroidExamPluginBridge",
+                )
+                addJavascriptInterface(
+                    AndroidAppUpdateJsBridge(ctx.applicationContext),
+                    "AndroidAppUpdateBridge",
                 )
                 addJavascriptInterface(
                     AndroidSubViewBridge(),

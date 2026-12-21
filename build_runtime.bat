@@ -2,7 +2,7 @@
 chcp 65001 >nul
 setlocal
 cd /d "%~dp0"
-title 构建超星学习通【破解版】精简独立运行环境（系统 Edge WebView2）
+title 构建 XXT助手 精简独立运行环境（系统 Edge WebView2）
 
 set "RUNTIME_DIR=%~dp0runtime"
 set "PY_EXE=%RUNTIME_DIR%\python.exe"
@@ -64,19 +64,19 @@ if errorlevel 1 (
     exit /b 1
 )
 
-echo [5/5] 正在编译原生 GUI 启动器【xuexitong cracked.exe】...
+echo [5/5] 正在编译原生 GUI 启动器【XxtAssistant.exe】...
 set "CSC_EXE=C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
 if exist "%CSC_EXE%" if exist "launcher\Launcher.cs" (
     if exist "launcher\app.ico" (
-        "%CSC_EXE%" /nologo /target:winexe /optimize+ /win32icon:"launcher\app.ico" /r:System.Windows.Forms.dll /out:"xuexitong cracked.exe" "launcher\Launcher.cs"
+        "%CSC_EXE%" /nologo /target:winexe /optimize+ /win32icon:"launcher\app.ico" /r:System.Windows.Forms.dll /out:"XxtAssistant.exe" "launcher\Launcher.cs"
     ) else (
-        "%CSC_EXE%" /nologo /target:winexe /optimize+ /r:System.Windows.Forms.dll /out:"xuexitong cracked.exe" "launcher\Launcher.cs"
+        "%CSC_EXE%" /nologo /target:winexe /optimize+ /r:System.Windows.Forms.dll /out:"XxtAssistant.exe" "launcher\Launcher.cs"
     )
 )
 
 echo.
 echo ============================================================
 echo 精简运行环境构建完成！
-echo 直接双击【xuexitong cracked.exe】即可启动（支持固定到任务栏）。
+echo 直接双击【XxtAssistant.exe】即可启动（支持固定到任务栏）。
 echo ============================================================
 pause

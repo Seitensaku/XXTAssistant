@@ -944,6 +944,15 @@ body.modal-open .app-shell {
   border-radius: 7px;
   background: var(--input-bg);
   border: 1px dashed var(--border);
+  cursor: pointer;
+  transition: border-color 0.16s ease, color 0.16s ease, background-color 0.16s ease;
+}
+
+.account-empty:hover,
+.account-empty:focus-visible {
+  color: var(--accent);
+  border-color: var(--accent);
+  outline: none;
 }
 
 .account-item {

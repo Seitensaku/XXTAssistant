@@ -7,12 +7,16 @@ import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import com.xxtcracked.neo.BuildConfig
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
 import org.json.JSONObject
 import java.io.File
 
@@ -83,6 +87,7 @@ object CliPluginManager {
     )
 
     private val mainHandler = Handler(Looper.getMainLooper())
+    private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     private val _states = MutableStateFlow<Map<String, CliPluginUiState>>(
         specs.keys.associateWith { CliPluginUiState(target = it) },
@@ -229,14 +234,55 @@ object CliPluginManager {
     fun checkForPluginUpdate(context: Context, target: String) {
         val key = target.trim().lowercase()
         val spec = specs[key] ?: return
-        val resolvedUrl = getSavedUrlForTarget(context, key)
-        if (resolvedUrl.startsWith("http://", ignoreCase = true) ||
-            resolvedUrl.startsWith("https://", ignoreCase = true)
-        ) {
-            openDownloadInBrowser(context, key, resolvedUrl)
-        } else {
-            _toastEvents.tryEmit("尚未配置 ${spec.displayName} 插件 GitHub 更新地址")
-            openInstallDialog(key)
+        val appCtx = context.applicationContext
+        val prev = _states.value[key] ?: return
+        if (prev.checkingUpdate) return
+        val updated = LinkedHashMap(_states.value)
+        updated[key] = prev.copy(checkingUpdate = true)
+        _states.value = updated
+
+        ioScope.launch {
+            val pkgInfo = runCatching {
+                appCtx.packageManager.getPackageInfo(spec.packageName, 0)
+            }.getOrNull()
+            val res = AppUpdateChecker.checkAssetUpdate(
+                assetFileName = spec.apkFileName,
+                localVersion = pkgInfo?.versionName.orEmpty(),
+                localLastUpdateTimeMs = pkgInfo?.lastUpdateTime ?: 0L,
+                fallbackUrl = getSavedUrlForTarget(appCtx, key),
+            )
+            val nextMap = LinkedHashMap(_states.value)
+            val cur = nextMap[key] ?: CliPluginUiState(target = key)
+            when {
+                !res.ok -> {
+                    nextMap[key] = cur.copy(
+                        checkingUpdate = false,
+                        updateAvailable = false,
+                    )
+                    _states.value = nextMap
+                    AppUpdateChecker.emitWebToast("检查更新失败，请稍后重试")
+                }
+
+                res.updateAvailable -> {
+                    nextMap[key] = cur.copy(
+                        checkingUpdate = false,
+                        updateAvailable = true,
+                        latestVersion = res.latestVersion,
+                    )
+                    _states.value = nextMap
+                    AppUpdateChecker.emitWebToast("检测到更新，请点击立即更新")
+                }
+
+                else -> {
+                    nextMap[key] = cur.copy(
+                        checkingUpdate = false,
+                        updateAvailable = false,
+                        latestVersion = res.latestVersion,
+                    )
+                    _states.value = nextMap
+                    AppUpdateChecker.emitWebToast("当前已是最新版本")
+                }
+            }
         }
     }
 

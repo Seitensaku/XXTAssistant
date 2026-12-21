@@ -29,7 +29,7 @@ $CscExe        = 'C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe'
 
 # 1. 检查必要项目文件与编译工具
 $LauncherCs  = Join-Path $ProjectRoot 'launcher\Launcher.cs'
-$LauncherExe = Join-Path $ProjectRoot 'xuexitong cracked.exe'
+$LauncherExe = Join-Path $ProjectRoot 'XxtAssistant.exe'
 $reqFiles = @(
     (Join-Path $ProjectRoot 'app.py'),
     $RuntimePy,
@@ -130,7 +130,7 @@ if (($version -ne $defaultVersion) -and (Test-Path $pyproject)) {
 Write-Host "[2/5] 目标版本: v$version (x64, MSI 内核 + 现代安装器 EXE)"
 
 if ([string]::IsNullOrWhiteSpace($OutputPath)) {
-    $OutputPath = Join-Path $ProjectRoot "超星学习通【破解版】_v${version}_x64_安装包.exe"
+    $OutputPath = Join-Path $ProjectRoot "XXTAssistant_v${version}_x64_Windows.exe"
 }
 
 # 5. 构建干净暂存目录与中间产物目录（位于 bat 所在目录下短路径 .msi_tmp，结束后自动清理）
@@ -155,21 +155,21 @@ try {
     $env:TEMP = $localTmp
     $env:TMP  = $localTmp
 
-    # 若 launcher\Launcher.cs 有更新，打包前自动重新编译启动器 xuexitong cracked.exe
+    # 若 launcher\Launcher.cs 有更新，打包前自动重新编译启动器 XxtAssistant.exe
     if ((Test-Path $LauncherCs) -and (
         -not (Test-Path $LauncherExe) -or
         ((Get-Item $LauncherCs).LastWriteTimeUtc -gt (Get-Item $LauncherExe).LastWriteTimeUtc)
     )) {
-        Write-Host "  - 检测到 launcher\Launcher.cs 已更新，正在重新编译 xuexitong cracked.exe..." -ForegroundColor Cyan
+        Write-Host "  - 检测到 launcher\Launcher.cs 已更新，正在重新编译 XxtAssistant.exe..." -ForegroundColor Cyan
         & $CscExe /nologo /target:winexe /optimize+ "/win32icon:$IconPath" /r:System.Windows.Forms.dll "/out:$LauncherExe" $LauncherCs
         if ($LASTEXITCODE -ne 0) {
-            throw "重新编译 xuexitong cracked.exe 失败，退出码: $LASTEXITCODE"
+            throw "重新编译 XxtAssistant.exe 失败，退出码: $LASTEXITCODE"
         }
     }
 
     Write-Host "[3/5] 正在整理干净分发文件（排除 config.json、data 登录缓存、mobile 与 tools）..."
     $rootFiles = @(
-        'xuexitong cracked.exe',
+        'XxtAssistant.exe',
         'app.py',
         'pyproject.toml',
         'requirements.txt',

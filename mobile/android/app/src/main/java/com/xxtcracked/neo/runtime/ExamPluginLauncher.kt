@@ -10,15 +10,23 @@ import android.os.Looper
 import android.widget.Toast
 import com.xxtcracked.neo.BuildConfig
 import com.xxtcracked.neo.service.StudyLiveUpdateService
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
 import org.json.JSONObject
 
 data class ExamPluginStatus(
     val installed: Boolean = false,
     val versionName: String = "",
     val versionCode: Long = 0L,
+    val checkingUpdate: Boolean = false,
+    val updateAvailable: Boolean = false,
+    val latestVersion: String = "",
+    val downloadUrl: String = "",
 )
 
 /**
@@ -37,12 +45,14 @@ object ExamPluginLauncher {
     const val DEFAULT_EXAM_PLUGIN_URL = "https://xxt.reistone.top/download/files/XxtAssistant-Plugin-exam.apk"
 
     private val mainHandler = Handler(Looper.getMainLooper())
+    private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     private val _status = MutableStateFlow(ExamPluginStatus())
     val status: StateFlow<ExamPluginStatus> = _status.asStateFlow()
 
     fun refresh(context: Context): ExamPluginStatus {
         val appCtx = context.applicationContext
+        val prev = _status.value
         val pkgInfo = runCatching {
             appCtx.packageManager.getPackageInfo(PLUGIN_PACKAGE, 0)
         }.getOrNull()
@@ -53,10 +63,15 @@ object ExamPluginLauncher {
                 @Suppress("DEPRECATION")
                 pkgInfo.versionCode.toLong()
             }
+            val upgraded = prev.versionCode > 0L && code > prev.versionCode
             ExamPluginStatus(
                 installed = true,
                 versionName = pkgInfo.versionName.orEmpty(),
                 versionCode = code,
+                checkingUpdate = prev.checkingUpdate,
+                updateAvailable = if (upgraded) false else prev.updateAvailable,
+                latestVersion = if (upgraded) "" else prev.latestVersion,
+                downloadUrl = if (upgraded) "" else prev.downloadUrl,
             )
         } else {
             ExamPluginStatus(installed = false)
@@ -71,7 +86,57 @@ object ExamPluginLauncher {
             put("installed", st.installed)
             put("versionName", st.versionName)
             put("versionCode", st.versionCode)
+            put("checkingUpdate", st.checkingUpdate)
+            put("updateAvailable", st.updateAvailable)
+            put("latestVersion", st.latestVersion)
+            put("downloadUrl", st.downloadUrl)
         }.toString()
+    }
+
+    fun checkForUpdate(context: Context) {
+        val appCtx = context.applicationContext
+        val cur = refresh(appCtx)
+        if (!cur.installed || cur.checkingUpdate) return
+        _status.value = cur.copy(checkingUpdate = true)
+        ioScope.launch {
+            val pkgInfo = runCatching {
+                appCtx.packageManager.getPackageInfo(PLUGIN_PACKAGE, 0)
+            }.getOrNull()
+            val res = AppUpdateChecker.checkAssetUpdate(
+                assetFileName = BUNDLED_APK_FILE_NAME,
+                localVersion = pkgInfo?.versionName.orEmpty(),
+                localLastUpdateTimeMs = pkgInfo?.lastUpdateTime ?: 0L,
+                fallbackUrl = resolveDownloadUrl(),
+            )
+            when {
+                !res.ok -> {
+                    _status.value = _status.value.copy(
+                        checkingUpdate = false,
+                        updateAvailable = false,
+                    )
+                    AppUpdateChecker.emitWebToast("检查更新失败，请稍后重试")
+                }
+
+                res.updateAvailable -> {
+                    _status.value = _status.value.copy(
+                        checkingUpdate = false,
+                        updateAvailable = true,
+                        latestVersion = res.latestVersion,
+                        downloadUrl = res.downloadUrl.ifBlank { resolveDownloadUrl() },
+                    )
+                    AppUpdateChecker.emitWebToast("检测到更新，请点击立即更新")
+                }
+
+                else -> {
+                    _status.value = _status.value.copy(
+                        checkingUpdate = false,
+                        updateAvailable = false,
+                        latestVersion = res.latestVersion,
+                    )
+                    AppUpdateChecker.emitWebToast("当前已是最新版本")
+                }
+            }
+        }
     }
 
     fun isInstalled(context: Context): Boolean = refresh(context).installed
@@ -88,7 +153,7 @@ object ExamPluginLauncher {
 
     fun installBundledExamPlugin(context: Context) {
         val appCtx = context.applicationContext
-        val url = resolveDownloadUrl()
+        val url = _status.value.downloadUrl.trim().ifBlank { resolveDownloadUrl() }
         mainHandler.post {
             if (url.startsWith("http://", ignoreCase = true) ||
                 url.startsWith("https://", ignoreCase = true)

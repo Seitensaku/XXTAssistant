@@ -540,7 +540,11 @@ object ExamAutoSolverCoordinator {
                     publishState(appContext, doneState)
                     if (shouldExpandExplanation) {
                         withContext(Dispatchers.Main.immediate) {
-                            ExamOverlayController.expandForExplanation()
+                            if (!autoMode) {
+                                ExamOverlayController.notifySingleResultReady()
+                            } else {
+                                ExamOverlayController.expandForExplanation()
+                            }
                         }
                     }
                 }

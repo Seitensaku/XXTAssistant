@@ -13,6 +13,7 @@ import android.media.projection.MediaProjectionManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.PowerManager
 import android.provider.Settings
 import android.util.TypedValue
 import android.view.Gravity
@@ -85,6 +86,9 @@ class ExamSetupActivity : Activity() {
     private lateinit var step2Badge: TextView
     private lateinit var step2Btn: TextView
 
+    private lateinit var step3BatteryBadge: TextView
+    private lateinit var step3BatteryBtn: TextView
+
     private lateinit var step3Badge: TextView
     private lateinit var step3Btn: TextView
     private var step3AutoReadyPill: TextView? = null
@@ -108,6 +112,7 @@ class ExamSetupActivity : Activity() {
     private var lastOverlayOk = false
     private var lastA11yOk = false
     private var lastA11ySystemOnly = false
+    private var lastHostBatteryOk = false
     private var lastCaptureOk = false
     private var lastBridgeOk: Boolean? = null
     private var lastAiEngineOk: Boolean? = null
@@ -217,9 +222,9 @@ class ExamSetupActivity : Activity() {
 
         headerSubtitleView = TextView(this).apply {
             text = if (isApi30Plus) {
-                "两步完成授权后即可在学习通答题页呼出悬浮 AI 助手（与主程序权限完全隔离，绝不自动点击交卷）"
+                "三步完成配置后即可在学习通答题页呼出悬浮 AI 助手（与主程序权限完全隔离，绝不自动点击交卷）"
             } else {
-                "三步完成授权后即可在学习通答题页呼出悬浮 AI 助手（与主程序权限完全隔离，绝不自动点击交卷）"
+                "四步完成配置后即可在学习通答题页呼出悬浮 AI 助手（与主程序权限完全隔离，绝不自动点击交卷）"
             }
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
             setLineSpacing(dpF(2), 1.12f)
@@ -306,9 +311,15 @@ class ExamSetupActivity : Activity() {
                 }
             }
             val wTv = TextView(this@ExamSetupActivity).apply {
-                text = "Android 13+ 受限设置提示：若在无障碍列表中看到「受限设置」灰显无法开启，请先点击下方打开应用信息 → 右上角「⋮」→「允许受限设置」，再返回开启。"
+                text = "受限提示\n" +
+                    "若无障碍开关灰显或提示受限无法开启，请先点击上方尝试开启一次无障碍，再按机型操作：\n" +
+                    "• 小米系：打开应用信息 → 权限管理 → 右上角「⋮」→ 允许受限制的设置\n" +
+                    "• 荣耀：尝试开启无障碍时，点击上方红色提示 → 解除受限\n" +
+                    "• 三星 / Pixel：打开应用信息 → 右上角「⋮」→ 允许受限制的设置\n" +
+                    "• OPPO系：打开应用信息 → 权限管理 → 右上角「⋮」→ 允许受限制的设置\n" +
+                    "• vivo系：打开应用信息 → 右上角「⋮」→ 允许受限设置"
                 setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
-                setLineSpacing(dpF(2), 1.12f)
+                setLineSpacing(dpF(2), 1.18f)
             }
             wBox.addView(wTv)
             wBox.addView(makeSecondaryButton("打开应用信息（解除受限设置）") {
@@ -320,9 +331,22 @@ class ExamSetupActivity : Activity() {
         }
         root.addView(step2Card, lpMarginTop(12))
 
-        // Step 3: MediaProjection fallback (hidden on API 30+ where AccessibilityService.takeScreenshot() is used)
-        val step3Card = makeStepCard(
+        // Step 3: Main app unrestricted battery policy
+        val step3BatteryCard = makeStepCard(
             stepNum = "3",
+            title = "主程序电池策略（无限制）",
+            desc = "使用 XXT考试助手 期间，必须将「XXT助手」主程序的电池策略改为「无限制」，否则系统容易杀后台导致识题失败；使用完 XXT考试助手 后可随时改回原电池策略。",
+            btnText = "前往设置主程序电池策略",
+            onClick = { openHostBatterySettings() },
+        ) { badge, btn ->
+            step3BatteryBadge = badge
+            step3BatteryBtn = btn
+        }
+        root.addView(step3BatteryCard, lpMarginTop(12))
+
+        // Step 4: MediaProjection fallback (hidden on API 30+ where AccessibilityService.takeScreenshot() is used)
+        val step3Card = makeStepCard(
+            stepNum = "4",
             title = "屏幕截图授权",
             desc = "用于在识别时截取当前题目画面并叠加编号框发送给 AI（仅截取画面，不采集任何音频）。",
             btnText = "授权屏幕截图",
@@ -626,6 +650,11 @@ class ExamSetupActivity : Activity() {
         lastA11yOk = ExamAccessibilityService.isConnected()
         lastA11ySystemOnly = !lastA11yOk && ExamAccessibilityService.isEnabledInSystemSettings(this)
         val isApi30Plus = Build.VERSION.SDK_INT >= Build.VERSION_CODES.R
+        val hostPkg = HOST_PACKAGES.first()
+        lastHostBatteryOk = runCatching {
+            val pm = getSystemService(PowerManager::class.java)
+            pm?.isIgnoringBatteryOptimizations(hostPkg) == true
+        }.getOrDefault(false)
         lastCaptureOk = isApi30Plus || ExamScreenCaptureHolder.isReady()
 
         step1Btn.text = if (lastOverlayOk) "悬浮窗权限已就绪（可点此查看）" else "前往开启悬浮窗"
@@ -634,6 +663,7 @@ class ExamSetupActivity : Activity() {
             lastA11ySystemOnly -> "连接已断开，请先关闭再重新开启"
             else -> "前往开启无障碍"
         }
+        step3BatteryBtn.text = if (lastHostBatteryOk) "主程序电池已设为无限制（可点此查看）" else "前往设置主程序电池策略"
         if (!isApi30Plus) {
             step3Btn.text = if (lastCaptureOk) "屏幕采集已运行（重新授权）" else "授权屏幕截图"
         }
@@ -651,6 +681,7 @@ class ExamSetupActivity : Activity() {
             if (lastA11ySystemOnly) "需重开" else "待开启",
             p,
         )
+        applyBadgeStyle(step3BatteryBadge, lastHostBatteryOk, "已无限制", "建议设置", p)
         val step3OkLabel = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             "已自动就绪"
         } else {
@@ -768,6 +799,23 @@ class ExamSetupActivity : Activity() {
             startActivity(
                 Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName")),
             )
+        }
+    }
+
+    private fun openHostBatterySettings() {
+        val hostPkg = HOST_PACKAGES.firstOrNull { pkg ->
+            runCatching {
+                packageManager.getPackageInfo(pkg, 0)
+                true
+            }.getOrDefault(false)
+        } ?: HOST_PACKAGES.first()
+        runCatching {
+            startActivity(
+                Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$hostPkg")),
+            )
+            Toast.makeText(this, "请在电池/耗电管理中将 XXT助手 设为「无限制」", Toast.LENGTH_LONG).show()
+        }.onFailure {
+            Toast.makeText(this, "未检测到 XXT助手 主程序，请先安装并打开主程序", Toast.LENGTH_SHORT).show()
         }
     }
 

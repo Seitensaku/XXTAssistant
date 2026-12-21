@@ -23,9 +23,13 @@ from .ai_engine import (
     _fetch_openai_api_models_with_profiles,
     check_api_provider_status,
     check_deepseek_status,
+    clear_all_ai_engine_session_health,
+    clear_cli_engine_session_health,
     fetch_available_models,
     get_active_ai_engine_status,
     get_all_cached_api_profiles_by_target,
+    mark_api_engine_session_healthy,
+    mark_cli_engine_session_healthy,
     pick_preferred_api_model,
     pick_preferred_deepseek_model,
     probe_api_model_thinking_profile,
@@ -438,7 +442,18 @@ class NeoAppServer:
                         return
 
                     if path == "/api/config":
+                        prev_cfg = load_config()
                         saved = save_config(body)
+                        ai_cfg_changed = any(
+                            prev_cfg.get(k) != saved.get(k)
+                            for k in set(prev_cfg.keys()) | set(saved.keys())
+                            if k in ("ai_provider", "custom_base_url", "custom_model")
+                            or k.endswith("_api_key")
+                            or k.endswith("_source")
+                            or k.endswith("_path")
+                        )
+                        if ai_cfg_changed:
+                            clear_all_ai_engine_session_health()
                         server_ref.controller.reset_auto_login_flag()
                         agy_daemon.sync_with_config(saved)
                         if body.get("_log_save", True):
@@ -649,6 +664,8 @@ class NeoAppServer:
                                 except Exception:
                                     pass
                                 raise
+                            if models:
+                                mark_cli_engine_session_healthy("codex", cfg)
                             try:
                                 event_bus.emit_log(
                                     f"Codex 模型列表已联网刷新（共 {max(0, len(models) - 1)} 个可选模型）。"
@@ -669,6 +686,8 @@ class NeoAppServer:
                                 except Exception:
                                     pass
                                 raise
+                            if models:
+                                mark_cli_engine_session_healthy("claude", cfg)
                             try:
                                 event_bus.emit_log(
                                     f"Claude Code 模型列表已刷新（共 {len(models)} 个可用模型）。"
@@ -722,6 +741,7 @@ class NeoAppServer:
                                         model_profiles[active_model] = probed
                                 except Exception:
                                     pass
+                            mark_api_engine_session_healthy(target, cfg, models=items, model_profiles=model_profiles)
                             event_bus.emit_log(f"{spec['display_name']} 语言模型列表已刷新，共 {len(items)} 个模型。")
                             self._send_json(
                                 {
@@ -735,6 +755,8 @@ class NeoAppServer:
                             return
                         items = fetch_available_models(target, cfg)
                         if target == "agy":
+                            if items:
+                                mark_cli_engine_session_healthy("agy", cfg)
                             set_cached_agy_models(items)
                             order, groups = group_agy_models(items)
                             agy_daemon.sync_with_config(load_config())
@@ -816,6 +838,10 @@ class NeoAppServer:
                             if k in body and body[k] is not None:
                                 cfg[k] = str(body[k]).strip()
                         res = check_cli_status(target, cfg, timeout_sec=CLI_STATUS_TIMEOUT_SEC)
+                        if res.get("ok"):
+                            mark_cli_engine_session_healthy(target, cfg)
+                        else:
+                            clear_cli_engine_session_health(target, cfg)
                         self._send_json({"ok": True, "status": res})
                         return
 

@@ -510,6 +510,70 @@ class ExamOverlayServerApiTests(unittest.TestCase):
         logs = event_bus.get_recent_logs()
         self.assertTrue(any("正在作答第2题" in (item["data"].get("message") or "") for item in logs))
 
+    def test_session_ai_health_reuse_and_invalidation(self) -> None:
+        from core import ai_engine
+
+        ai_engine.clear_all_ai_engine_session_health()
+        api_cfg = {
+            "ai_provider": "DeepSeek API",
+            "deepseek_api_key": "sk-session-test-1",
+            "deepseek_model": "deepseek-flash",
+        }
+
+        with patch(
+            "core.ai_engine._fetch_openai_api_models_with_profiles",
+            return_value=(["deepseek-flash", "deepseek-chat"], False, {}),
+        ), patch(
+            "core.ai_engine.probe_api_model_thinking_profile",
+            return_value={"supported": True, "configurable": True, "options": ["low", "high"], "default": "high"},
+        ):
+            st = ai_engine.check_api_provider_status("deepseek", api_cfg)
+            self.assertTrue(st["ok"])
+
+        with patch(
+            "core.ai_engine.check_api_provider_status",
+            side_effect=AssertionError("Should reuse session-healthy API status"),
+        ):
+            active = ai_engine.get_active_ai_engine_status(api_cfg)
+            self.assertTrue(active["ok"])
+            self.assertTrue(active["engine_ok"])
+            self.assertEqual(active["provider"], "DeepSeek API")
+            self.assertEqual(active["model"], "deepseek-flash")
+
+        cli_cfg = {
+            "ai_provider": "Claude Code (Claude)",
+            "claude_source": "auto",
+            "claude_path": "",
+            "claude_model": "sonnet",
+            "claude_effort": "high",
+        }
+        ai_engine.mark_cli_engine_session_healthy("claude", cli_cfg)
+        with patch(
+            "core.cli_manager.check_cli_status",
+            side_effect=AssertionError("Should reuse session-healthy CLI status"),
+        ):
+            cli_active = ai_engine.get_active_ai_engine_status(cli_cfg)
+            self.assertTrue(cli_active["ok"])
+            self.assertTrue(cli_active["engine_ok"])
+            self.assertEqual(cli_active["provider"], "Claude Code (Claude)")
+
+        # Changing AI config through /api/config invalidates the session cache
+        status, _ = self._post(
+            "/api/config",
+            {"deepseek_api_key": "sk-session-test-2", "_log_save": False},
+        )
+        self.assertEqual(status, 200)
+        with patch(
+            "core.ai_engine.check_api_provider_status",
+            return_value={"ok": False, "message": "rechecked"},
+        ) as mock_check:
+            after = ai_engine.get_active_ai_engine_status(
+                {**api_cfg, "deepseek_api_key": "sk-session-test-2"}
+            )
+            self.assertEqual(mock_check.call_count, 1)
+            self.assertFalse(after["engine_ok"])
+        ai_engine.clear_all_ai_engine_session_health()
+
 
 if __name__ == "__main__":
     unittest.main()

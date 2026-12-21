@@ -240,6 +240,7 @@ function showToast(msg) {
     el.classList.remove("toast-visible");
   }, 3000);
 }
+window.showToast = showToast;
 
 let modalCloseTimer = null;
 function openAuthModal() {
@@ -1274,6 +1275,33 @@ function renderSavedAccounts() {
     const empty = document.createElement("div");
     empty.className = "account-empty";
     empty.textContent = "暂无账号";
+    empty.setAttribute("role", "button");
+    empty.tabIndex = 0;
+    empty.title = "点击展开添加新账号";
+    const openAddAccountCard = () => {
+      const card = $("accountAddCard");
+      if (!card) return;
+      if (card.classList.contains("collapsed")) {
+        card.classList.remove("collapsed");
+        const toggleBtn = card.querySelector("[data-ai-toggle]");
+        if (toggleBtn) {
+          toggleBtn.setAttribute("aria-expanded", "true");
+          const body = $(toggleBtn.getAttribute("aria-controls") || "");
+          if (body) body.inert = false;
+        }
+      }
+      card.scrollIntoView({ behavior: "smooth", block: "nearest" });
+      setTimeout(() => {
+        try { $("cfgAccUser")?.focus(); } catch (_) {}
+      }, 180);
+    };
+    empty.addEventListener("click", openAddAccountCard);
+    empty.addEventListener("keydown", (ev) => {
+      if (ev.key === "Enter" || ev.key === " ") {
+        ev.preventDefault();
+        openAddAccountCard();
+      }
+    });
     listEl.appendChild(empty);
     return;
   }
@@ -2219,6 +2247,8 @@ function bindEvents() {
       }
       if (!data || typeof data !== "object") return;
       const installed = Boolean(data.installed);
+      const checkingUpdate = Boolean(data.checkingUpdate);
+      const updateAvailable = Boolean(data.updateAvailable);
       const ver = String(data.versionName || "").trim();
       const summary = $("summaryExamPlugin");
       if (summary) {
@@ -2227,8 +2257,27 @@ function bindEvents() {
       const hint = $("examPluginHint");
       if (hint) {
         hint.textContent = installed
-          ? "考试插件已就绪，可通过「插件配置」开启悬浮窗与无障碍服务，或点击「更新插件」前往浏览器下载新版 XxtAssistant-Plugin-exam.apk。"
+          ? "考试插件已就绪，可通过「插件配置」开启悬浮窗与无障碍服务，或点击「检查更新」检测新版 XxtAssistant-Plugin-exam.apk。"
           : "为保持主应用纯净并避免误报，考试插件作为独立安装包分发；点击「安装插件」将在系统浏览器打开 XxtAssistant-Plugin-exam.apk 下载页。";
+      }
+      const updateBtn = $("btnUpdateExamPlugin");
+      if (updateBtn) {
+        if (checkingUpdate) {
+          updateBtn.disabled = true;
+          updateBtn.textContent = "检查中...";
+          updateBtn.classList.remove("btn-primary");
+          updateBtn.dataset.updateMode = "checking";
+        } else if (updateAvailable) {
+          updateBtn.disabled = false;
+          updateBtn.textContent = "立即更新";
+          updateBtn.classList.add("btn-primary");
+          updateBtn.dataset.updateMode = "update";
+        } else {
+          updateBtn.disabled = false;
+          updateBtn.textContent = "检查更新";
+          updateBtn.classList.remove("btn-primary");
+          updateBtn.dataset.updateMode = "check";
+        }
       }
       $("examPluginActionsNotInstalled")?.classList.toggle("hidden", installed);
       $("examPluginActionsInstalled")?.classList.toggle("hidden", !installed);
@@ -2253,8 +2302,14 @@ function bindEvents() {
       } catch (_) {}
     });
     $("btnUpdateExamPlugin")?.addEventListener("click", () => {
+      const btn = $("btnUpdateExamPlugin");
+      if (!btn || btn.disabled) return;
       try {
-        window.AndroidExamPluginBridge?.installPlugin?.();
+        if (btn.dataset.updateMode === "update") {
+          window.AndroidExamPluginBridge?.installPlugin?.();
+        } else {
+          window.AndroidExamPluginBridge?.checkPluginUpdate?.();
+        }
       } catch (_) {}
     });
     $("btnConfigExamPlugin")?.addEventListener("click", () => {

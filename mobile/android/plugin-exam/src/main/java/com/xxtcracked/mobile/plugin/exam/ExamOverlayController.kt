@@ -4,8 +4,12 @@ import android.animation.ObjectAnimator
 import android.animation.ValueAnimator
 import android.annotation.SuppressLint
 import android.content.Context
+import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.Paint
+import android.graphics.Path
 import android.graphics.PixelFormat
+import android.graphics.Rect
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.os.Build
@@ -16,6 +20,7 @@ import android.text.TextUtils
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.MotionEvent
+import android.view.TouchDelegate
 import android.view.View
 import android.view.ViewConfiguration
 import android.view.WindowManager
@@ -36,8 +41,86 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import org.json.JSONObject
 import kotlin.math.abs
+import kotlin.math.min
 
 object ExamOverlayController {
+
+    private class BubbleIndicatorView(context: Context) : View(context) {
+        private val ringPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            color = BUBBLE_RING_BLUE
+        }
+        private val errorFillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.FILL
+            color = BUBBLE_ERROR_RED
+        }
+        private val errorBorderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            color = DOT_BORDER
+        }
+        private val checkPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeCap = Paint.Cap.ROUND
+            strokeJoin = Paint.Join.ROUND
+            color = BUBBLE_CHECK_BLUE
+        }
+        private val checkPath = Path()
+
+        private var isError = false
+        private var showCheckmark = false
+        private var isRunning = false
+
+        fun updateVisual(error: Boolean, check: Boolean, running: Boolean) {
+            if (isError == error && showCheckmark == check && isRunning == running) return
+            isError = error
+            showCheckmark = check
+            isRunning = running
+            invalidate()
+        }
+
+        override fun onDraw(canvas: Canvas) {
+            super.onDraw(canvas)
+            val w = width.toFloat()
+            val h = height.toFloat()
+            if (w <= 0f || h <= 0f) return
+            val cx = w / 2f
+            val cy = h / 2f
+            val strokeW = TypedValue.applyDimension(
+                TypedValue.COMPLEX_UNIT_DIP,
+                2.5f,
+                context.resources.displayMetrics,
+            )
+            val borderW = TypedValue.applyDimension(
+                TypedValue.COMPLEX_UNIT_DIP,
+                1f,
+                context.resources.displayMetrics,
+            )
+            val radius = min(cx, cy) - strokeW / 2f - borderW
+            if (radius <= 0f) return
+
+            if (isError) {
+                canvas.drawCircle(cx, cy, radius, errorFillPaint)
+                errorBorderPaint.strokeWidth = borderW
+                canvas.drawCircle(cx, cy, radius, errorBorderPaint)
+            } else {
+                ringPaint.strokeWidth = strokeW
+                ringPaint.color = BUBBLE_RING_BLUE
+                canvas.drawCircle(cx, cy, radius, ringPaint)
+                if (showCheckmark) {
+                    checkPaint.strokeWidth = TypedValue.applyDimension(
+                        TypedValue.COMPLEX_UNIT_DIP,
+                        2.2f,
+                        context.resources.displayMetrics,
+                    )
+                    checkPath.reset()
+                    checkPath.moveTo(cx - radius * 0.42f, cy + radius * 0.02f)
+                    checkPath.lineTo(cx - radius * 0.10f, cy + radius * 0.34f)
+                    checkPath.lineTo(cx + radius * 0.44f, cy - radius * 0.28f)
+                    canvas.drawPath(checkPath, checkPaint)
+                }
+            }
+        }
+    }
 
     private enum class CloseState {
         IDLE,
@@ -46,14 +129,15 @@ object ExamOverlayController {
         ARMED,
     }
 
+    private const val PANEL_DEFAULT_WIDTH_DP = 304
     private const val SURFACE_BG_DEFAULT = 0xC816181C.toInt()
     private const val SURFACE_BG_OLED = 0xD20C0D10.toInt()
     private const val SURFACE_BORDER = 0x26FFFFFF
     private const val PILL_BG = 0x24FFFFFF
     private const val PILL_TEXT = 0xE0FFFFFF.toInt()
-    private const val DOT_GREEN = 0x8834C759.toInt()
-    private const val DOT_RUNNING = 0xA834C759.toInt()
-    private const val DOT_ERROR = 0x99F87171.toInt()
+    private const val BUBBLE_RING_BLUE = 0xFF4DB7FF.toInt()
+    private const val BUBBLE_CHECK_BLUE = 0xFF1DA4FF.toInt()
+    private const val BUBBLE_ERROR_RED = 0xDCF87171.toInt()
     private const val DOT_BORDER = 0x44FFFFFF
     private const val CLOSE_RED_COLOR = 0xC8D93025.toInt()
 
@@ -67,6 +151,7 @@ object ExamOverlayController {
 
     private var bubbleView: FrameLayout? = null
     private var bubbleDotView: View? = null
+    private var bubbleIndicatorView: BubbleIndicatorView? = null
     private var expandedPanel: LinearLayout? = null
     private var solvedBadgeView: TextView? = null
     private var statusTextView: TextView? = null
@@ -97,6 +182,9 @@ object ExamOverlayController {
     private var sizeAnimator: ValueAnimator? = null
     private var expHeightAnimator: ValueAnimator? = null
     private var isHidingAnimated = false
+    private var hasUnreadSingleResult = false
+    private var hasUnreadError = false
+    private var lastErrorSignature = ""
     private var currentState = SolverUiState()
     private var currentThemeSpec: ExamBackendClient.HostThemeSpec? = null
     private var stateCollectJob: Job? = null
@@ -299,6 +387,7 @@ object ExamOverlayController {
         layoutParams = null
         bubbleView = null
         bubbleDotView = null
+        bubbleIndicatorView = null
         expandedPanel = null
         solvedBadgeView = null
         statusTextView = null
@@ -329,6 +418,35 @@ object ExamOverlayController {
         readerPageLoaded = false
         explanationExpanded = true
         explanationZoomed = false
+        hasUnreadSingleResult = false
+        hasUnreadError = false
+        lastErrorSignature = ""
+    }
+
+    fun notifySingleResultReady() {
+        runOnMain {
+            if (rootContainer == null) return@runOnMain
+            isTemporarilyHidden = false
+            rootContainer?.visibility = View.VISIBLE
+            explanationExpanded = true
+            updateExplanationExpandedUi(animate = false)
+            if (!isExpanded) {
+                hasUnreadSingleResult = true
+                updateBubbleIndicator()
+                clampWindowPosition()
+            } else {
+                setOverlaySecureFlag(true)
+                clampWindowPosition()
+            }
+        }
+    }
+
+    private fun updateBubbleIndicator() {
+        bubbleIndicatorView?.updateVisual(
+            error = hasUnreadError,
+            check = hasUnreadSingleResult && !hasUnreadError,
+            running = currentState.running,
+        )
     }
 
     fun expandForExplanation() {
@@ -402,29 +520,28 @@ object ExamOverlayController {
     private fun buildOverlayViews(ctx: Context): FrameLayout {
         val root = FrameLayout(ctx)
 
-        // 1) Collapsed floating bubble: minimal translucent green dot centered in a 36dp touch target
+        // 1) Collapsed floating bubble: hollow #4DB7FF circle centered in a 44dp touch target
         val bubble = FrameLayout(ctx).apply {
-            layoutParams = FrameLayout.LayoutParams(dp(ctx, 36), dp(ctx, 36))
+            layoutParams = FrameLayout.LayoutParams(dp(ctx, 44), dp(ctx, 44))
             elevation = 0f
         }
 
-        val bDot = View(ctx).apply {
-            background = GradientDrawable().apply {
-                shape = GradientDrawable.OVAL
-                setColor(DOT_GREEN)
-                setStroke(dp(ctx, 1), DOT_BORDER)
-            }
+        val bDot = BubbleIndicatorView(ctx).apply {
             elevation = dpF(ctx, 2)
         }
         bubble.addView(
             bDot,
-            FrameLayout.LayoutParams(dp(ctx, 19), dp(ctx, 19), Gravity.CENTER),
+            FrameLayout.LayoutParams(dp(ctx, 22), dp(ctx, 22), Gravity.CENTER),
         )
-        attachDragBehavior(ctx, bubble) {
-            setExpanded(true, animate = true)
-        }
+        attachDragBehavior(
+            ctx = ctx,
+            target = bubble,
+            onClick = { setExpanded(true, animate = true) },
+        )
         bubbleDotView = bDot
+        bubbleIndicatorView = bDot
         bubbleView = bubble
+        updateBubbleIndicator()
 
         // 2) Expanded muted translucent dark-glass control bar
         val panel = LinearLayout(ctx).apply {
@@ -446,14 +563,30 @@ object ExamOverlayController {
             gravity = Gravity.CENTER_VERTICAL
         }
 
-        val collapseBtn = makeMiniIconButton(ctx, "收起") {
-            setExpanded(false, animate = true)
+        val collapseBtn = TextView(ctx).apply {
+            text = "收起"
+            gravity = Gravity.CENTER
+            maxLines = 1
+            isSingleLine = true
+            setTextColor(PILL_TEXT)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
+            typeface = Typeface.DEFAULT_BOLD
+            minWidth = dp(ctx, 76)
+            minHeight = dp(ctx, 42)
+            setPadding(dp(ctx, 18), dp(ctx, 8), dp(ctx, 18), dp(ctx, 8))
+            background = GradientDrawable().apply {
+                cornerRadius = dpF(ctx, 12)
+                setColor(PILL_BG)
+            }
+            setOnClickListener {
+                setExpanded(false, animate = true)
+            }
         }
         header.addView(collapseBtn, LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.WRAP_CONTENT,
             LinearLayout.LayoutParams.WRAP_CONTENT,
         ).apply {
-            marginEnd = dp(ctx, 6)
+            marginEnd = dp(ctx, 8)
         })
 
         val titleView = TextView(ctx).apply {
@@ -488,10 +621,47 @@ object ExamOverlayController {
         btnClose = closeBtn
         header.addView(closeBtn)
 
-        attachDragBehavior(ctx, header, onClick = null)
+        val expandPad = dp(ctx, 14)
+        val expandRightPad = dp(ctx, 12)
+        val updateCollapseDelegates = {
+            if (collapseBtn.width > 0 && collapseBtn.height > 0) {
+                val hRect = Rect()
+                collapseBtn.getHitRect(hRect)
+                hRect.left -= expandPad
+                hRect.top -= expandPad
+                hRect.right += expandRightPad
+                hRect.bottom += expandPad
+                header.touchDelegate = TouchDelegate(hRect, collapseBtn)
+
+                val pRect = Rect(hRect)
+                pRect.offset(header.left, header.top)
+                panel.touchDelegate = TouchDelegate(pRect, collapseBtn)
+            }
+        }
+        header.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> updateCollapseDelegates() }
+        panel.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> updateCollapseDelegates() }
+
+        attachDragBehavior(
+            ctx,
+            header,
+            onClick = null,
+            shouldIgnoreTouch = { ev ->
+                if (collapseBtn.width <= 0 || collapseBtn.height <= 0) {
+                    false
+                } else {
+                    val hRect = Rect()
+                    collapseBtn.getHitRect(hRect)
+                    hRect.left -= expandPad
+                    hRect.top -= expandPad
+                    hRect.right += expandRightPad
+                    hRect.bottom += expandPad
+                    hRect.contains(ev.x.toInt(), ev.y.toInt())
+                }
+            },
+        )
         headerRowRef = header
         panel.addView(header, LinearLayout.LayoutParams(
-            dp(ctx, 280),
+            dp(ctx, PANEL_DEFAULT_WIDTH_DP),
             LinearLayout.LayoutParams.WRAP_CONTENT,
         ))
 
@@ -504,7 +674,7 @@ object ExamOverlayController {
             ellipsize = TextUtils.TruncateAt.END
         }
         panel.addView(statusTv, LinearLayout.LayoutParams(
-            dp(ctx, 280),
+            dp(ctx, PANEL_DEFAULT_WIDTH_DP),
             LinearLayout.LayoutParams.WRAP_CONTENT,
         ).apply {
             topMargin = dp(ctx, 6)
@@ -520,7 +690,7 @@ object ExamOverlayController {
             ellipsize = TextUtils.TruncateAt.END
         }
         panel.addView(detailTv, LinearLayout.LayoutParams(
-            dp(ctx, 280),
+            dp(ctx, PANEL_DEFAULT_WIDTH_DP),
             LinearLayout.LayoutParams.WRAP_CONTENT,
         ).apply {
             topMargin = dp(ctx, 2)
@@ -634,7 +804,7 @@ object ExamOverlayController {
         })
 
         panel.addView(expSection, LinearLayout.LayoutParams(
-            dp(ctx, 280),
+            dp(ctx, PANEL_DEFAULT_WIDTH_DP),
             LinearLayout.LayoutParams.WRAP_CONTENT,
         ).apply {
             topMargin = dp(ctx, 8)
@@ -676,7 +846,7 @@ object ExamOverlayController {
 
         actionBtnRowRef = btnRow
         panel.addView(btnRow, LinearLayout.LayoutParams(
-            dp(ctx, 280),
+            dp(ctx, PANEL_DEFAULT_WIDTH_DP),
             LinearLayout.LayoutParams.WRAP_CONTENT,
         ).apply {
             topMargin = dp(ctx, 8)
@@ -694,7 +864,11 @@ object ExamOverlayController {
 
     private fun setExpanded(expanded: Boolean, animate: Boolean) {
         isExpanded = expanded
-        if (!expanded) {
+        if (expanded) {
+            hasUnreadSingleResult = false
+            hasUnreadError = false
+            updateBubbleIndicator()
+        } else {
             resetCloseCountdown()
         }
 
@@ -777,8 +951,8 @@ object ExamOverlayController {
                     bubble.alpha = 0f
                     bubble.scaleX = 0.55f
                     bubble.scaleY = 0.55f
-                    bubble.pivotX = if (bubble.width > 0) bubble.width / 2f else dpF(ctx, 18)
-                    bubble.pivotY = if (bubble.height > 0) bubble.height / 2f else dpF(ctx, 18)
+                    bubble.pivotX = if (bubble.width > 0) bubble.width / 2f else dpF(ctx, 22)
+                    bubble.pivotY = if (bubble.height > 0) bubble.height / 2f else dpF(ctx, 22)
                     clampWindowPositionImmediate()
                     bubble.animate()
                         .alpha(1f)
@@ -953,12 +1127,19 @@ object ExamOverlayController {
     }
 
     private fun renderState(state: SolverUiState) {
-        val dotColor = when {
-            state.running -> DOT_RUNNING
-            state.errorText.isNotBlank() -> DOT_ERROR
-            else -> DOT_GREEN
+        if (state.running) {
+            hasUnreadSingleResult = false
         }
-        (bubbleDotView?.background as? GradientDrawable)?.setColor(dotColor)
+        if (state.errorText.isNotBlank()) {
+            if (state.errorText != lastErrorSignature) {
+                lastErrorSignature = state.errorText
+                hasUnreadError = true
+            }
+        } else {
+            lastErrorSignature = ""
+            hasUnreadError = false
+        }
+        updateBubbleIndicator()
         updateBubblePulse()
 
         solvedBadgeView?.text = "已答 ${state.solvedCount}"
@@ -1031,9 +1212,9 @@ object ExamOverlayController {
     private fun computeTargetExplanationWidth(ctx: Context): Int {
         val dm = ctx.resources.displayMetrics
         return if (explanationZoomed) {
-            (dm.widthPixels * 0.88f).toInt().coerceIn(dp(ctx, 280), dp(ctx, 360))
+            (dm.widthPixels * 0.88f).toInt().coerceIn(dp(ctx, PANEL_DEFAULT_WIDTH_DP), dp(ctx, 360))
         } else {
-            dp(ctx, 280)
+            dp(ctx, PANEL_DEFAULT_WIDTH_DP)
         }
     }
 
@@ -1291,6 +1472,7 @@ object ExamOverlayController {
         ctx: Context,
         target: View,
         onClick: (() -> Unit)?,
+        shouldIgnoreTouch: ((MotionEvent) -> Boolean)? = null,
     ) {
         val touchSlop = ViewConfiguration.get(ctx).scaledTouchSlop
         var startRawX = 0f
@@ -1306,6 +1488,9 @@ object ExamOverlayController {
 
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
+                    if (shouldIgnoreTouch?.invoke(event) == true) {
+                        return@setOnTouchListener false
+                    }
                     startRawX = event.rawX
                     startRawY = event.rawY
                     startWinX = lp.x

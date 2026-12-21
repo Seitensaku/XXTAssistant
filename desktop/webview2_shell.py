@@ -936,7 +936,7 @@ def launch_desktop_shell(
                     app_icon = None
 
             form = Form()
-            form.Text = "超星学习通【破解版】"
+            form.Text = "XXT助手"
             form.Size = Size(1440, 900)
             form.MinimumSize = Size(960, 620)
             form.WindowState = FormWindowState.Maximized

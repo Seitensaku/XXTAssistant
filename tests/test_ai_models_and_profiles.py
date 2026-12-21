@@ -250,7 +250,7 @@ class ExamOverlayAiStatusRouteTests(unittest.TestCase):
         self.assertIn("正常", body_200["status_text"])
 
     def test_ai_status_timeout_uses_local_credential_fallback_only_when_logged_in(self) -> None:
-        ai_engine._CLI_HEALTHY_STATUS_CACHE.clear()
+        ai_engine.clear_all_ai_engine_session_health()
         with (
             patch(
                 "core.cli_manager.get_local_cli_auth_hint",
@@ -272,7 +272,7 @@ class ExamOverlayAiStatusRouteTests(unittest.TestCase):
         self.assertTrue(res_ok["engine_ok"])
         self.assertIn("本地凭据就绪", res_ok["status_text"])
 
-        ai_engine._CLI_HEALTHY_STATUS_CACHE.clear()
+        ai_engine.clear_all_ai_engine_session_health()
         with (
             patch(
                 "core.cli_manager.get_local_cli_auth_hint",

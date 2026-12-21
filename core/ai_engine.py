@@ -8,6 +8,7 @@ Supports:
 from __future__ import annotations
 
 import base64
+import hashlib
 import json
 import math
 import os
@@ -2226,6 +2227,7 @@ def check_api_provider_status(target: str, config: dict[str, Any], timeout_sec: 
     try:
         models, used_fb, model_profiles = _fetch_openai_api_models_with_profiles(target, config, timeout_sec=timeout_sec)
     except RuntimeError as e:
+        clear_api_engine_session_health(target, config)
         raw_msg = str(e)
         if "HTTP 401" in raw_msg or "HTTP 403" in raw_msg:
             code = "401" if "HTTP 401" in raw_msg else "403"
@@ -2241,6 +2243,7 @@ def check_api_provider_status(target: str, config: dict[str, Any], timeout_sec: 
             "recommended_model": "",
         }
     except Exception as e:
+        clear_api_engine_session_health(target, config)
         return {
             "ok": False,
             "connected": False,
@@ -2251,6 +2254,7 @@ def check_api_provider_status(target: str, config: dict[str, Any], timeout_sec: 
         }
 
     if not models:
+        clear_api_engine_session_health(target, config)
         return {
             "ok": False,
             "connected": False,
@@ -2278,6 +2282,7 @@ def check_api_provider_status(target: str, config: dict[str, Any], timeout_sec: 
                 model_profiles[active_model] = probed
         except Exception:
             pass
+    mark_api_engine_session_healthy(target, config, models=models, model_profiles=model_profiles)
     msg = (
         f"连接正常 · 已载入 {len(models)} 个预设模型"
         if used_fb
@@ -2307,8 +2312,109 @@ def _format_effort_label(effort: str, fixed_label: str = "") -> str:
     return _EFFORT_DISPLAY_LABELS.get(ef) or AGY_EFFORT_LABELS.get(ef) or ef
 
 
-_CLI_HEALTHY_STATUS_CACHE: dict[tuple[str, str, str], tuple[float, dict[str, Any]]] = {}
-_CLI_HEALTHY_CACHE_TTL_SEC = 30.0
+# Process-lifetime session health caches: if the main app already verified an AI engine
+# healthy during this launch (with unchanged config fingerprint), the exam plugin reuses
+# that result without running a redundant network/CLI check.
+_SESSION_HEALTHY_API_CACHE: dict[tuple[str, str, str], dict[str, Any]] = {}
+_SESSION_HEALTHY_CLI_CACHE: dict[tuple[str, str, str], dict[str, Any]] = {}
+
+
+def _api_session_key(target: str, config: dict[str, Any]) -> tuple[str, str, str] | None:
+    tgt = (target or "").strip().lower()
+    spec = OPENAI_API_SPECS.get(tgt)
+    if not spec:
+        return None
+    api_key = (config.get(spec["key_field"]) or "").strip()
+    if not api_key:
+        return None
+    try:
+        chat_url, _ = _resolve_openai_api_urls(tgt, config)
+    except Exception:
+        chat_url = (config.get("custom_base_url") or "").strip() if tgt == "custom" else str(spec.get("base_url") or "")
+    base_norm = str(chat_url or "").strip().lower().rstrip("/")
+    if tgt == "custom" and not base_norm:
+        return None
+    key_hash = hashlib.sha256(api_key.encode("utf-8")).hexdigest()[:16]
+    return (tgt, base_norm, key_hash)
+
+
+def _cli_session_key(target: str, config: dict[str, Any]) -> tuple[str, str, str]:
+    tgt = (target or "").strip().lower()
+    return (
+        tgt,
+        str(config.get(f"{tgt}_source") or "auto").strip().lower(),
+        str(config.get(f"{tgt}_path") or "").strip(),
+    )
+
+
+def mark_api_engine_session_healthy(
+    target: str,
+    config: dict[str, Any],
+    models: list[str] | None = None,
+    model_profiles: dict[str, Any] | None = None,
+) -> None:
+    skey = _api_session_key(target, config)
+    if not skey:
+        return
+    prev = _SESSION_HEALTHY_API_CACHE.get(skey) or {}
+    merged_models = set(prev.get("models") or ())
+    if models:
+        for m in models:
+            ms = str(m or "").strip()
+            if ms:
+                merged_models.add(ms)
+    merged_profiles = dict(prev.get("model_profiles") or {})
+    if isinstance(model_profiles, dict):
+        merged_profiles.update(model_profiles)
+    _SESSION_HEALTHY_API_CACHE[skey] = {
+        "models": merged_models,
+        "model_profiles": merged_profiles,
+        "status_text": "正常 · 已连接",
+    }
+
+
+def clear_api_engine_session_health(target: str | None = None, config: dict[str, Any] | None = None) -> None:
+    if target is None:
+        _SESSION_HEALTHY_API_CACHE.clear()
+        return
+    if config is not None:
+        skey = _api_session_key(target, config)
+        if skey:
+            _SESSION_HEALTHY_API_CACHE.pop(skey, None)
+            return
+    tgt = target.strip().lower()
+    for k in [key for key in _SESSION_HEALTHY_API_CACHE if key[0] == tgt]:
+        _SESSION_HEALTHY_API_CACHE.pop(k, None)
+
+
+def mark_cli_engine_session_healthy(
+    target: str,
+    config: dict[str, Any],
+    status_text: str = "正常 · 已登录授权",
+) -> None:
+    tgt = (target or "").strip().lower()
+    if tgt not in ("agy", "claude", "codex"):
+        return
+    _SESSION_HEALTHY_CLI_CACHE[_cli_session_key(tgt, config)] = {
+        "status_text": status_text or "正常 · 已登录授权",
+    }
+
+
+def clear_cli_engine_session_health(target: str | None = None, config: dict[str, Any] | None = None) -> None:
+    if target is None:
+        _SESSION_HEALTHY_CLI_CACHE.clear()
+        return
+    if config is not None:
+        _SESSION_HEALTHY_CLI_CACHE.pop(_cli_session_key(target, config), None)
+        return
+    tgt = target.strip().lower()
+    for k in [key for key in _SESSION_HEALTHY_CLI_CACHE if key[0] == tgt]:
+        _SESSION_HEALTHY_CLI_CACHE.pop(k, None)
+
+
+def clear_all_ai_engine_session_health() -> None:
+    _SESSION_HEALTHY_API_CACHE.clear()
+    _SESSION_HEALTHY_CLI_CACHE.clear()
 
 
 def get_active_ai_engine_status(config: dict[str, Any], timeout_sec: int = 15) -> dict[str, Any]:
@@ -2370,6 +2476,24 @@ def get_active_ai_engine_status(config: dict[str, Any], timeout_sec: int = 15) -
                     "status_text": "异常 · 未配置模型名称",
                 }
 
+        skey = _api_session_key(api_target, config)
+        session_entry = _SESSION_HEALTHY_API_CACHE.get(skey) if skey else None
+        if session_entry:
+            cached_models = session_entry.get("models") or set()
+            if not model or not cached_models or model in cached_models:
+                cached_entry_prof = (session_entry.get("model_profiles") or {}).get(model)
+                if isinstance(cached_entry_prof, dict):
+                    effort_label = _fmt_api_effort(cached_entry_prof)
+                return {
+                    "ok": True,
+                    "engine_ok": True,
+                    "provider": provider,
+                    "model": model,
+                    "effort": effort,
+                    "effort_label": effort_label,
+                    "status_text": str(session_entry.get("status_text") or "正常 · 已连接"),
+                }
+
         st = check_api_provider_status(api_target, config, timeout_sec=timeout_sec)
         engine_ok = bool(st.get("ok"))
         if engine_ok:
@@ -2400,21 +2524,34 @@ def get_active_ai_engine_status(config: dict[str, Any], timeout_sec: int = 15) -
         model = (config.get(f"{cli_target}_model") or "").strip()
         effort = (config.get(f"{cli_target}_effort") or "").strip().lower()
         effort_label = _format_effort_label(effort) if effort else "未获取"
-        cache_key = (
-            cli_target,
-            str(config.get(f"{cli_target}_source") or "auto").strip().lower(),
-            str(config.get(f"{cli_target}_path") or "").strip(),
-        )
-        now_ts = time.time()
-        cached = _CLI_HEALTHY_STATUS_CACHE.get(cache_key)
-        if cached and (now_ts - cached[0]) < _CLI_HEALTHY_CACHE_TTL_SEC:
+        cache_key = _cli_session_key(cli_target, config)
+        cached = _SESSION_HEALTHY_CLI_CACHE.get(cache_key)
+        if cached:
             return {
-                **cached[1],
+                "ok": True,
+                "engine_ok": True,
                 "provider": provider,
                 "model": model,
                 "effort": effort,
                 "effort_label": effort_label,
+                "status_text": str(cached.get("status_text") or "正常 · 已登录授权"),
             }
+        if cli_target == "agy":
+            try:
+                daemon_state = cli_manager.agy_daemon.get_state()
+                if isinstance(daemon_state, dict) and daemon_state.get("state") == "ready":
+                    mark_cli_engine_session_healthy("agy", config)
+                    return {
+                        "ok": True,
+                        "engine_ok": True,
+                        "provider": provider,
+                        "model": model,
+                        "effort": effort,
+                        "effort_label": effort_label,
+                        "status_text": "正常 · 已登录授权",
+                    }
+            except Exception:
+                pass
 
         hint = cli_manager.get_local_cli_auth_hint(cli_target, config)
         st = cli_manager.check_cli_status(cli_target, config, timeout_sec=timeout_sec)
@@ -2438,9 +2575,9 @@ def get_active_ai_engine_status(config: dict[str, Any], timeout_sec: int = 15) -
             "status_text": status_text,
         }
         if engine_ok:
-            _CLI_HEALTHY_STATUS_CACHE[cache_key] = (now_ts, dict(result))
+            mark_cli_engine_session_healthy(cli_target, config, status_text=status_text)
         else:
-            _CLI_HEALTHY_STATUS_CACHE.pop(cache_key, None)
+            clear_cli_engine_session_health(cli_target, config)
         return result
 
     return {

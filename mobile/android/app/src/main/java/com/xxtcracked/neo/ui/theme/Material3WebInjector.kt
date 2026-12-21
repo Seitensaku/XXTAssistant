@@ -238,7 +238,8 @@ object Material3WebInjector {
             .form-row:has(#cfgCodexSource) {
               display: none !important;
             }
-            /* Android-only: "重新查看使用教程" and "测试日志" share one full-width 50/50 row */
+            /* Android-only: 2x2 footer buttons — [开启灵动岛][重新查看使用教程] / [检查更新][日志导出] */
+            .neo-settings-footer-top,
             .settings-footer-row {
               display: flex !important;
               align-items: stretch !important;
@@ -247,8 +248,14 @@ object Material3WebInjector {
               width: 100% !important;
               margin-top: 4px !important;
             }
+            .neo-settings-footer-top {
+              margin-top: 12px !important;
+            }
+            .neo-settings-footer-top > .btn,
             .settings-footer-row > .btn,
+            #__neo_android_live_island_btn,
             #btnReplayOnboarding,
+            #__neo_android_check_update_btn,
             #__neo_android_debug_log_btn {
               flex: 1 1 0 !important;
               width: 50% !important;
@@ -259,6 +266,18 @@ object Material3WebInjector {
               justify-content: center !important;
               text-align: center !important;
               font-size: calc(14.5px * var(--m3-fs, 1)) !important;
+              padding: 0 10px !important;
+            }
+            #__neo_android_live_island_btn {
+              flex-direction: column !important;
+              gap: 1px !important;
+              line-height: 1.18 !important;
+              padding: 5px 8px !important;
+            }
+            button.btn:disabled {
+              opacity: 0.52 !important;
+              filter: grayscale(0.4) !important;
+              pointer-events: none !important;
             }
             /* Full-screen onboarding comfortable spacing on Android */
             .ob-overlay {
@@ -601,6 +620,7 @@ object Material3WebInjector {
             html.legacy-no-flex-gap .form-row > * + *,
             html.legacy-no-flex-gap .inline-row > * + *,
             html.legacy-no-flex-gap .btn-row > * + *,
+            html.legacy-no-flex-gap .neo-settings-footer-top > * + *,
             html.legacy-no-flex-gap .settings-footer-row > * + *,
             html.legacy-no-flex-gap .card-title-row > * + *,
             html.legacy-no-flex-gap .mode-banner > * + *,
@@ -964,7 +984,7 @@ object Material3WebInjector {
                         } else if (st.installed && st.updateAvailable) {
                           dlBtn.setAttribute('data-action-mode', 'update');
                           dlBtn.className = 'btn btn-sm btn-primary';
-                          dlBtn.textContent = '更新插件';
+                          dlBtn.textContent = '立即更新';
                         } else if (st.installed) {
                           dlBtn.setAttribute('data-action-mode', 'check-update');
                           dlBtn.className = 'btn btn-sm';
@@ -979,12 +999,11 @@ object Material3WebInjector {
                         unBtn.disabled = !st.installed || !!st.downloading || !!st.checkingUpdate;
                       }
                       if (progBox && progMsg && progBar) {
-                        var showProg = !!st.downloading || !!st.checkingUpdate ||
-                          (st.message && (st.message.indexOf('失败') !== -1 || st.message.indexOf('新版本') !== -1 || st.message.indexOf('最新版本') !== -1));
+                        var showProg = !!st.downloading;
                         if (showProg) {
                           progBox.classList.remove('hidden');
                           progMsg.textContent = st.message || '正在下载插件...';
-                          var pct = st.checkingUpdate ? 65 : (typeof st.percent === 'number' && st.percent >= 0 ? Math.min(100, st.percent) : (st.downloading ? 35 : 100));
+                          var pct = typeof st.percent === 'number' && st.percent >= 0 ? Math.min(100, st.percent) : 35;
                           progBar.style.width = pct + '%';
                         } else {
                           progBox.classList.add('hidden');
@@ -1000,14 +1019,22 @@ object Material3WebInjector {
                   }
                 } catch (_) {}
 
-                // Android-only: inject "开启灵动岛" quick jump button above .settings-footer-row in 账号与 AI 设置
+                // Android-only: 2x2 footer buttons in 账号与 AI 设置
+                // Row 1: [ 开启灵动岛 ] [ 重新查看使用教程 ]
+                // Row 2: [ 检查更新 ] [ 日志导出 ]
                 var footerRow = document.querySelector('#tab-settings .settings-footer-row');
-                if (footerRow && !document.getElementById('__neo_android_live_island_btn')) {
+                var footerTopRow = document.getElementById('__neo_android_footer_top_row');
+                if (footerRow && !footerTopRow) {
+                  footerTopRow = document.createElement('div');
+                  footerTopRow.id = '__neo_android_footer_top_row';
+                  footerTopRow.className = 'neo-settings-footer-top';
+                  footerRow.parentNode.insertBefore(footerTopRow, footerRow);
+                }
+                if (footerTopRow && !document.getElementById('__neo_android_live_island_btn')) {
                   var liveBtn = document.createElement('button');
                   liveBtn.type = 'button';
                   liveBtn.id = '__neo_android_live_island_btn';
                   liveBtn.className = 'btn btn-primary';
-                  liveBtn.style.cssText = 'width:100%;min-height:46px;display:flex;align-items:center;justify-content:space-between;padding:0 16px;margin-top:12px;margin-bottom:4px;font-size:calc(14.5px * var(--m3-fs, 1));';
                   var liveLeft = document.createElement('span');
                   liveLeft.id = '__neo_android_live_island_label';
                   liveLeft.textContent = '开启灵动岛';
@@ -1015,7 +1042,7 @@ object Material3WebInjector {
                   var liveRight = document.createElement('span');
                   liveRight.id = '__neo_android_live_island_state';
                   liveRight.textContent = '去设置 ›';
-                  liveRight.style.cssText = 'font-size:calc(12.5px * var(--m3-fs, 1));opacity:0.9;';
+                  liveRight.style.cssText = 'font-size:calc(11px * var(--m3-fs, 1));opacity:0.86;font-weight:400;';
                   liveBtn.appendChild(liveLeft);
                   liveBtn.appendChild(liveRight);
                   liveBtn.addEventListener('click', function() {
@@ -1023,7 +1050,11 @@ object Material3WebInjector {
                       window.AndroidLiveUpdateBridge.openSettings();
                     }
                   });
-                  footerRow.parentNode.insertBefore(liveBtn, footerRow);
+                  footerTopRow.appendChild(liveBtn);
+                }
+                var replayBtn = document.getElementById('btnReplayOnboarding');
+                if (footerTopRow && replayBtn && replayBtn.parentNode !== footerTopRow) {
+                  footerTopRow.appendChild(replayBtn);
                 }
                 window.__neoAndroidRefreshLiveUpdateBtn = function() {
                   try {
@@ -1033,24 +1064,73 @@ object Material3WebInjector {
                     var st = document.getElementById('__neo_android_live_island_state');
                     var btn = document.getElementById('__neo_android_live_island_btn');
                     if (btn) {
-                      btn.style.display = 'flex';
-                      btn.className = info.enabled ? 'btn' : 'btn btn-primary';
+                      btn.style.display = 'inline-flex';
+                      btn.className = info.enabled ? 'btn btn-xs' : 'btn btn-xs btn-primary';
                     }
                     if (lbl) {
                       lbl.textContent = '开启灵动岛';
                     }
                     if (st) {
                       if (info.brandKey === 'samsung') {
-                        st.textContent = info.enabled ? '已开启 · 查看说明 ›' : '查看开启步骤 ›';
+                        st.textContent = info.enabled ? '已开启 ›' : '查看步骤 ›';
                       } else {
-                        st.textContent = info.enabled ? '已开启 · 去调整 ›' : '去设置 ›';
+                        st.textContent = info.enabled ? '已开启 ›' : '去设置 ›';
                       }
                     }
                   } catch (_) {}
                 };
                 window.__neoAndroidRefreshLiveUpdateBtn();
 
-                // Android-only: place "日志导出" beside "重新查看使用教程" in .settings-footer-row (50% / 50%)
+                if (footerRow && !document.getElementById('__neo_android_check_update_btn')) {
+                  var updBtn = document.createElement('button');
+                  updBtn.type = 'button';
+                  updBtn.id = '__neo_android_check_update_btn';
+                  updBtn.className = 'btn btn-xs';
+                  updBtn.textContent = '检查更新';
+                  updBtn.setAttribute('data-update-mode', 'check');
+                  updBtn.addEventListener('click', function() {
+                    if (updBtn.disabled) return;
+                    var mode = updBtn.getAttribute('data-update-mode') || 'check';
+                    if (mode === 'update') {
+                      if (window.AndroidAppUpdateBridge && window.AndroidAppUpdateBridge.downloadUpdate) {
+                        window.AndroidAppUpdateBridge.downloadUpdate();
+                      }
+                    } else if (window.AndroidAppUpdateBridge && window.AndroidAppUpdateBridge.checkUpdate) {
+                      window.AndroidAppUpdateBridge.checkUpdate();
+                    }
+                  });
+                  footerRow.insertBefore(updBtn, footerRow.firstChild);
+                }
+                window.__neoAndroidRefreshMainUpdate = function(rawJson) {
+                  try {
+                    var info = typeof rawJson === 'string' ? JSON.parse(rawJson) : rawJson;
+                    var btn = document.getElementById('__neo_android_check_update_btn');
+                    if (!btn || !info) return;
+                    if (info.checking) {
+                      btn.disabled = true;
+                      btn.className = 'btn btn-xs';
+                      btn.textContent = '检查中...';
+                      btn.setAttribute('data-update-mode', 'checking');
+                    } else if (info.updateAvailable) {
+                      btn.disabled = false;
+                      btn.className = 'btn btn-xs btn-primary';
+                      btn.textContent = '立即更新';
+                      btn.setAttribute('data-update-mode', 'update');
+                    } else {
+                      btn.disabled = false;
+                      btn.className = 'btn btn-xs';
+                      btn.textContent = '检查更新';
+                      btn.setAttribute('data-update-mode', 'check');
+                    }
+                  } catch (_) {}
+                };
+                try {
+                  if (window.AndroidAppUpdateBridge && window.AndroidAppUpdateBridge.getStatusJson) {
+                    window.__neoAndroidRefreshMainUpdate(window.AndroidAppUpdateBridge.getStatusJson());
+                  }
+                } catch (_) {}
+
+                // Android-only: place "日志导出" beside "检查更新" in .settings-footer-row (50% / 50%)
                 if (footerRow && !document.getElementById('__neo_android_debug_log_btn')) {
                   var dbgBtn = document.createElement('button');
                   dbgBtn.type = 'button';

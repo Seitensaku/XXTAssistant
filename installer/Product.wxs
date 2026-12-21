@@ -3,7 +3,7 @@
      xmlns:ui="http://wixtoolset.org/schemas/v4/wxs/ui"
      xmlns:util="http://wixtoolset.org/schemas/v4/wxs/util">
 
-  <Package Name="超星学习通【破解版】"
+  <Package Name="XXT助手"
            Manufacturer="StudyStudio Neo"
            Version="$(var.ProductVersion)"
            UpgradeCode="8E4C7A2D-5B91-4F36-9A2E-6D81C3E4B7F2"
@@ -11,7 +11,7 @@
            Scope="perMachine"
            InstallerVersion="500">
 
-    <SummaryInformation Description="超星学习通【破解版】安装程序"
+    <SummaryInformation Description="XXT助手安装程序"
                         Manufacturer="StudyStudio Neo" />
 
     <MajorUpgrade AllowSameVersionUpgrades="yes"
@@ -23,7 +23,7 @@
     <!-- 应用图标（用于「设置 -> 应用」、「控制面板 -> 程序和功能」及快捷方式） -->
     <Icon Id="AppIcon.ico" SourceFile="$(var.IconPath)" />
     <Property Id="ARPPRODUCTICON" Value="AppIcon.ico" />
-    <Property Id="ARPCOMMENTS" Value="超星学习通【破解版】桌面客户端（内置独立 Python 3.12 运行环境）" />
+    <Property Id="ARPCOMMENTS" Value="XXT助手桌面客户端（内置独立 Python 3.12 运行环境）" />
 
     <!-- 动态查询系统 BUILTIN\Users 组名（兼容所有语言版 Windows） -->
     <util:QueryWindowsWellKnownSIDs />
@@ -80,13 +80,13 @@
       <Publish Dialog="InstallDirDlg" Control="Back" Event="NewDialog" Value="WelcomeDlg" Order="2" Condition="1" />
     </UI>
 
-    <!-- 目录结构：默认安装到 C:\Program Files\xuexitong cracked -->
+    <!-- 目录结构：默认安装到 C:\Program Files\XXTAssistant -->
     <StandardDirectory Id="ProgramFiles64Folder">
-      <Directory Id="INSTALLFOLDER" Name="xuexitong cracked" />
+      <Directory Id="INSTALLFOLDER" Name="XXTAssistant" />
     </StandardDirectory>
 
     <StandardDirectory Id="ProgramMenuFolder">
-      <Directory Id="AppProgramMenuFolder" Name="超星学习通【破解版】" />
+      <Directory Id="AppProgramMenuFolder" Name="XXT助手" />
     </StandardDirectory>
 
     <StandardDirectory Id="DesktopFolder" />
@@ -95,7 +95,7 @@
     <Property Id="CREATE_DESKTOP_SHORTCUT" Value="1" Secure="yes" />
 
     <!-- 核心功能与组件 -->
-    <Feature Id="MainFeature" Title="超星学习通【破解版】" Level="1">
+    <Feature Id="MainFeature" Title="XXT助手" Level="1">
       <ComponentRef Id="InstallFolderPermissionsAndState" />
       <ComponentRef Id="AppShortcuts" />
       <ComponentRef Id="DesktopShortcutComponent" />
@@ -133,9 +133,9 @@
                Directory="AppProgramMenuFolder"
                Guid="6B1D5E84-2A93-4C17-8F50-1D4E7B9A3C22">
       <Shortcut Id="StartMenuShortcut"
-                Name="超星学习通【破解版】"
-                Description="启动超星学习通【破解版】"
-                Target="[INSTALLFOLDER]xuexitong cracked.exe"
+                Name="XXT助手"
+                Description="启动 XXT助手"
+                Target="[INSTALLFOLDER]XxtAssistant.exe"
                 WorkingDirectory="INSTALLFOLDER"
                 Icon="AppIcon.ico" />
       <RemoveFolder Id="RemoveAppProgramMenuFolder" On="uninstall" />
@@ -154,9 +154,9 @@
                Transitive="yes"
                Condition="CREATE_DESKTOP_SHORTCUT = &quot;1&quot;">
       <Shortcut Id="DesktopShortcut"
-                Name="超星学习通【破解版】"
-                Description="启动超星学习通【破解版】"
-                Target="[INSTALLFOLDER]xuexitong cracked.exe"
+                Name="XXT助手"
+                Description="启动 XXT助手"
+                Target="[INSTALLFOLDER]XxtAssistant.exe"
                 WorkingDirectory="INSTALLFOLDER"
                 Icon="AppIcon.ico" />
       <RegistryValue Root="HKLM"

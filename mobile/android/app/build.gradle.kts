@@ -71,6 +71,9 @@ val cleanStaleExamPluginAsset by tasks.registering {
     }
 }
 
+val xxtVersionName = (rootProject.findProperty("XXT_VERSION_NAME")?.toString()?.trim()).takeUnless { it.isNullOrEmpty() } ?: "2.2.6"
+val xxtVersionCode = rootProject.findProperty("XXT_VERSION_CODE")?.toString()?.trim()?.toIntOrNull() ?: 226
+
 fun registerExportAllPluginApksTask(taskName: String, variantName: String) = tasks.register(taskName) {
     val variantCap = variantName.replaceFirstChar { it.uppercaseChar() }
     description = "Builds all 4 standalone plugin APKs ($variantName) and copies them alongside the main app $variantName APK output (never inside main APK assets)."
@@ -84,6 +87,8 @@ fun registerExportAllPluginApksTask(taskName: String, variantName: String) = tas
     outputs.upToDateWhen { false }
 
     val appBuildDir = layout.buildDirectory
+    val appReleaseExportDir = project.file("release")
+    val mainApkReleaseName = "aaaXxtAssistant_v${xxtVersionName}_Android.apk"
     val injectedApkLoc = (findProperty("android.injected.apk.location")?.toString() ?: "").trim()
     val pluginDirs = pluginSpecs.map { (projPath, moduleName, outName) ->
         Triple(project(projPath).layout.buildDirectory, moduleName, outName)
@@ -92,6 +97,10 @@ fun registerExportAllPluginApksTask(taskName: String, variantName: String) = tas
     doLast {
         val primaryDestDir = appBuildDir.dir("outputs/apk/$variantName").get().asFile
         val destDirs = mutableListOf(primaryDestDir)
+        if (variantName == "release") {
+            appReleaseExportDir.mkdirs()
+            destDirs += appReleaseExportDir
+        }
         if (injectedApkLoc.isNotEmpty()) {
             destDirs += File(injectedApkLoc)
             destDirs += File(injectedApkLoc, variantName)
@@ -135,13 +144,68 @@ fun registerExportAllPluginApksTask(taskName: String, variantName: String) = tas
                 ?: error("Could not locate built $moduleName-$variantName.apk")
 
             for (dir in resolvedDests) {
-                if (dir == primaryDestDir || dir.isDirectory) {
+                if (dir == primaryDestDir || (variantName == "release" && dir == appReleaseExportDir) || dir.isDirectory) {
                     dir.mkdirs()
                     val dest = File(dir, outName)
                     if (src.canonicalPath != dest.canonicalPath) {
                         src.copyTo(dest, overwrite = true)
                     }
                 }
+            }
+        }
+
+        if (variantName == "release") {
+            val mainCandidates = mutableListOf<File>()
+            val mainRedirectFile = appBuildDir
+                .file("intermediates/apk_ide_redirect_file/release/createReleaseApkListingFileRedirect/redirect.txt")
+                .get().asFile
+            if (mainRedirectFile.isFile) {
+                val listingLine = mainRedirectFile.readLines(Charsets.UTF_8)
+                    .firstOrNull { it.startsWith("listingFile=") }
+                    ?.substringAfter("listingFile=")
+                    ?.trim()
+                    .orEmpty()
+                if (listingLine.isNotEmpty()) {
+                    val listingFile = File(listingLine).let { lf ->
+                        if (lf.isAbsolute) lf else mainRedirectFile.parentFile.resolve(lf).normalize()
+                    }
+                    val redirectDir = listingFile.parentFile
+                    if (redirectDir != null && redirectDir.isDirectory) {
+                        mainCandidates += redirectDir.resolve("app-release.apk")
+                        mainCandidates += redirectDir.resolve("app-release-unsigned.apk")
+                        redirectDir.listFiles()
+                            ?.filter { it.isFile && it.name.endsWith(".apk") && !it.name.startsWith("XxtAssistant-Plugin-") }
+                            ?.let { mainCandidates += it }
+                    }
+                }
+            }
+            mainCandidates += appBuildDir.file("outputs/apk/release/app-release.apk").get().asFile
+            mainCandidates += appBuildDir.file("outputs/apk/release/app-release-unsigned.apk").get().asFile
+            mainCandidates += appBuildDir.file("intermediates/apk/release/app-release.apk").get().asFile
+            val mainSrc = mainCandidates
+                .distinctBy { it.canonicalPath }
+                .filter { it.isFile && it.length() > 32 * 1024L && !it.name.startsWith("XxtAssistant-Plugin-") }
+                .maxByOrNull { it.lastModified() }
+            if (mainSrc != null) {
+                appReleaseExportDir.listFiles()
+                    ?.filter {
+                        it.isFile &&
+                            it.name.startsWith("aaaXxtAssistant_v") &&
+                            it.name.endsWith("_Android.apk") &&
+                            it.name != mainApkReleaseName
+                    }
+                    ?.forEach { it.delete() }
+                val mainExportDest = File(appReleaseExportDir, mainApkReleaseName)
+                if (mainSrc.canonicalPath != mainExportDest.canonicalPath) {
+                    mainSrc.copyTo(mainExportDest, overwrite = true)
+                }
+                val primaryNamedDest = File(primaryDestDir, mainApkReleaseName)
+                if (mainSrc.canonicalPath != primaryNamedDest.canonicalPath) {
+                    mainSrc.copyTo(primaryNamedDest, overwrite = true)
+                }
+                logger.lifecycle("[XxtAssistant] Exported release APKs to ${appReleaseExportDir.absolutePath} (main: $mainApkReleaseName)")
+            } else {
+                logger.warn("[XxtAssistant] Main app release APK not found for export to ${appReleaseExportDir.absolutePath}")
             }
         }
     }
@@ -227,8 +291,8 @@ android {
         applicationId = "com.XxtAssistant.mobile"
         minSdk = 26
         targetSdk = 36
-        versionCode = 222
-        versionName = "2.2.2"
+        versionCode = xxtVersionCode
+        versionName = xxtVersionName
 
         val escapedPluginBaseUrl = pluginBaseUrlProp.replace("\\", "\\\\").replace("\"", "\\\"")
         buildConfigField("String", "PLUGIN_BASE_URL", "\"$escapedPluginBaseUrl\"")
@@ -390,4 +454,7 @@ dependencies {
 
     // Coroutines for non-blocking backend & Live Updates state streaming
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.2")
+
+    // Local JVM unit tests
+    testImplementation("junit:junit:4.13.2")
 }

@@ -29,9 +29,9 @@ namespace StudyStudioNeoSetup
 
     internal sealed class SetupForm : Form
     {
-        private const string AppName = "超星学习通【破解版】";
-        private const string DefaultFolderName = "xuexitong cracked";
-        private const string MainExeName = "xuexitong cracked.exe";
+        private const string AppName = "XXT助手";
+        private const string DefaultFolderName = "XXTAssistant";
+        private const string MainExeName = "XxtAssistant.exe";
         private const string UpgradeCode = "{8E4C7A2D-5B91-4F36-9A2E-6D81C3E4B7F2}";
         private const string RegKeyPath = @"Software\StudyStudioNeo\Xuexitong";
 

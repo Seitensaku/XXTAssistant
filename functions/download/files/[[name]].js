@@ -4,7 +4,8 @@
  * Routes:
  *   GET /download/files/<filename>         -> latest GitHub Release asset
  *   GET /download/files/<tag>/<filename>   -> specific GitHub Release tag asset
- *   GET /download/files/                   -> falls through to docs/download/files/index.html
+ *   GET /download/files/versions.json      -> latest release metadata per asset
+ *   GET /download/files/                   -> 302 redirect to /download/
  *
  * Repository: https://github.com/Seitensaku/XXTAssistant
  */
@@ -64,6 +65,177 @@ function buildUpstreamUrl(segments) {
   return "";
 }
 
+async function fetchRecentReleases() {
+  const apiUrl = `https://api.github.com/repos/${GITHUB_OWNER}/${GITHUB_REPO}/releases?per_page=20`;
+  const cacheKey = new Request(apiUrl, { method: "GET" });
+  const edgeCache = typeof caches !== "undefined" && caches.default ? caches.default : null;
+
+  let releases = null;
+  if (edgeCache) {
+    try {
+      const cached = await edgeCache.match(cacheKey);
+      if (cached && cached.ok) {
+        releases = await cached.json();
+      }
+    } catch (_) {
+      releases = null;
+    }
+  }
+
+  if (!Array.isArray(releases)) {
+    const apiResp = await fetch(apiUrl, {
+      method: "GET",
+      headers: {
+        "User-Agent": "XxtAssistant-DownloadProxy/1.0",
+        Accept: "application/vnd.github+json",
+      },
+    });
+    if (!apiResp.ok) return null;
+    const text = await apiResp.text();
+    try {
+      releases = JSON.parse(text);
+    } catch (_) {
+      return null;
+    }
+    if (edgeCache && Array.isArray(releases)) {
+      try {
+        await edgeCache.put(
+          cacheKey,
+          new Response(text, {
+            status: 200,
+            headers: {
+              "Content-Type": "application/json; charset=utf-8",
+              "Cache-Control": "public, max-age=300",
+            },
+          }),
+        );
+      } catch (_) {}
+    }
+  }
+
+  return Array.isArray(releases) ? releases : null;
+}
+
+const ASSET_ALIAS_PATTERNS = {
+  "XxtAssistant-Android.apk": /^(?:aaa)?xxtassistant[_-]v?[\d.]+[_-]android\.apk$/i,
+  "XXTAssistant-Windows.exe": /^xxtassistant[_-]v?[\d.]+[_-]x64[_-](?:windows|installer)\.exe$/i,
+};
+
+function findAliasRegex(filename) {
+  const lower = String(filename || "").toLowerCase();
+  for (const [aliasKey, regex] of Object.entries(ASSET_ALIAS_PATTERNS)) {
+    if (aliasKey.toLowerCase() === lower) {
+      return regex;
+    }
+  }
+  return null;
+}
+
+function matchAssetForRequest(assets, filename) {
+  if (!Array.isArray(assets)) return null;
+  const exact = assets.find((a) => a && a.name === filename && a.browser_download_url);
+  if (exact) return exact;
+  const aliasRegex = findAliasRegex(filename);
+  if (!aliasRegex) return null;
+  return assets.find((a) => a && a.name && aliasRegex.test(String(a.name)) && a.browser_download_url) || null;
+}
+
+async function resolveFallbackAsset(filename) {
+  const releases = await fetchRecentReleases();
+  if (!Array.isArray(releases)) return null;
+  for (const rel of releases) {
+    if (!rel || rel.draft || rel.prerelease || !Array.isArray(rel.assets)) continue;
+    const match = matchAssetForRequest(rel.assets, filename);
+    if (match) {
+      return {
+        url: String(match.browser_download_url),
+        name: String(match.name),
+      };
+    }
+  }
+  return null;
+}
+
+async function handleVersionsJson(request) {
+  let releases;
+  try {
+    releases = await fetchRecentReleases();
+  } catch (err) {
+    return new Response(
+      JSON.stringify({ ok: false, error: `Failed to fetch releases: ${err && err.message ? err.message : err}` }),
+      {
+        status: 502,
+        headers: {
+          "Content-Type": "application/json; charset=utf-8",
+          "Access-Control-Allow-Origin": "*",
+          "X-Content-Type-Options": "nosniff",
+        },
+      },
+    );
+  }
+  if (!Array.isArray(releases)) {
+    return new Response(JSON.stringify({ ok: false, error: "Failed to fetch releases" }), {
+      status: 502,
+      headers: {
+        "Content-Type": "application/json; charset=utf-8",
+        "Access-Control-Allow-Origin": "*",
+        "X-Content-Type-Options": "nosniff",
+      },
+    });
+  }
+
+  let latestTag = "";
+  let latestVersion = "";
+  const files = {};
+
+  for (const rel of releases) {
+    if (!rel || rel.draft || rel.prerelease) continue;
+    const tag = String(rel.tag_name || "");
+    const ver = tag.replace(/^v/i, "");
+    if (!latestTag && tag) {
+      latestTag = tag;
+      latestVersion = ver;
+    }
+    if (!Array.isArray(rel.assets)) continue;
+    for (const asset of rel.assets) {
+      if (!asset || !asset.name) continue;
+      const entry = {
+        filename: String(asset.name),
+        tag,
+        version: ver,
+        updated_at: asset.updated_at || rel.published_at || "",
+        size: Number(asset.size || 0),
+        url: new URL(`/download/files/${encodeURIComponent(asset.name)}`, request.url).toString(),
+      };
+      if (!Object.prototype.hasOwnProperty.call(files, asset.name)) {
+        files[asset.name] = entry;
+      }
+      for (const [aliasKey, regex] of Object.entries(ASSET_ALIAS_PATTERNS)) {
+        if (!Object.prototype.hasOwnProperty.call(files, aliasKey) && regex.test(String(asset.name))) {
+          files[aliasKey] = entry;
+        }
+      }
+    }
+  }
+
+  const body = JSON.stringify({
+    ok: true,
+    latest_tag: latestTag,
+    latest_version: latestVersion,
+    files,
+  });
+
+  return new Response(request.method === "HEAD" ? null : body, {
+    status: 200,
+    headers: {
+      "Content-Type": "application/json; charset=utf-8",
+      "Cache-Control": "public, max-age=180",
+      "Access-Control-Allow-Origin": "*",
+      "X-Content-Type-Options": "nosniff",
+    },
+  });
+}
+
 export async function onRequest(context) {
   const { request, params } = context;
 
@@ -81,9 +253,9 @@ export async function onRequest(context) {
       ? [String(rawParam)]
       : [];
 
-  // Let /download/files/ serve docs/download/files/index.html
+  // Redirect /download/files/ to /download/
   if (segments.length === 0) {
-    return context.next();
+    return Response.redirect(new URL("/download/", request.url).toString(), 302);
   }
 
   if (segments.length > 2) {
@@ -105,6 +277,9 @@ export async function onRequest(context) {
   }
 
   const filename = decoded[decoded.length - 1];
+  if (decoded.length === 1 && filename.toLowerCase() === "versions.json") {
+    return handleVersionsJson(request);
+  }
   const ext = getAllowedExtension(filename);
   if (!ext) {
     // Allow static assets inside docs/download/files/ (e.g. index.html, css) to fall through
@@ -123,13 +298,43 @@ export async function onRequest(context) {
     if (val) upstreamHeaders.set(h, val);
   }
 
-  let upstreamResp;
+  let upstreamResp = null;
+  let downloadName = filename;
   try {
-    upstreamResp = await fetch(upstreamUrl, {
-      method: request.method,
-      headers: upstreamHeaders,
-      redirect: "follow",
-    });
+    const isSingleAlias = decoded.length === 1 && findAliasRegex(filename) !== null;
+    if (isSingleAlias) {
+      const resolved = await resolveFallbackAsset(filename);
+      if (resolved) {
+        downloadName = resolved.name;
+        upstreamResp = await fetch(resolved.url, {
+          method: request.method,
+          headers: upstreamHeaders,
+          redirect: "follow",
+        });
+      }
+    }
+
+    if (!upstreamResp) {
+      upstreamResp = await fetch(upstreamUrl, {
+        method: request.method,
+        headers: upstreamHeaders,
+        redirect: "follow",
+      });
+    }
+
+    // If the latest release didn't re-upload unchanged assets (e.g. plugins), fall back to the
+    // most recent formal release that contains this exact filename or matching alias.
+    if (upstreamResp.status === 404 && decoded.length === 1) {
+      const fallback = await resolveFallbackAsset(filename);
+      if (fallback) {
+        downloadName = fallback.name;
+        upstreamResp = await fetch(fallback.url, {
+          method: request.method,
+          headers: upstreamHeaders,
+          redirect: "follow",
+        });
+      }
+    }
   } catch (err) {
     return new Response(`Upstream fetch failed: ${err && err.message ? err.message : err}`, {
       status: 502,
@@ -152,7 +357,7 @@ export async function onRequest(context) {
   if (ext !== ".json" && ext !== ".txt") {
     respHeaders.set(
       "Content-Disposition",
-      `attachment; filename*=UTF-8''${encodeURIComponent(filename)}`,
+      `attachment; filename*=UTF-8''${encodeURIComponent(downloadName)}`,
     );
   }
   respHeaders.set("Accept-Ranges", "bytes");

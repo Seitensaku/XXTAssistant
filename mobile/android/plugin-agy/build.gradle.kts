@@ -57,6 +57,9 @@ val fetchPluginAgy by tasks.registering(Exec::class) {
     )
 }
 
+val xxtVersionName = (rootProject.findProperty("XXT_VERSION_NAME")?.toString()?.trim()).takeUnless { it.isNullOrEmpty() } ?: "2.2.6"
+val xxtVersionCode = rootProject.findProperty("XXT_VERSION_CODE")?.toString()?.trim()?.toIntOrNull() ?: 226
+
 android {
     namespace = "com.xxtcracked.neo.plugin.agy"
     compileSdk = 37
@@ -65,8 +68,8 @@ android {
         applicationId = "com.XxtAssistant.mobile.plugin.agy"
         minSdk = 26
         targetSdk = 37
-        versionCode = 1
-        versionName = "1.0.0"
+        versionCode = xxtVersionCode
+        versionName = xxtVersionName
 
         ndk {
             abiFilters += listOf("arm64-v8a")

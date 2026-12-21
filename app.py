@@ -29,7 +29,7 @@ from core.server import NeoAppServer
 
 
 def parse_args() -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description="超星学习通【破解版】（HTML 前端 + 系统原生 WebView）")
+    parser = argparse.ArgumentParser(description="XXT助手（HTML 前端 + 系统原生 WebView）")
     parser.add_argument(
         "--web-only",
         action="store_true",
@@ -104,7 +104,7 @@ def main() -> int:
             ctypes.windll.user32.MessageBoxW(
                 0,
                 f"启动失败：\n{exc}\n\n详细日志已写入 data/logs/app.log",
-                "超星学习通【破解版】 - 启动异常",
+                "XXT助手 - 启动异常",
                 0x10,
             )
         except Exception:

@@ -20,7 +20,7 @@ namespace StudyStudioNeoLauncher
             {
                 MessageBox.Show(
                     "未在当前目录找到 app.py，请确认未单独移动启动程序：\n" + baseDir,
-                    "超星学习通【破解版】 - 启动失败",
+                    "XXT助手 - 启动失败",
                     MessageBoxButtons.OK,
                     MessageBoxIcon.Error
                 );
@@ -34,7 +34,7 @@ namespace StudyStudioNeoLauncher
                 MessageBox.Show(
                     "未检测到独立运行环境 runtime\\pythonw.exe，且系统 PATH 中也未找到 Python。\n\n" +
                     "请先运行【一键构建独立环境.bat】恢复 runtime 目录。",
-                    "超星学习通【破解版】 - 缺少运行环境",
+                    "XXT助手 - 缺少运行环境",
                     MessageBoxButtons.OK,
                     MessageBoxIcon.Warning
                 );
@@ -69,8 +69,8 @@ namespace StudyStudioNeoLauncher
             catch (Exception ex)
             {
                 MessageBox.Show(
-                    "启动超星学习通【破解版】失败：\n\n" + ex.Message,
-                    "超星学习通【破解版】 - 启动异常",
+                    "启动 XXT助手 失败：\n\n" + ex.Message,
+                    "XXT助手 - 启动异常",
                     MessageBoxButtons.OK,
                     MessageBoxIcon.Error
                 );
