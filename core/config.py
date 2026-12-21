@@ -6,9 +6,11 @@ import json
 import random
 import re
 import threading
+from datetime import datetime, timezone
+from pathlib import Path
 from typing import Any
 
-from .paths import CONFIG_FILE, SIGN_HISTORY_FILE, event_bus, log
+from .paths import CONFIG_FILE, DATA_DIR, SIGN_HISTORY_FILE, event_bus, log
 
 DEEPSEEK_PRESET_MODELS = [
     "deepseek-chat",
@@ -62,13 +64,24 @@ KIMI_PRESET_MODELS = [
 
 DEEPSEEK_EFFORT_OPTIONS = [
     ("关闭思考 (none)", "none"),
+    ("开启思考 (enabled)", "enabled"),
     ("低 (low)", "low"),
     ("中 (medium)", "medium"),
     ("高 (high)", "high"),
     ("最高 (max)", "max"),
 ]
 
-DEEPSEEK_VALID_EFFORTS = {val for _, val in DEEPSEEK_EFFORT_OPTIONS}
+DEEPSEEK_VALID_EFFORTS = {
+    "",
+    "none",
+    "enabled",
+    "minimal",
+    "low",
+    "medium",
+    "high",
+    "xhigh",
+    "max",
+}
 
 AGY_PRESET_MODELS = [
     ("gemini-4-neon-high", "Gemini 4 Neon (High)"),
@@ -135,11 +148,193 @@ CODEX_PRESET_MODELS = [
     ("o4-mini", "o4-mini", ["", "low", "medium", "high"]),
 ]
 
+CODEX_MODELS_CACHE_FILE = DATA_DIR / "codex_models_cache.json"
+AGY_MODELS_CACHE_FILE = DATA_DIR / "agy_models_cache.json"
+CLAUDE_MODELS_CACHE_FILE = DATA_DIR / "claude_models_cache.json"
 
-def load_codex_models() -> list[dict[str, Any]]:
-    """Dynamically read real Codex models from ~/.codex/models_cache.json and ~/.codex/config.toml."""
-    from pathlib import Path
 
+_CODEX_ANSI_RE = re.compile(
+    r"\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b(?:[@-Z\\-_]|\[[0-?]*[ -/]*[@-~])"
+)
+
+
+def _codex_extract_json(payload: Any) -> Any:
+    """Extract the JSON document from Codex CLI stdout, tolerating logs/ANSI prefixes."""
+    if isinstance(payload, (dict, list)):
+        return payload
+    if isinstance(payload, bytes):
+        payload = payload.decode("utf-8", errors="replace")
+    if not isinstance(payload, str):
+        return None
+    text = _CODEX_ANSI_RE.sub("", payload).lstrip("\ufeff").strip()
+    if not text:
+        return None
+    try:
+        return json.loads(text)
+    except Exception:
+        pass
+    decoder = json.JSONDecoder()
+    for idx, ch in enumerate(text):
+        if ch not in "{[":
+            continue
+        try:
+            obj, _ = decoder.raw_decode(text[idx:])
+        except Exception:
+            continue
+        if isinstance(obj, dict) and isinstance(obj.get("models"), list):
+            return obj
+        if isinstance(obj, list) and any(
+            isinstance(entry, dict) and (entry.get("slug") or entry.get("id") or entry.get("model"))
+            for entry in obj
+        ):
+            return obj
+    return None
+
+
+def _codex_iso_timestamp(value: Any) -> float:
+    """Best-effort parser for Codex's nanosecond ISO timestamps (e.g. 2026-12-15T17:05:11.504014300Z)."""
+    if isinstance(value, (int, float)):
+        return float(value)
+    if not isinstance(value, str):
+        return 0.0
+    text = value.strip()
+    if not text:
+        return 0.0
+    # Python's fromisoformat only accepts up to microsecond precision.
+    text = re.sub(r"(\.\d{6})\d+", r"\1", text)
+    if text.endswith("Z"):
+        text = text[:-1] + "+00:00"
+    try:
+        return datetime.fromisoformat(text).timestamp()
+    except Exception:
+        return 0.0
+
+
+def _codex_parse_efforts(raw_effs: Any) -> list[str]:
+    efforts: list[str] = []
+    if isinstance(raw_effs, list):
+        for entry in raw_effs:
+            if isinstance(entry, dict):
+                effort = (
+                    entry.get("effort")
+                    or entry.get("reasoningEffort")
+                    or entry.get("reasoning_effort")
+                    or entry.get("id")
+                    or ""
+                )
+            else:
+                effort = entry
+            effort = str(effort or "").strip().lower()
+            if effort and effort not in efforts:
+                efforts.append(effort)
+    return ([""] + efforts) if efforts else []
+
+
+def _codex_item_is_hidden(item: dict[str, Any]) -> bool:
+    visibility = str(item.get("visibility") or "").strip().lower()
+    if visibility in ("hide", "hidden"):
+        return True
+    hidden = item.get("hidden")
+    if isinstance(hidden, str):
+        hidden = hidden.strip().lower() in ("1", "true", "yes")
+    if hidden:
+        return True
+    return item.get("visible") is False
+
+
+def parse_codex_models_payload(
+    payload: Any,
+    *,
+    default_model: str = "",
+    include_hidden: bool = False,
+) -> list[dict[str, Any]]:
+    """Normalize Codex `debug models` / models_cache.json entries into UI presets.
+
+    Handles both the CLI's snake_case cache schema (`slug`, `display_name`,
+    `supported_reasoning_levels`) and the app-server style camelCase schema.
+    """
+    obj = _codex_extract_json(payload)
+    if isinstance(obj, dict):
+        raw_models = obj.get("models")
+        if not isinstance(raw_models, list):
+            return []
+    elif isinstance(obj, list):
+        raw_models = obj
+    else:
+        return []
+
+    default_slug = (default_model or "").strip()
+    result: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for item in raw_models:
+        if not isinstance(item, dict):
+            continue
+        slug = ""
+        for key in ("slug", "id", "model", "model_slug"):
+            value = item.get(key)
+            if isinstance(value, str) and value.strip():
+                slug = value.strip()
+                break
+        if not slug or slug in seen:
+            continue
+        if _codex_item_is_hidden(item) and not include_hidden and slug != default_slug:
+            continue
+        label = ""
+        for key in ("display_name", "displayName", "label", "name"):
+            value = item.get(key)
+            if isinstance(value, str) and value.strip():
+                label = value.strip()
+                break
+        raw_efforts = (
+            item.get("supported_reasoning_levels")
+            or item.get("supportedReasoningEfforts")
+            or item.get("reasoning_efforts")
+            or item.get("supported_reasoning_efforts")
+            or item.get("efforts")
+            or []
+        )
+        result.append(
+            {
+                "id": slug,
+                "label": label or slug,
+                "efforts": _codex_parse_efforts(raw_efforts),
+            }
+        )
+        seen.add(slug)
+    return result
+
+
+def _load_codex_models_file(
+    path: Path,
+    *,
+    default_model: str = "",
+    include_hidden: bool = False,
+) -> tuple[list[dict[str, Any]], float]:
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8", errors="replace"))
+        fetched_at = _codex_iso_timestamp(raw.get("fetched_at")) if isinstance(raw, dict) else 0.0
+        models = parse_codex_models_payload(
+            raw,
+            default_model=default_model,
+            include_hidden=include_hidden,
+        )
+        if fetched_at <= 0:
+            try:
+                fetched_at = path.stat().st_mtime
+            except OSError:
+                fetched_at = 0.0
+        return models, fetched_at
+    except Exception as e:
+        log.warning(f"读取 Codex 模型缓存失败（{path}）: {e}")
+        return [], 0.0
+
+
+def load_codex_models(
+    prefetched_models: list[dict[str, Any]] | None = None,
+    *,
+    include_presets_fallback: bool = False,
+) -> list[dict[str, Any]]:
+    """Return the freshest Codex catalog from the app snapshot or ~/.codex/models_cache.json."""
     codex_dir = Path.home() / ".codex"
     default_model = ""
     cfg_toml = codex_dir / "config.toml"
@@ -151,47 +346,229 @@ def load_codex_models() -> list[dict[str, Any]]:
         except Exception:
             pass
 
+    sources: list[tuple[float, int, list[dict[str, Any]]]] = []
+    for priority, source_path in (
+        (0, codex_dir / "models_cache.json"),
+        (1, CODEX_MODELS_CACHE_FILE),
+    ):
+        try:
+            exists = source_path.is_file()
+        except OSError:
+            exists = False
+        if not exists:
+            continue
+        models, fetched_at = _load_codex_models_file(source_path, default_model=default_model)
+        if models:
+            sources.append((fetched_at, priority, models))
+
+    selected: list[dict[str, Any]] = []
+    if prefetched_models:
+        selected = prefetched_models
+    elif sources:
+        # Newest catalog wins; on identical timestamps prefer the app's online snapshot.
+        sources.sort(key=lambda item: (item[0], item[1]))
+        selected = sources[-1][2]
+
+    if not selected and not include_presets_fallback:
+        return []
+
     default_label = f"默认（跟随 codex 设置: {default_model}）" if default_model else "默认（跟随 codex 设置）"
     result: list[dict[str, Any]] = [
-        {"id": "", "label": default_label, "efforts": ["", "low", "medium", "high", "xhigh", "max", "ultra"]}
+        {"id": "", "label": default_label, "efforts": []}
     ]
     seen: set[str] = {""}
 
-    cache_file = codex_dir / "models_cache.json"
-    if cache_file.exists():
-        try:
-            raw = json.loads(cache_file.read_text(encoding="utf-8", errors="replace"))
-            models = raw.get("models", raw) if isinstance(raw, dict) else raw
-            if isinstance(models, list):
-                for item in models:
-                    if not isinstance(item, dict):
-                        continue
-                    slug = (item.get("slug") or item.get("id") or "").strip()
-                    if not slug or slug in seen:
-                        continue
-                    vis = (item.get("visibility") or "list").strip().lower()
-                    if vis == "hide" and slug != default_model:
-                        continue
-                    disp = (item.get("display_name") or item.get("name") or slug).strip()
-                    raw_effs = item.get("supported_reasoning_levels") or item.get("reasoning_efforts") or []
-                    effs = [""]
-                    for e in raw_effs:
-                        ef = (e.get("effort") if isinstance(e, dict) else str(e)).strip().lower()
-                        if ef and ef not in effs:
-                            effs.append(ef)
-                    if len(effs) == 1:
-                        effs.extend(["low", "medium", "high", "xhigh", "max"])
-                    result.append({"id": slug, "label": disp, "efforts": effs})
-                    seen.add(slug)
-        except Exception as e:
-            log.warning(f"读取 ~/.codex/models_cache.json 失败: {e}")
+    for item in selected:
+        model_id = str(item.get("id") or "").strip()
+        if model_id and model_id not in seen:
+            result.append(item)
+            seen.add(model_id)
 
-    # Append fallback presets that are not yet in the list
-    for mid, lbl, effs in CODEX_PRESET_MODELS:
-        if mid not in seen:
-            result.append({"id": mid, "label": lbl, "efforts": list(effs)})
-            seen.add(mid)
+    if len(result) == 1 and include_presets_fallback:
+        for mid, lbl, effs in CODEX_PRESET_MODELS:
+            if mid not in seen:
+                result.append({"id": mid, "label": lbl, "efforts": list(effs)})
+                seen.add(mid)
+    return result if len(result) > 1 else []
+
+
+def save_codex_models_snapshot(models: list[dict[str, Any]]) -> None:
+    """Persist an online-fetched Codex catalog so it survives page reloads/app restarts."""
+    cleaned: list[dict[str, Any]] = []
+    for item in models or []:
+        if not isinstance(item, dict):
+            continue
+        model_id = str(item.get("id") or "").strip()
+        if not model_id:
+            continue
+        label = str(item.get("label") or model_id).strip() or model_id
+        efforts = [
+            str(effort or "").strip().lower()
+            for effort in (item.get("efforts") or [])
+            if str(effort or "").strip()
+        ]
+        cleaned.append({"id": model_id, "label": label, "efforts": ([""] + efforts) if efforts else []})
+    if not cleaned:
+        return
+    payload = {
+        "fetched_at": datetime.now(timezone.utc).isoformat(timespec="microseconds").replace("+00:00", "Z"),
+        "source": "codex debug models",
+        "models": cleaned,
+    }
+    try:
+        CODEX_MODELS_CACHE_FILE.parent.mkdir(parents=True, exist_ok=True)
+        tmp_file = CODEX_MODELS_CACHE_FILE.with_name(f".{CODEX_MODELS_CACHE_FILE.name}.tmp")
+        tmp_file.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+        tmp_file.replace(CODEX_MODELS_CACHE_FILE)
+    except Exception as e:
+        log.warning(f"写入 Codex 模型列表快照失败: {e}")
+
+
+def parse_claude_models_payload(payload: Any) -> list[dict[str, Any]]:
+    """Parse Claude Code stream-json control_response/initialize payload into live model list."""
+    obj: Any = payload
+    if isinstance(payload, bytes):
+        payload = payload.decode("utf-8", errors="replace")
+    if isinstance(payload, str):
+        text = _CODEX_ANSI_RE.sub("", payload).strip()
+        if not text:
+            return []
+        parsed_obj: Any = None
+        for line in text.splitlines():
+            ln = line.strip()
+            if not ln or not (ln.startswith("{") or ln.startswith("[")):
+                continue
+            try:
+                cand = json.loads(ln)
+            except Exception:
+                continue
+            if isinstance(cand, dict):
+                if cand.get("type") == "control_response" and isinstance(cand.get("response"), dict):
+                    resp = cand["response"]
+                    inner = resp.get("response") if isinstance(resp.get("response"), dict) else resp
+                    if isinstance(inner, dict) and (
+                        isinstance(inner.get("models"), list) or isinstance(inner.get("availableModels"), list)
+                    ):
+                        parsed_obj = inner
+                        break
+                if isinstance(cand.get("models"), list) or isinstance(cand.get("availableModels"), list):
+                    parsed_obj = cand
+                    break
+            elif isinstance(cand, list):
+                parsed_obj = cand
+                break
+        if parsed_obj is None:
+            try:
+                parsed_obj = json.loads(text)
+            except Exception:
+                return []
+        obj = parsed_obj
+
+    if isinstance(obj, dict):
+        if obj.get("type") == "control_response" and isinstance(obj.get("response"), dict):
+            resp = obj["response"]
+            obj = resp.get("response") if isinstance(resp.get("response"), dict) else resp
+        raw_models = obj.get("models") or obj.get("availableModels") or []
+    elif isinstance(obj, list):
+        raw_models = obj
+    else:
+        return []
+
+    if not isinstance(raw_models, list):
+        return []
+
+    result: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for item in raw_models:
+        if not isinstance(item, dict):
+            continue
+        model_id = ""
+        for k in ("value", "id", "model", "slug"):
+            v = item.get(k)
+            if isinstance(v, str) and v.strip():
+                model_id = v.strip()
+                break
+        if not model_id or model_id in seen:
+            continue
+        label = ""
+        for k in ("displayName", "display_name", "label", "name"):
+            v = item.get(k)
+            if isinstance(v, str) and v.strip():
+                label = v.strip()
+                break
+
+        supports_effort = item.get("supportsEffort")
+        if supports_effort is None:
+            supports_effort = item.get("supports_effort")
+
+        efforts: list[str] = []
+        if supports_effort is not False:
+            raw_effs = (
+                item.get("supportedEffortLevels")
+                or item.get("supported_effort_levels")
+                or item.get("efforts")
+                or []
+            )
+            if isinstance(raw_effs, list):
+                for entry in raw_effs:
+                    ef = entry.get("effort") or entry.get("id") or "" if isinstance(entry, dict) else entry
+                    ef_s = str(ef or "").strip().lower()
+                    if ef_s and ef_s not in efforts:
+                        efforts.append(ef_s)
+
+        result.append(
+            {
+                "id": model_id,
+                "label": label or model_id,
+                "efforts": efforts,
+            }
+        )
+        seen.add(model_id)
     return result
+
+
+def save_claude_models_snapshot(models: list[dict[str, Any]]) -> None:
+    cleaned: list[dict[str, Any]] = []
+    for item in models or []:
+        if not isinstance(item, dict):
+            continue
+        model_id = str(item.get("id") or "").strip()
+        if not model_id:
+            continue
+        label = str(item.get("label") or model_id).strip() or model_id
+        efforts = [
+            str(e or "").strip().lower()
+            for e in (item.get("efforts") or [])
+            if str(e or "").strip()
+        ]
+        cleaned.append({"id": model_id, "label": label, "efforts": efforts})
+    if not cleaned:
+        return
+    payload = {
+        "fetched_at": datetime.now(timezone.utc).isoformat(timespec="microseconds").replace("+00:00", "Z"),
+        "source": "claude stream-json initialize",
+        "models": cleaned,
+    }
+    try:
+        CLAUDE_MODELS_CACHE_FILE.parent.mkdir(parents=True, exist_ok=True)
+        tmp_file = CLAUDE_MODELS_CACHE_FILE.with_name(f".{CLAUDE_MODELS_CACHE_FILE.name}.tmp")
+        tmp_file.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+        tmp_file.replace(CLAUDE_MODELS_CACHE_FILE)
+    except Exception as e:
+        log.warning(f"写入 Claude 模型列表快照失败: {e}")
+
+
+def load_claude_models(prefetched_models: list[dict[str, Any]] | None = None) -> list[dict[str, Any]]:
+    if prefetched_models is not None:
+        return list(prefetched_models)
+    try:
+        if not CLAUDE_MODELS_CACHE_FILE.is_file():
+            return []
+        raw = json.loads(CLAUDE_MODELS_CACHE_FILE.read_text(encoding="utf-8", errors="replace"))
+        return parse_claude_models_payload(raw)
+    except Exception as e:
+        log.warning(f"读取 Claude 模型缓存失败: {e}")
+        return []
 
 AI_PROVIDERS = [
     "DeepSeek API",
@@ -376,21 +753,71 @@ DEFAULT_CONFIG: dict[str, Any] = {
 }
 
 _cfg_lock = threading.RLock()
-_cached_agy_models: list[tuple[str, str]] = list(AGY_PRESET_MODELS)
+_cached_agy_models: list[tuple[str, str]] = []
+
+
+def save_agy_models_snapshot(model_pairs: list[tuple[str, str]]) -> None:
+    """Persist live-fetched Antigravity models so logged-in sessions survive restarts."""
+    cleaned = [
+        {"id": str(m).strip(), "label": str(lbl).strip() or str(m).strip()}
+        for m, lbl in (model_pairs or [])
+        if str(m).strip()
+    ]
+    if not cleaned:
+        return
+    payload = {
+        "fetched_at": datetime.now(timezone.utc).isoformat(timespec="microseconds").replace("+00:00", "Z"),
+        "source": "agy models",
+        "models": cleaned,
+    }
+    try:
+        AGY_MODELS_CACHE_FILE.parent.mkdir(parents=True, exist_ok=True)
+        tmp_file = AGY_MODELS_CACHE_FILE.with_name(f".{AGY_MODELS_CACHE_FILE.name}.tmp")
+        tmp_file.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+        tmp_file.replace(AGY_MODELS_CACHE_FILE)
+    except Exception as e:
+        log.warning(f"写入 Antigravity 模型列表快照失败: {e}")
+
+
+def load_agy_models_snapshot() -> list[tuple[str, str]]:
+    try:
+        if not AGY_MODELS_CACHE_FILE.is_file():
+            return []
+        raw = json.loads(AGY_MODELS_CACHE_FILE.read_text(encoding="utf-8", errors="replace"))
+        items = raw.get("models") if isinstance(raw, dict) else []
+        out: list[tuple[str, str]] = []
+        for entry in items or []:
+            if isinstance(entry, dict) and entry.get("id"):
+                mid = str(entry["id"]).strip()
+                lbl = str(entry.get("label") or mid).strip()
+                if mid:
+                    out.append((mid, lbl))
+        return out
+    except Exception as e:
+        log.warning(f"读取 Antigravity 模型缓存失败: {e}")
+        return []
 
 
 def set_cached_agy_models(model_pairs: list[tuple[str, str]]) -> None:
-    """Cache the latest live Antigravity model list so random Gemini rotation uses real available models."""
+    """Cache the latest live Antigravity model list."""
     global _cached_agy_models
     cleaned = [(str(m).strip(), str(lbl).strip()) for m, lbl in (model_pairs or []) if str(m).strip()]
     if cleaned:
         with _cfg_lock:
             _cached_agy_models = cleaned
+        save_agy_models_snapshot(cleaned)
 
 
 def get_cached_agy_models() -> list[tuple[str, str]]:
+    global _cached_agy_models
     with _cfg_lock:
-        return list(_cached_agy_models or AGY_PRESET_MODELS)
+        if _cached_agy_models:
+            return list(_cached_agy_models)
+    loaded = load_agy_models_snapshot()
+    if loaded:
+        with _cfg_lock:
+            _cached_agy_models = loaded
+    return loaded
 
 
 def pick_random_agy_gemini_model(
@@ -551,25 +978,17 @@ def _normalize_ai_provider(val: Any) -> str:
 
 
 def _normalize_ai_defaults(cfg: dict[str, Any]) -> dict[str, Any]:
-    """Ensure removed 'default' empty values for API efforts and Antigravity model always resolve to concrete options."""
+    """Preserve real configured effort values (including empty string when unsupported or unset)."""
     for eff_key in (
         "deepseek_reasoning_effort",
         "qwen_reasoning_effort",
         "zhipu_reasoning_effort",
         "doubao_reasoning_effort",
         "kimi_reasoning_effort",
+        "custom_reasoning_effort",
     ):
         ef = str(cfg.get(eff_key) or "").strip().lower()
-        cfg[eff_key] = ef if ef in DEEPSEEK_VALID_EFFORTS else "medium"
-
-    agy_model = str(cfg.get("agy_model") or "").strip()
-    if not agy_model:
-        picked_model, picked_eff = pick_random_agy_gemini_model(
-            preferred_effort=str(cfg.get("agy_effort") or "").strip().lower()
-        )
-        cfg["agy_model"] = picked_model
-        if picked_eff:
-            cfg["agy_effort"] = picked_eff
+        cfg[eff_key] = ef if ef in DEEPSEEK_VALID_EFFORTS else ""
     return cfg
 
 
@@ -604,7 +1023,7 @@ def load_config() -> dict[str, Any]:
                         merged["browser_muted"] = True
                         merged["browser_muted_default_migrated"] = True
                         migrated_mute = True
-                    needs_persist_agy = not str(cfg.get("agy_model") or "").strip()
+                    needs_persist_agy = False
                     merged["auto_login"] = True
                     merged["ai_provider"] = _normalize_ai_provider(merged.get("ai_provider"))
                     normalized = _normalize_appearance_config(_normalize_ai_defaults(_normalize_accounts_config(merged)))
@@ -867,10 +1286,32 @@ def build_ai_provider_catalog(
     return catalog
 
 
-def get_presets_payload() -> dict[str, Any]:
-    """Return all UI preset options for the HTML frontend."""
-    agy_order, agy_groups = group_agy_models(get_cached_agy_models())
-    codex_models = load_codex_models()
+def get_presets_payload(cli_auth_hints: dict[str, dict[str, Any]] | None = None) -> dict[str, Any]:
+    """Return UI preset options for the frontend without fabricating unlogged CLI models or fake API efforts."""
+    hints = cli_auth_hints or {}
+    agy_logged = bool((hints.get("agy") or {}).get("logged_in"))
+    codex_logged = bool((hints.get("codex") or {}).get("logged_in"))
+    claude_logged = bool((hints.get("claude") or {}).get("logged_in"))
+
+    if agy_logged:
+        agy_order, agy_groups = group_agy_models(get_cached_agy_models())
+    else:
+        agy_order, agy_groups = [], {}
+
+    codex_models = load_codex_models() if codex_logged else []
+    claude_models = load_claude_models() if claude_logged else []
+
+    from .ai_engine import get_api_model_thinking_profile
+
+    api_model_profiles: dict[str, dict[str, dict[str, Any]]] = {
+        "deepseek": {m: get_api_model_thinking_profile("deepseek", m) for m in DEEPSEEK_PRESET_MODELS},
+        "qwen": {m: get_api_model_thinking_profile("qwen", m) for m in QWEN_PRESET_MODELS},
+        "zhipu": {m: get_api_model_thinking_profile("zhipu", m) for m in ZHIPU_PRESET_MODELS},
+        "doubao": {m: get_api_model_thinking_profile("doubao", m) for m in DOUBAO_PRESET_MODELS},
+        "kimi": {m: get_api_model_thinking_profile("kimi", m) for m in KIMI_PRESET_MODELS},
+        "custom": {},
+    }
+
     return {
         "ai_providers": AI_PROVIDERS,
         "ai_provider_catalog": build_ai_provider_catalog(agy_order=agy_order, codex_models=codex_models),
@@ -882,12 +1323,11 @@ def get_presets_payload() -> dict[str, Any]:
         "doubao_models": DOUBAO_PRESET_MODELS,
         "kimi_models": KIMI_PRESET_MODELS,
         "api_efforts": [{"label": lbl, "value": val} for lbl, val in DEEPSEEK_EFFORT_OPTIONS],
+        "api_model_profiles": api_model_profiles,
         "agy_order": agy_order,
         "agy_groups": agy_groups,
         "agy_effort_labels": AGY_EFFORT_LABELS,
         "agy_efforts": [{"label": lbl, "value": val} for lbl, val in AGY_EFFORT_OPTIONS],
-        "claude_models": [
-            {"id": mid, "label": lbl, "efforts": effs} for mid, lbl, effs in CLAUDE_PRESET_MODELS
-        ],
+        "claude_models": claude_models,
         "codex_models": codex_models,
     }

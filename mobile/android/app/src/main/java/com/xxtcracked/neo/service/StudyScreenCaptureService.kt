@@ -170,7 +170,7 @@ class StudyScreenCaptureService : Service() {
 
         val vd = runCatching {
             projection.createVirtualDisplay(
-                "xxtcrackedQrScreen",
+                "XxtAssistantQrScreen",
                 capW,
                 capH,
                 dpi,
@@ -298,8 +298,8 @@ class StudyScreenCaptureService : Service() {
     }
 
     companion object {
-        const val ACTION_START = "com.xxtcracked.neo.action.SCREEN_SHARE_START"
-        const val ACTION_STOP = "com.xxtcracked.neo.action.SCREEN_SHARE_STOP"
+        const val ACTION_START = "com.XxtAssistant.mobile.action.SCREEN_SHARE_START"
+        const val ACTION_STOP = "com.XxtAssistant.mobile.action.SCREEN_SHARE_STOP"
         const val EXTRA_RESULT_CODE = "result_code"
         const val EXTRA_RESULT_DATA = "result_data"
 

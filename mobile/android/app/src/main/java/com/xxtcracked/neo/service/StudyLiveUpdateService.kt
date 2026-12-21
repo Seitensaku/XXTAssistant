@@ -94,8 +94,9 @@ class StudyLiveUpdateService : Service() {
     }
 
     override fun onTaskRemoved(rootIntent: Intent?) {
-        // When the user swipes/clears the app from Recents, stop tasks and dismiss the Live Update notification cleanly
+        // When the user swipes/clears the app from Recents, stop tasks, agy daemon, and dismiss the Live Update notification cleanly
         PythonBackendManager.stopCurrentTask()
+        PythonBackendManager.stopAgyDaemon()
         releaseWakeLock()
         runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }
         runCatching { getSystemService(NotificationManager::class.java)?.cancel(NOTIFICATION_ID) }
@@ -355,7 +356,7 @@ class StudyLiveUpdateService : Service() {
         val pm = getSystemService(PowerManager::class.java) ?: return
         wakeLock = pm.newWakeLock(
             PowerManager.PARTIAL_WAKE_LOCK,
-            "xxtcracked::CourseKeepAliveLock",
+            "XxtAssistant::CourseKeepAliveLock",
         ).apply {
             setReferenceCounted(false)
             acquire(4 * 60 * 60 * 1000L)
@@ -389,10 +390,10 @@ class StudyLiveUpdateService : Service() {
     companion object {
         const val CHANNEL_ID = "study_live_updates_v2"
         const val NOTIFICATION_ID = 20261
-        const val ACTION_UPDATE = "com.xxtcracked.neo.action.LIVE_UPDATE"
-        const val ACTION_TOGGLE_PAUSE = "com.xxtcracked.neo.action.TOGGLE_PAUSE"
-        const val ACTION_STOP_TASK = "com.xxtcracked.neo.action.STOP_TASK"
-        const val ACTION_SHUTDOWN = "com.xxtcracked.neo.action.SHUTDOWN"
+        const val ACTION_UPDATE = "com.XxtAssistant.mobile.action.LIVE_UPDATE"
+        const val ACTION_TOGGLE_PAUSE = "com.XxtAssistant.mobile.action.TOGGLE_PAUSE"
+        const val ACTION_STOP_TASK = "com.XxtAssistant.mobile.action.STOP_TASK"
+        const val ACTION_SHUTDOWN = "com.XxtAssistant.mobile.action.SHUTDOWN"
         const val EXTRA_STATE_JSON = "extra_state_json"
 
         @Volatile

@@ -2,6 +2,7 @@ package com.xxtcracked.neo.runtime
 
 import android.content.Context
 import android.content.Intent
+import android.content.res.Configuration
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
@@ -9,7 +10,10 @@ import com.chaquo.python.PyObject
 import com.chaquo.python.Python
 import com.xxtcracked.neo.service.LiveUpdateState
 import com.xxtcracked.neo.service.StudyLiveUpdateService
+import com.xxtcracked.neo.ui.theme.AndroidThemePreferences
+import com.xxtcracked.neo.ui.theme.AndroidUiStyle
 import com.xxtcracked.neo.webview.ChaoxingWebViewController
+import org.json.JSONObject
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -21,6 +25,7 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.security.SecureRandom
 
 /**
  * Explicit Java/Kotlin method surface exposed to Chaquopy Python (``mobile/android_bridge.py``).
@@ -182,8 +187,44 @@ object PythonBackendManager {
     private val _webModalOpen = MutableStateFlow(false)
     val webModalOpen: StateFlow<Boolean> = _webModalOpen.asStateFlow()
 
+    private val _webSubViewOpen = MutableStateFlow(false)
+    val webSubViewOpen: StateFlow<Boolean> = _webSubViewOpen.asStateFlow()
+
+    private val _webSubViewCloseEvents = MutableSharedFlow<Long>(extraBufferCapacity = 4)
+    val webSubViewCloseEvents: SharedFlow<Long> = _webSubViewCloseEvents.asSharedFlow()
+
+    fun setWebSubViewOpen(open: Boolean) {
+        _webSubViewOpen.value = open
+    }
+
+    fun requestCloseWebSubView() {
+        _webSubViewCloseEvents.tryEmit(System.currentTimeMillis())
+    }
+
+    fun stopAgyDaemon() {
+        runCatching {
+            if (!Python.isStarted()) return
+            Python.getInstance()
+                .getModule("core.cli_manager")
+                .get("agy_daemon")
+                ?.callAttr("stop")
+        }
+    }
+
     private val _windowFocusEvents = MutableSharedFlow<Long>(extraBufferCapacity = 4)
     val windowFocusEvents: SharedFlow<Long> = _windowFocusEvents.asSharedFlow()
+
+    private val examBridgeToken: String = run {
+        val bytes = ByteArray(16)
+        SecureRandom().nextBytes(bytes)
+        bytes.joinToString("") { "%02x".format(it) }
+    }
+
+    fun getExamBridgeHandshake(): Triple<String, String, Boolean> {
+        val url = _uiUrl.value
+        val ready = url.isNotBlank() && _initError.value == null
+        return Triple(url, examBridgeToken, ready)
+    }
 
     fun notifyWindowFocusGained() {
         _windowFocusEvents.tryEmit(System.currentTimeMillis())
@@ -191,9 +232,55 @@ object PythonBackendManager {
 
     @Volatile
     private var themeInfoSupplier: () -> String = { """{"theme":"light","transparent":false}""" }
+    @Volatile
+    private var hasCustomThemeInfoSupplier: Boolean = false
 
     fun setThemeInfoSupplier(supplier: () -> String) {
         themeInfoSupplier = supplier
+        hasCustomThemeInfoSupplier = true
+    }
+
+    fun getCurrentThemeInfoJson(): String {
+        if (hasCustomThemeInfoSupplier) {
+            return themeInfoSupplier()
+        }
+        val ctx = appContext ?: return themeInfoSupplier()
+        AndroidThemePreferences.ensureLoaded(ctx)
+        val style = AndroidThemePreferences.style.value
+        val systemDark = (ctx.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
+            Configuration.UI_MODE_NIGHT_YES
+        val effectiveDark = style == AndroidUiStyle.OLED || systemDark
+        return JSONObject().apply {
+            put("theme", if (effectiveDark) "dark" else "light")
+            put("android_ui_style", style.key)
+            put("transparent", false)
+        }.toString()
+    }
+
+    fun getCurrentThemeMode(context: Context? = null): String {
+        val ctx = (context ?: appContext)?.applicationContext
+        if (ctx != null) {
+            AndroidThemePreferences.ensureLoaded(ctx)
+            val style = AndroidThemePreferences.style.value
+            if (style == AndroidUiStyle.OLED) return "oled"
+        }
+        val rawJson = getCurrentThemeInfoJson()
+        val parsedTheme = runCatching {
+            val obj = JSONObject(rawJson)
+            if (obj.optString("android_ui_style") == AndroidUiStyle.OLED.key) {
+                return "oled"
+            }
+            obj.optString("theme").trim().lowercase()
+        }.getOrNull()
+        if (parsedTheme == "dark" || parsedTheme == "light") {
+            return parsedTheme
+        }
+        if (ctx != null) {
+            val systemDark = (ctx.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
+                Configuration.UI_MODE_NIGHT_YES
+            return if (systemDark) "dark" else "light"
+        }
+        return "auto"
     }
 
     fun dismissBingMapPicker() {
@@ -228,6 +315,7 @@ object PythonBackendManager {
         synchronized(this) {
             if (started) return
             started = true
+            _initError.value = null
             appContext = context.applicationContext
             chaoxingController = ChaoxingWebViewController(
                 appContext = context.applicationContext,
@@ -267,6 +355,11 @@ object PythonBackendManager {
                     externalUserRoot.absolutePath,
                 )
                 runCatching {
+                    py.getModule("os")
+                        .get("environ")
+                        ?.callAttr("__setitem__", "NEO_EXAM_BRIDGE_TOKEN", examBridgeToken)
+                }
+                runCatching {
                     mobileMod.callAttr(
                         "set_runtime_user_agents",
                         ChaoxingWebViewController.buildRealAndroidWebViewUa(ctx),
@@ -298,6 +391,9 @@ object PythonBackendManager {
                 pyBridge = bridge
                 pyServer = resultTuple[0]
                 pyController = resultTuple[1]
+                runCatching {
+                    py.getModule("core.server").callAttr("set_exam_bridge_token", examBridgeToken)
+                }
                 _uiUrl.value = resultTuple[2].toString()
                 pyRelay = resultTuple[3]
 

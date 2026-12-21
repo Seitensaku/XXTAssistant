@@ -2,7 +2,7 @@
 chcp 65001 >nul
 setlocal
 cd /d "%~dp0"
-title 一键打包超星学习通【破解版】安装程序（MSI内核 + 现代安装器EXE）
+title 一键打包XXT助手安装程序（MSI内核 + 现代安装器EXE）
 
 set "BAT_DIR=%~dp0"
 if "%BAT_DIR:~-1%"=="\" set "BAT_DIR=%BAT_DIR:~0,-1%"

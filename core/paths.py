@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Any
 
 NEO_ROOT = Path(__file__).resolve().parent.parent
-_USER_ROOT_ENV = (os.environ.get("XXTCRACKED_USER_ROOT") or "").strip()
+_USER_ROOT_ENV = (os.environ.get("XXTASSISTANT_USER_ROOT") or os.environ.get("XXTCRACKED_USER_ROOT") or "").strip()
 USER_DATA_ROOT = Path(_USER_ROOT_ENV).resolve() if _USER_ROOT_ENV else NEO_ROOT
 DATA_DIR = USER_DATA_ROOT / "data"
 TOOLS_DIR = (USER_DATA_ROOT / "tools") if _USER_ROOT_ENV else (NEO_ROOT / "tools")
@@ -25,6 +25,7 @@ LOG_FILE = LOG_DIR / "app.log"
 LOG_MAX_BYTES = 2 * 1024 * 1024  # 2 MB unified ring log
 QUESTION_CACHE_FILE = DATA_DIR / "question_cache.json"
 SIGN_HISTORY_FILE = DATA_DIR / "sign_history.json"
+API_THINKING_PROFILES_CACHE_FILE = DATA_DIR / "api_thinking_profiles_cache.json"
 CONFIG_FILE = USER_DATA_ROOT / "config.json"
 
 
@@ -109,7 +110,7 @@ logging.basicConfig(
     datefmt="%H:%M:%S",
     handlers=_log_handlers,
 )
-log = logging.getLogger("xxtcracked")
+log = logging.getLogger("XxtAssistant")
 
 
 class EventBus:

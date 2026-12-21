@@ -47,144 +47,108 @@ val syncSharedNeoPayload by tasks.registering(Sync::class) {
 }
 
 val syncMobilePythonBridge by tasks.registering(Sync::class) {
-    description = "Syncs mobile Python adapters & on-device CLI plugin builder into Chaquopy Python sources."
+    description = "Syncs mobile Python adapters into Chaquopy Python sources."
     into(generatedMobilePyDir)
     from(mobileDir) {
-        include("android_bridge.py", "android_cli_arm64.py", "android_study_data.py", "android_plugin_builder.py")
+        include("android_bridge.py", "android_cli_arm64.py", "android_study_data.py")
     }
     from(mobileDir.resolve("scripts")) {
         include("fetch_linux_arm64_clis.py")
     }
 }
 
-val pluginTemplatesWorkDir = layout.buildDirectory.get().dir("generated/plugin_templates_work").asFile
-val persistentPluginKeystore = file("plugin_signer.p12")
-
-val generatePluginTemplates by tasks.registering {
-    description = "Generates 3 tiny (~2.5 KB) headless plugin template APKs via aapt2 + consistent PKCS#12 signing key for on-device plugin assembly."
-    val outDir = generatedNeoAssetsDir.resolve("plugin_templates")
-    val workDir = pluginTemplatesWorkDir
-    val ksFile = persistentPluginKeystore
-    val localPropsFile = rootProject.file("local.properties")
-    val compileSdkVal = 37
-
+val cleanStaleExamPluginAsset by tasks.registering {
+    description = "Ensures no nested APK or keystore is embedded inside main app assets (prevents AV dropper false positives)."
+    val staleExamDir = generatedNeoAssetsDir.resolve("exam_plugin")
+    val staleTemplatesDir = generatedNeoAssetsDir.resolve("plugin_templates")
     doLast {
-        val isWin = System.getProperty("os.name").lowercase().contains("win")
-        val sdkDirFromLocalProps = if (localPropsFile.isFile) {
-            Properties().apply {
-                localPropsFile.inputStream().use { load(it) }
-            }.getProperty("sdk.dir")?.trim()?.takeIf { it.isNotEmpty() }?.let { File(it) }
-        } else {
-            null
+        if (staleExamDir.exists()) {
+            staleExamDir.deleteRecursively()
         }
-        val sdkDir = listOfNotNull(
-            sdkDirFromLocalProps,
-            System.getenv("ANDROID_HOME")?.trim()?.takeIf { it.isNotEmpty() }?.let { File(it) },
-            System.getenv("ANDROID_SDK_ROOT")?.trim()?.takeIf { it.isNotEmpty() }?.let { File(it) },
-            if (isWin) System.getenv("LOCALAPPDATA")?.let { File(it, "Android/Sdk") } else null,
-        ).firstOrNull { it.isDirectory }
-            ?: error("Could not locate Android SDK directory (checked local.properties, ANDROID_HOME, ANDROID_SDK_ROOT)")
-
-        val buildToolsRoot = sdkDir.resolve("build-tools")
-        val aapt2Name = if (isWin) "aapt2.exe" else "aapt2"
-        val aapt2Bin = buildToolsRoot.listFiles()
-            ?.filter { it.isDirectory }
-            ?.sortedByDescending { it.name }
-            ?.map { it.resolve(aapt2Name) }
-            ?.firstOrNull { it.isFile }
-            ?: error("Could not locate $aapt2Name under ${buildToolsRoot.absolutePath}")
-
-        val androidJar = sdkDir.resolve("platforms/android-$compileSdkVal/android.jar").takeIf { it.isFile }
-            ?: sdkDir.resolve("platforms").listFiles()
-                ?.filter { it.isDirectory }
-                ?.sortedByDescending { it.name }
-                ?.map { it.resolve("android.jar") }
-                ?.firstOrNull { it.isFile }
-            ?: error("Could not locate android.jar under ${sdkDir.resolve("platforms").absolutePath}")
-
-        fun runChecked(cmd: List<String>, label: String) {
-            val proc = ProcessBuilder(cmd).redirectErrorStream(true).start()
-            val out = proc.inputStream.bufferedReader(Charsets.UTF_8).readText()
-            val rc = proc.waitFor()
-            if (rc != 0) {
-                error("$label failed (rc=$rc):\n$out")
-            }
+        if (staleTemplatesDir.exists()) {
+            staleTemplatesDir.deleteRecursively()
         }
-
-        outDir.mkdirs()
-        workDir.mkdirs()
-
-        val templates = listOf(
-            Triple("agy", "com.xxtcracked.mobile.plugin.agy", "超星助手插件 - Antigravity"),
-            Triple("claude", "com.xxtcracked.mobile.plugin.claude", "超星助手插件 - Claude Code"),
-            Triple("codex", "com.xxtcracked.mobile.plugin.codex", "超星助手插件 - Codex"),
-        )
-
-        for ((target, pkg, label) in templates) {
-            val outApk = outDir.resolve("plugin_template_$target.apk")
-            if (outApk.isFile && outApk.length() > 512L) continue
-            val manifestFile = workDir.resolve("AndroidManifest_$target.xml")
-            manifestFile.writeText(
-                """<?xml version="1.0" encoding="utf-8"?>
-<manifest xmlns:android="http://schemas.android.com/apk/res/android"
-    package="$pkg"
-    android:versionCode="1"
-    android:versionName="1.0.0">
-    <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="$compileSdkVal" />
-    <application
-        android:allowBackup="false"
-        android:extractNativeLibs="true"
-        android:hasCode="false"
-        android:label="$label" />
-</manifest>
-""",
-                Charsets.UTF_8,
-            )
-            runChecked(
-                listOf(
-                    aapt2Bin.absolutePath,
-                    "link",
-                    "-I", androidJar.absolutePath,
-                    "--manifest", manifestFile.absolutePath,
-                    "-o", outApk.absolutePath,
-                    "--min-sdk-version", "26",
-                    "--target-sdk-version", compileSdkVal.toString(),
-                ),
-                "aapt2 link plugin_template_$target.apk",
-            )
-        }
-
-        // Generate a single deterministic PKCS#12 RSA-2048 keystore once so all distributed builds sign
-        // plugin APKs with the same certificate (enabling seamless in-place plugin upgrades).
-        if (!ksFile.isFile || ksFile.length() < 512L) {
-            val keytoolName = if (isWin) "keytool.exe" else "keytool"
-            val javaHome = File(System.getProperty("java.home"))
-            val keytoolBin = listOf(
-                javaHome.resolve("bin/$keytoolName"),
-                javaHome.parentFile?.resolve("bin/$keytoolName"),
-            ).firstOrNull { it != null && it.isFile }
-                ?: File(keytoolName)
-            runChecked(
-                listOf(
-                    keytoolBin.absolutePath,
-                    "-genkeypair",
-                    "-keystore", ksFile.absolutePath,
-                    "-storetype", "PKCS12",
-                    "-alias", "neoplugin",
-                    "-keyalg", "RSA",
-                    "-keysize", "2048",
-                    "-sigalg", "SHA256withRSA",
-                    "-validity", "10000",
-                    "-storepass", "neoPlugin2026",
-                    "-keypass", "neoPlugin2026",
-                    "-dname", "CN=xxtcracked Plugin, OU=Mobile, O=xxtcracked, C=CN",
-                ),
-                "keytool generate plugin_signer.p12",
-            )
-        }
-        ksFile.copyTo(outDir.resolve("plugin_signer.p12"), overwrite = true)
     }
 }
+
+fun registerExportAllPluginApksTask(taskName: String, variantName: String) = tasks.register(taskName) {
+    val variantCap = variantName.replaceFirstChar { it.uppercaseChar() }
+    description = "Builds all 4 standalone plugin APKs ($variantName) and copies them alongside the main app $variantName APK output (never inside main APK assets)."
+    val pluginSpecs = listOf(
+        Triple(":plugin-exam", "plugin-exam", "XxtAssistant-Plugin-exam.apk"),
+        Triple(":plugin-agy", "plugin-agy", "XxtAssistant-Plugin-agy.apk"),
+        Triple(":plugin-claude", "plugin-claude", "XxtAssistant-Plugin-claude.apk"),
+        Triple(":plugin-codex", "plugin-codex", "XxtAssistant-Plugin-codex.apk"),
+    )
+    dependsOn(pluginSpecs.map { "${it.first}:assemble$variantCap" })
+    outputs.upToDateWhen { false }
+
+    val appBuildDir = layout.buildDirectory
+    val injectedApkLoc = (findProperty("android.injected.apk.location")?.toString() ?: "").trim()
+    val pluginDirs = pluginSpecs.map { (projPath, moduleName, outName) ->
+        Triple(project(projPath).layout.buildDirectory, moduleName, outName)
+    }
+
+    doLast {
+        val primaryDestDir = appBuildDir.dir("outputs/apk/$variantName").get().asFile
+        val destDirs = mutableListOf(primaryDestDir)
+        if (injectedApkLoc.isNotEmpty()) {
+            destDirs += File(injectedApkLoc)
+            destDirs += File(injectedApkLoc, variantName)
+        }
+        val resolvedDests = destDirs.distinctBy { it.canonicalPath }
+
+        for ((pluginBuildDir, moduleName, outName) in pluginDirs) {
+            val candidates = mutableListOf<File>()
+            val redirectFile = pluginBuildDir
+                .file("intermediates/apk_ide_redirect_file/$variantName/create${variantCap}ApkListingFileRedirect/redirect.txt")
+                .get().asFile
+            if (redirectFile.isFile) {
+                val listingLine = redirectFile.readLines(Charsets.UTF_8)
+                    .firstOrNull { it.startsWith("listingFile=") }
+                    ?.substringAfter("listingFile=")
+                    ?.trim()
+                    .orEmpty()
+                if (listingLine.isNotEmpty()) {
+                    val listingFile = File(listingLine).let { lf ->
+                        if (lf.isAbsolute) lf else redirectFile.parentFile.resolve(lf).normalize()
+                    }
+                    val redirectDir = listingFile.parentFile
+                    if (redirectDir != null && redirectDir.isDirectory) {
+                        candidates += redirectDir.resolve("$moduleName-$variantName.apk")
+                        candidates += redirectDir.resolve("$moduleName-$variantName-unsigned.apk")
+                        redirectDir.listFiles()
+                            ?.filter { it.isFile && it.name.endsWith(".apk") }
+                            ?.let { candidates += it }
+                    }
+                }
+            }
+            candidates += pluginBuildDir.file("outputs/apk/$variantName/$moduleName-$variantName.apk").get().asFile
+            if (variantName == "release") {
+                candidates += pluginBuildDir.file("outputs/apk/release/$moduleName-release-unsigned.apk").get().asFile
+            }
+            candidates += pluginBuildDir.file("intermediates/apk/$variantName/$moduleName-$variantName.apk").get().asFile
+            val src = candidates
+                .distinctBy { it.canonicalPath }
+                .filter { it.isFile && it.length() > 32 * 1024L }
+                .maxByOrNull { it.lastModified() }
+                ?: error("Could not locate built $moduleName-$variantName.apk")
+
+            for (dir in resolvedDests) {
+                if (dir == primaryDestDir || dir.isDirectory) {
+                    dir.mkdirs()
+                    val dest = File(dir, outName)
+                    if (src.canonicalPath != dest.canonicalPath) {
+                        src.copyTo(dest, overwrite = true)
+                    }
+                }
+            }
+        }
+    }
+}
+
+val exportDebugPluginApksBesideApp = registerExportAllPluginApksTask("exportDebugPluginApksBesideApp", "debug")
+val exportReleasePluginApksBesideApp = registerExportAllPluginApksTask("exportReleasePluginApksBesideApp", "release")
 
 // ==================== Slim Main APK (Plugin Mode Default) ====================
 // By default, the main APK stays slim (~25-35 MB) and loads ARM64 CLIs from standalone plugin APKs
@@ -200,6 +164,8 @@ val bundleCliTargets = (findProperty("bundleCliTargets")?.toString() ?: "agy,cla
 
 fun resolveHostPythonExe(): String {
     val isWin = System.getProperty("os.name").lowercase().contains("win")
+    val bundled = repoRootDir.resolve(if (isWin) "runtime/python.exe" else "runtime/bin/python3")
+    if (bundled.isFile) return bundled.absolutePath
     val pathEnv = System.getenv("PATH") ?: ""
     val pathDirs = pathEnv.split(File.pathSeparator).filter { it.isNotBlank() }.map { File(it) }
     val names = if (isWin) listOf("python.exe", "python3.exe", "py.exe") else listOf("python3", "python")
@@ -258,11 +224,11 @@ android {
     compileSdk = 37
 
     defaultConfig {
-        applicationId = "com.xxtcracked.mobile"
+        applicationId = "com.XxtAssistant.mobile"
         minSdk = 26
         targetSdk = 36
-        versionCode = 219
-        versionName = "2.1.9"
+        versionCode = 222
+        versionName = "2.2.2"
 
         val escapedPluginBaseUrl = pluginBaseUrlProp.replace("\\", "\\\\").replace("\"", "\\\"")
         buildConfigField("String", "PLUGIN_BASE_URL", "\"$escapedPluginBaseUrl\"")
@@ -273,9 +239,43 @@ android {
         }
     }
 
+    val keystorePropertiesFile = rootProject.file("keystore.properties")
+    val keystoreProperties = Properties().apply {
+        if (keystorePropertiesFile.isFile) {
+            keystorePropertiesFile.inputStream().use { load(it) }
+        }
+    }
+    val releaseStoreFileProp = keystoreProperties.getProperty("storeFile")?.trim().orEmpty()
+    val releaseStorePasswordProp = keystoreProperties.getProperty("storePassword")?.trim().orEmpty()
+    val releaseKeyAliasProp = keystoreProperties.getProperty("keyAlias")?.trim().orEmpty()
+    val releaseKeyPasswordProp = keystoreProperties.getProperty("keyPassword")?.trim().orEmpty()
+    val releaseKeystoreFile = releaseStoreFileProp.takeIf { it.isNotEmpty() }?.let { path ->
+        val candidate = File(path)
+        if (candidate.isAbsolute) candidate else rootProject.file(path)
+    }
+    val hasReleaseSigningConfig = releaseKeystoreFile != null &&
+        releaseKeystoreFile.isFile &&
+        releaseStorePasswordProp.isNotEmpty() &&
+        releaseKeyAliasProp.isNotEmpty() &&
+        releaseKeyPasswordProp.isNotEmpty()
+
+    signingConfigs {
+        if (hasReleaseSigningConfig) {
+            create("release") {
+                storeFile = releaseKeystoreFile
+                storePassword = releaseStorePasswordProp
+                keyAlias = releaseKeyAliasProp
+                keyPassword = releaseKeyPasswordProp
+            }
+        }
+    }
+
     buildTypes {
         release {
             isMinifyEnabled = false
+            if (hasReleaseSigningConfig) {
+                signingConfig = signingConfigs.getByName("release")
+            }
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
@@ -343,12 +343,25 @@ chaquopy {
 }
 
 tasks.named("preBuild") {
-    dependsOn(syncSharedNeoPayload, syncMobilePythonBridge, bundleAndroidAgyCli, generatePluginTemplates)
+    dependsOn(syncSharedNeoPayload, syncMobilePythonBridge, bundleAndroidAgyCli, cleanStaleExamPluginAsset)
 }
 
 tasks.configureEach {
-    if (name.startsWith("merge") && name.endsWith("Assets")) {
-        dependsOn(syncSharedNeoPayload, bundleAndroidAgyCli, generatePluginTemplates)
+    if ((name.startsWith("merge") || name.startsWith("generate") || name.startsWith("compress")) && name.endsWith("Assets")) {
+        dependsOn(syncSharedNeoPayload, bundleAndroidAgyCli, cleanStaleExamPluginAsset)
+    }
+    if (name.contains("lint", ignoreCase = true) &&
+        name != "cleanStaleExamPluginAsset" &&
+        name != "exportDebugPluginApksBesideApp" &&
+        name != "exportReleasePluginApksBesideApp"
+    ) {
+        dependsOn(syncSharedNeoPayload, bundleAndroidAgyCli, cleanStaleExamPluginAsset)
+    }
+    if (name == "assembleDebug") {
+        finalizedBy(exportDebugPluginApksBesideApp)
+    }
+    if (name == "assembleRelease") {
+        finalizedBy(exportReleasePluginApksBesideApp)
     }
     if (name.startsWith("merge") && name.endsWith("JniLibFolders")) {
         dependsOn(bundleAndroidAgyCli)
@@ -359,9 +372,6 @@ tasks.configureEach {
 }
 
 dependencies {
-    // Google official pure-Java APK Signature Scheme v2/v3 signer for on-device plugin APK assembly (~400 KB)
-    implementation("com.android.tools.build:apksig:9.1.1")
-
     // Jetpack Compose BOM + Material 3 Expressive (Android 17 UI guidelines)
     implementation(platform("androidx.compose:compose-bom:2026.02.00"))
     implementation("androidx.compose.ui:ui")

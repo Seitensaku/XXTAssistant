@@ -2,4 +2,5 @@
 <paths>
     <cache-path name="debug_logs" path="debug_logs/" />
     <cache-path name="plugin_apks" path="plugin_apks/" />
+    <cache-path name="camera_uploads" path="camera_uploads/" />
 </paths>

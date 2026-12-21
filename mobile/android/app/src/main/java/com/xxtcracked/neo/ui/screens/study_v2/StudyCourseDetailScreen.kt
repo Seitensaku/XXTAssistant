@@ -55,9 +55,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.xxtcracked.neo.runtime.ExamPluginLauncher
 import com.xxtcracked.neo.ui.theme.NeoMotion
 import com.xxtcracked.neo.webview.ChaoxingBrowserMode
 import kotlinx.coroutines.delay
@@ -816,6 +818,7 @@ private fun CourseExamsSection(
         }
     }
 
+    val context = LocalContext.current
     val colorScheme = MaterialTheme.colorScheme
     val defaultCardBorder = remember(colorScheme.outlineVariant) {
         BorderStroke(0.5.dp, colorScheme.outlineVariant.copy(alpha = 0.45f))
@@ -904,6 +907,37 @@ private fun CourseExamsSection(
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
+                    }
+                    Spacer(Modifier.height(10.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        FilledTonalButton(
+                            onClick = {
+                                state.openWebPage(
+                                    title = exam.title,
+                                    subtitle = "${course.name} · ${exam.statusLabel}",
+                                    url = exam.url,
+                                    browserMode = ChaoxingBrowserMode.MOBILE_PHONE,
+                                    fromCourse = course,
+                                    isExam = true,
+                                )
+                            },
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Text("本软件作答", maxLines = 1)
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                ExamPluginLauncher.launchQuickExamHelper(context)
+                            },
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Text("学习通作答", maxLines = 1)
+                        }
                     }
                 }
             }

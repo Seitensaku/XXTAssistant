@@ -1,4 +1,4 @@
-/* xxtcracked Responsive Frontend (shared by PC WebView2, Mobile WebView, and Browser) */
+/* XxtAssistant Responsive Frontend (shared by PC WebView2, Mobile WebView, and Browser) */
 
 const CLI_CHECK_TIMEOUT_MS = 10000;
 
@@ -15,6 +15,7 @@ const API_PROVIDER_SPECS = {
     keyEl: "cfgDsKey",
     modelEl: "cfgDsModel",
     effortEl: "cfgDsEffort",
+    effortRowEl: "rowDsEffort",
     summaryEl: "summaryDeepseek",
     statusEl: "statusDeepseek",
     refreshBtn: "btnRefreshDs",
@@ -33,6 +34,7 @@ const API_PROVIDER_SPECS = {
     keyEl: "cfgQwenKey",
     modelEl: "cfgQwenModel",
     effortEl: "cfgQwenEffort",
+    effortRowEl: "rowQwenEffort",
     summaryEl: "summaryQwen",
     statusEl: "statusQwen",
     refreshBtn: "btnRefreshQwen",
@@ -51,6 +53,7 @@ const API_PROVIDER_SPECS = {
     keyEl: "cfgZhipuKey",
     modelEl: "cfgZhipuModel",
     effortEl: "cfgZhipuEffort",
+    effortRowEl: "rowZhipuEffort",
     summaryEl: "summaryZhipu",
     statusEl: "statusZhipu",
     refreshBtn: "btnRefreshZhipu",
@@ -69,6 +72,7 @@ const API_PROVIDER_SPECS = {
     keyEl: "cfgDoubaoKey",
     modelEl: "cfgDoubaoModel",
     effortEl: "cfgDoubaoEffort",
+    effortRowEl: "rowDoubaoEffort",
     summaryEl: "summaryDoubao",
     statusEl: "statusDoubao",
     refreshBtn: "btnRefreshDoubao",
@@ -87,6 +91,7 @@ const API_PROVIDER_SPECS = {
     keyEl: "cfgKimiKey",
     modelEl: "cfgKimiModel",
     effortEl: "cfgKimiEffort",
+    effortRowEl: "rowKimiEffort",
     summaryEl: "summaryKimi",
     statusEl: "statusKimi",
     refreshBtn: "btnRefreshKimi",
@@ -108,6 +113,7 @@ const API_PROVIDER_SPECS = {
     keyEl: "cfgCustomKey",
     modelEl: "cfgCustomModel",
     effortEl: "cfgCustomEffort",
+    effortRowEl: "rowCustomEffort",
     visionEl: "cfgCustomVision",
     summaryEl: "summaryCustom",
     statusEl: "statusCustom",
@@ -132,11 +138,17 @@ const state = {
   config: {},
   presets: {},
   apiModels: { deepseek: [], qwen: [], zhipu: [], doubao: [], kimi: [], custom: [] },
+  apiModelProfiles: { deepseek: {}, qwen: {}, zhipu: {}, doubao: {}, kimi: {}, custom: {} },
+  probingApiProfile: {},
   checkingApi: { deepseek: false, qwen: false, zhipu: false, doubao: false, kimi: false, custom: false },
   lastCheckedApiKey: { deepseek: "", qwen: "", zhipu: "", doubao: "", kimi: "", custom: "" },
   apiAutoCheckTimer: { deepseek: null, qwen: null, zhipu: null, doubao: null, kimi: null, custom: null },
   agyOrder: [],
   agyGroups: {},
+  cliModels: { agy: { order: [], groups: {} }, claude: [], codex: [] },
+  cliModelsLoaded: { agy: false, claude: false, codex: false },
+  loadingCliModels: { agy: false, claude: false, codex: false },
+  agyDaemon: { status: "idle", message: "" },
   portableClis: {},
   cliAuthHints: { agy: { logged_in: false, message: "" }, claude: { logged_in: false, message: "" }, codex: { logged_in: false, message: "" } },
   checkingCli: { agy: false, claude: false, codex: false },
@@ -489,6 +501,355 @@ function getAvailableProviders() {
   return all.filter((p) => isProviderConfigured(p));
 }
 
+const EFFORT_DISPLAY_LABELS = {
+  none: "关闭思考",
+  off: "关闭思考 (Off)",
+  enabled: "开启思考",
+  minimal: "极低 (Minimal)",
+  low: "低 (Low)",
+  medium: "中 (Medium)",
+  high: "高 (High)",
+  xhigh: "极高 (XHigh)",
+  max: "最高 (Max)",
+  ultra: "极限 (Ultra)",
+};
+
+const _inflightThinkingProbes = new Map();
+
+async function probeApiModelThinkingProfile(target, model, { forceRefresh = false } = {}) {
+  const t = String(target || "").trim().toLowerCase();
+  const spec = API_PROVIDER_SPECS[t];
+  const mid = String(model || "").trim();
+  if (!spec || !mid) return null;
+  const key = String($(spec.keyEl)?.value || state.config?.[spec.keyField] || "").trim();
+  const baseUrl = spec.baseUrlEl
+    ? String($(spec.baseUrlEl)?.value || state.config?.[spec.baseUrlField] || "").trim()
+    : "";
+  if (!key) return null;
+  if (t === "custom" && !baseUrl) return null;
+
+  const existing = state.apiModelProfiles?.[t]?.[mid];
+  if (!forceRefresh && existing && existing.probed) {
+    return existing;
+  }
+
+  const inflightKey = `${t}|${mid}`;
+  if (_inflightThinkingProbes.has(inflightKey)) {
+    return _inflightThinkingProbes.get(inflightKey);
+  }
+
+  const task = (async () => {
+    state.probingApiProfile[t] = mid;
+    syncActiveAiSelectCard();
+    try {
+      const prevEff = String($(spec.effortEl)?.value || state.config?.[spec.effortField] || "").trim().toLowerCase();
+      const res = await api("/api/models/thinking-profile", "POST", {
+        target: t,
+        model: mid,
+        api_key: key,
+        base_url: baseUrl || undefined,
+        force_refresh: Boolean(forceRefresh),
+      });
+      if (res && res.ok && res.profile && typeof res.profile === "object") {
+        if (!state.apiModelProfiles[t]) state.apiModelProfiles[t] = {};
+        state.apiModelProfiles[t][mid] = res.profile;
+        syncApiEffortUi(t, mid, prevEff);
+        syncActiveAiSelectCard();
+        updateEngineDetail();
+        const nextEff = String($(spec.effortEl)?.value || "").trim().toLowerCase();
+        if (nextEff !== prevEff && state.bootstrapped) {
+          saveConfigQuiet(false).catch(() => {});
+        }
+        return res.profile;
+      }
+      return null;
+    } catch (_) {
+      return null;
+    } finally {
+      if (state.probingApiProfile[t] === mid) {
+        delete state.probingApiProfile[t];
+      }
+      _inflightThinkingProbes.delete(inflightKey);
+      syncActiveAiSelectCard();
+    }
+  })();
+
+  _inflightThinkingProbes.set(inflightKey, task);
+  return task;
+}
+
+function getClientApiModelThinkingProfile(target, modelId) {
+  const t = String(target || "").trim().toLowerCase();
+  const mid = String(modelId || "").trim();
+  const cachedMap = state.apiModelProfiles?.[t] || {};
+  if (mid && cachedMap[mid]) return cachedMap[mid];
+  const m = mid.toLowerCase();
+  if (!m) {
+    return { supported: false, configurable: false, fixed_label: "", efforts: [], default: "" };
+  }
+  const fixedOn = (label = "固定开启思考") => ({
+    supported: true,
+    configurable: false,
+    fixed_label: label,
+    efforts: [],
+    default: "",
+  });
+  const toggle = (def = "none") => ({
+    supported: true,
+    configurable: true,
+    fixed_label: "",
+    efforts: [
+      { value: "none", label: "关闭思考" },
+      { value: "enabled", label: "开启思考" },
+    ],
+    default: def,
+  });
+  const multi = (levels, def = "medium") => ({
+    supported: true,
+    configurable: levels.length >= 2,
+    fixed_label: "",
+    efforts: levels.map((lv) => ({ value: lv, label: EFFORT_DISPLAY_LABELS[lv] || lv })),
+    default: levels.includes(def) ? def : (levels[0] || ""),
+  });
+  const none = () => ({ supported: false, configurable: false, fixed_label: "", efforts: [], default: "" });
+
+  if (t === "deepseek") {
+    if (m.includes("reasoner")) return fixedOn();
+    if (m === "deepseek-chat" || m.startsWith("deepseek-v3") || m.startsWith("deepseek-v4") || m.startsWith("deepseek-flash")) {
+      return toggle("none");
+    }
+    return none();
+  }
+  if (t === "qwen") {
+    if (m.startsWith("qwq") || m.includes("-thinking") || m.endsWith("thinking")) return fixedOn();
+    if (m.includes("-instruct")) return none();
+    if (m.startsWith("qwen3") || m.startsWith("qwen-plus") || m.startsWith("qwen-flash") || m.startsWith("qwen-turbo")) {
+      return toggle("none");
+    }
+    return none();
+  }
+  if (t === "zhipu") {
+    if (m.startsWith("glm-z1") || m.includes("-thinking")) return fixedOn();
+    if (m.startsWith("glm-4.5") || m.startsWith("glm-4.6") || m.startsWith("glm-4.7") || m.startsWith("glm-5")) {
+      return toggle("none");
+    }
+    return none();
+  }
+  if (t === "doubao") {
+    if (m.includes("thinking")) return fixedOn();
+    if (
+      m.startsWith("doubao-seed-1-6") ||
+      m.startsWith("doubao-seed-1.6") ||
+      m.startsWith("doubao-seed-1-8") ||
+      m.startsWith("doubao-seed-1.8") ||
+      m.startsWith("doubao-seed-2")
+    ) {
+      return multi(["minimal", "low", "medium", "high"], "medium");
+    }
+    return none();
+  }
+  if (t === "kimi") {
+    if (m.includes("thinking")) return fixedOn();
+    if (m.startsWith("kimi-k2.5")) return toggle("none");
+    return none();
+  }
+  if (/^(?:openai\/)?(?:o1|o3|o4-mini)(?:$|[-_])/.test(m)) return multi(["low", "medium", "high"], "medium");
+  if (/^(?:openai\/)?gpt-5(?:$|[-_.])/.test(m)) return multi(["minimal", "low", "medium", "high"], "medium");
+  if (m.includes("reasoner") || /(?:^|\/)qwq/.test(m) || m.includes("-thinking") || /(?:^|\/)glm-z1/.test(m)) {
+    return fixedOn();
+  }
+  if (
+    /(?:^|\/)deepseek-chat/.test(m) ||
+    /(?:^|\/)glm-4\.[567]/.test(m) ||
+    /(?:^|\/)kimi-k2\.5/.test(m) ||
+    (/(?:^|\/)qwen3/.test(m) && !m.includes("-instruct"))
+  ) {
+    return toggle("none");
+  }
+  return none();
+}
+
+function syncApiEffortUi(target, selectedModel = null, preferredEffort = null) {
+  const spec = API_PROVIDER_SPECS[target];
+  if (!spec) return null;
+  const model = selectedModel !== null
+    ? String(selectedModel || "").trim()
+    : String($(spec.modelEl)?.value || state.config?.[spec.modelField] || spec.defaultModel || "").trim();
+  const profile = getClientApiModelThinkingProfile(target, model);
+  const rowEl = spec.effortRowEl ? $(spec.effortRowEl) : null;
+  const effSel = spec.effortEl ? $(spec.effortEl) : null;
+  const pref = preferredEffort !== null
+    ? String(preferredEffort || "").trim().toLowerCase()
+    : String(effSel?.value || state.config?.[spec.effortField] || "").trim().toLowerCase();
+
+  if (profile.configurable && Array.isArray(profile.efforts) && profile.efforts.length > 0) {
+    rowEl?.classList.remove("hidden");
+    if (effSel) {
+      effSel.disabled = false;
+      const valid = profile.efforts.some((o) => o.value === pref) ? pref : (profile.default || profile.efforts[0].value);
+      populateSelect(effSel, profile.efforts, valid);
+    }
+  } else {
+    rowEl?.classList.add("hidden");
+    if (effSel) {
+      populateSelect(effSel, [], "");
+      effSel.value = "";
+      effSel.disabled = true;
+    }
+  }
+  return profile;
+}
+
+function formatEffortDisplay(effort, fixedLabel = "") {
+  if (fixedLabel) return fixedLabel;
+  const ef = String(effort || "").trim().toLowerCase();
+  if (!ef) return "";
+  return EFFORT_DISPLAY_LABELS[ef] || state.presets?.agy_effort_labels?.[ef] || ef;
+}
+
+function openAiSettingsSubView() {
+  const main = $("settingsMainView");
+  const sub = $("aiSettingsSubView");
+  if (main) {
+    main.classList.remove("subview-anim-back");
+    main.classList.add("hidden");
+  }
+  if (sub) {
+    sub.classList.remove("hidden", "subview-anim-enter");
+    void sub.offsetWidth;
+    sub.classList.add("subview-anim-enter");
+  }
+  document.querySelectorAll("#aiSettingsSubView .ai-card").forEach((c) => c.classList.add("collapsed"));
+  const tc = document.querySelector(".tab-content");
+  if (tc) tc.scrollTop = 0;
+  try {
+    window.AndroidSubViewBridge?.setAiSettingsOpen?.(true);
+  } catch (_) {}
+}
+
+function closeAiSettingsSubView(animate = true) {
+  const main = $("settingsMainView");
+  const sub = $("aiSettingsSubView");
+  const wasOpen = Boolean(sub && !sub.classList.contains("hidden"));
+  if (sub) {
+    sub.classList.remove("subview-anim-enter");
+    sub.classList.add("hidden");
+  }
+  if (main) {
+    main.classList.remove("hidden", "subview-anim-back");
+    if (wasOpen && animate) {
+      void main.offsetWidth;
+      main.classList.add("subview-anim-back");
+    }
+  }
+  try {
+    window.AndroidSubViewBridge?.setAiSettingsOpen?.(false);
+  } catch (_) {}
+}
+window.__neoCloseAiSettingsSubView = () => closeAiSettingsSubView(true);
+window.__neoIsAiSettingsSubViewOpen = () => !$("aiSettingsSubView")?.classList.contains("hidden");
+
+function syncCliModelVisibility(target) {
+  const cap = capTarget(target);
+  const loggedIn = Boolean(state.cliAuthHints?.[target]?.logged_in);
+  const modelRow = $(`row${cap}Model`);
+  const effortRow = $(`row${cap}Effort`);
+  let hasModels = false;
+
+  if (target === "agy") {
+    hasModels = loggedIn && Array.isArray(state.agyOrder) && state.agyOrder.length > 0;
+  } else {
+    const list = Array.isArray(state.cliModels?.[target]) ? state.cliModels[target] : [];
+    hasModels = loggedIn && list.length > 0;
+  }
+
+  modelRow?.classList.toggle("hidden", !hasModels);
+  if (!hasModels) {
+    effortRow?.classList.add("hidden");
+    return false;
+  }
+
+  if (target === "agy") {
+    const baseId = $("cfgAgyModel")?.value || "";
+    const grp = state.agyGroups?.[baseId];
+    const named = grp && grp.efforts ? Object.keys(grp.efforts).filter((k) => k) : [];
+    effortRow?.classList.toggle("hidden", named.length === 0);
+  } else {
+    const list = state.cliModels[target] || [];
+    const mid = $(`cfg${cap}Model`)?.value || "";
+    const found = list.find((p) => p.id === mid) || list[0];
+    const realEffs = ((found && found.efforts) || []).filter((e) => e);
+    effortRow?.classList.toggle("hidden", realEffs.length === 0);
+  }
+  return true;
+}
+
+async function refreshCliModels(target, { silent = false } = {}) {
+  const cap = capTarget(target);
+  const btn = $(`btnRefresh${cap}`);
+  state.loadingCliModels[target] = true;
+  syncActiveAiSelectCard();
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = "刷新中...";
+  }
+  try {
+    const payload = {
+      target,
+      [`${target}_path`]: $(`cfg${cap}Path`)?.value.trim() || target,
+      [`${target}_source`]: $(`cfg${cap}Source`)?.value || "auto",
+    };
+    const res = await api("/api/models/refresh", "POST", payload);
+    state.cliModelsLoaded[target] = true;
+    if (target === "agy") {
+      const cur = resolveSelectedAgy();
+      state.cliModels.agy = { order: res.order || [], groups: res.groups || {} };
+      syncAgyModels(res.order || [], res.groups || {}, cur.model || state.config.agy_model || "", cur.effort || state.config.agy_effort || "");
+      if (!silent) showToast(`agy 已刷新 ${(res.order || []).length} 个模型`);
+    } else if (target === "codex") {
+      const models = Array.isArray(res.models) ? res.models : [];
+      state.presets.codex_models = models;
+      state.cliModels.codex = models;
+      syncPresetCli(
+        $("cfgCodexModel"),
+        $("cfgCodexEffort"),
+        models,
+        $("cfgCodexModel")?.value || state.config.codex_model || "",
+        $("cfgCodexEffort")?.value || state.config.codex_effort || "",
+        "默认（跟随 codex 设置）"
+      );
+      if (!silent) showToast(`Codex 已刷新 ${Math.max(0, models.filter((m) => m.id).length)} 个模型`);
+    } else if (target === "claude") {
+      const models = Array.isArray(res.models) ? res.models : [];
+      state.presets.claude_models = models;
+      state.cliModels.claude = models;
+      syncPresetCli(
+        $("cfgClaudeModel"),
+        $("cfgClaudeEffort"),
+        models,
+        $("cfgClaudeModel")?.value || state.config.claude_model || "",
+        $("cfgClaudeEffort")?.value || state.config.claude_effort || "",
+        "默认（跟随 claude 设置）"
+      );
+      if (!silent) showToast(`Claude 已刷新 ${models.length} 个模型`);
+    }
+    syncCliModelVisibility(target);
+    syncActiveAiSelectCard();
+    updateEngineDetail();
+    return true;
+  } catch (e) {
+    if (!silent) showToast(e.message);
+    return false;
+  } finally {
+    state.loadingCliModels[target] = false;
+    if (btn) {
+      btn.disabled = false;
+      btn.textContent = "刷新";
+    }
+    syncActiveAiSelectCard();
+  }
+}
+
 function populateProviderDropdown(sel, preferredProvider = "", emptyLabel = "暂无可用引擎（请先在设置中配置 API 或登录账号）") {
   if (!sel) return { available: [], selected: "" };
   const avail = getAvailableProviders();
@@ -505,6 +866,160 @@ function populateProviderDropdown(sel, preferredProvider = "", emptyLabel = "暂
     target
   );
   return { available: avail, selected: target };
+}
+
+function syncActiveAiSelectCard() {
+  const provSel = $("cfgActiveProviderSelect");
+  const modelRow = $("rowActiveModel");
+  const modelSel = $("cfgActiveModel");
+  const modelInp = $("cfgActiveModelInput");
+  const effortRow = $("rowActiveEffort");
+  const effortSel = $("cfgActiveEffort");
+  const hintEl = $("activeAiHint");
+  const sumSel = $("summaryAiSelect");
+  const sumSettings = $("summaryAiSettings");
+  if (!provSel) return;
+
+  const avail = getAvailableProviders();
+  if (sumSettings) {
+    sumSettings.textContent = avail.length ? `已配置 ${avail.length} 个引擎` : "去配置 CLI / API";
+  }
+
+  const preferred = $("selectProvider")?.value || state.config.ai_provider || "";
+  const { selected } = populateProviderDropdown(
+    provSel,
+    preferred,
+    "暂无可用引擎（请先进入「AI 引擎设置」配置）"
+  );
+
+  const loadingRow = $("activeAiLoadingRow");
+  const loadingText = $("activeAiLoadingText");
+  let activeLoadingMsg = "";
+  if (selected) {
+    const ltApi = PROVIDER_NAME_TO_API_TARGET[selected];
+    const ltCli = PROVIDER_NAME_TO_CLI_TARGET[selected];
+    if (ltApi && state.checkingApi?.[ltApi]) {
+      activeLoadingMsg = "正在连接并加载可用模型...";
+    } else if (ltApi && state.probingApiProfile?.[ltApi]) {
+      activeLoadingMsg = "正在自动识别该模型支持的思考深度...";
+    } else if (ltCli && state.loadingCliModels?.[ltCli]) {
+      activeLoadingMsg = "正在加载可用模型与思考深度...";
+    } else if (ltCli === "agy" && state.agyDaemon?.status === "starting") {
+      activeLoadingMsg = state.agyDaemon?.message || "正在后台启动 Antigravity 引擎（首次较慢，请稍候）...";
+    }
+  }
+  if (loadingRow) {
+    loadingRow.classList.toggle("hidden", !activeLoadingMsg);
+    if (loadingText && activeLoadingMsg) {
+      loadingText.textContent = activeLoadingMsg;
+    }
+  }
+
+  if (!selected) {
+    modelRow?.classList.add("hidden");
+    effortRow?.classList.add("hidden");
+    if (hintEl) {
+      hintEl.className = "status-text warn";
+      hintEl.textContent = "尚未配置可用引擎，请点击下方「AI 引擎设置」填写 API Key 或登录 CLI 账号。";
+      hintEl.classList.remove("hidden");
+    }
+    if (sumSel) sumSel.textContent = "未配置";
+    return;
+  }
+
+  const apiTarget = PROVIDER_NAME_TO_API_TARGET[selected];
+  if (apiTarget) {
+    const spec = API_PROVIDER_SPECS[apiTarget];
+    const underlyingSel = $(spec.modelEl);
+    const curModel = String(underlyingSel?.value || state.config[spec.modelField] || spec.defaultModel || "").trim();
+    const models = state.apiModels[apiTarget]?.length ? state.apiModels[apiTarget] : (state.presets[spec.presetKey] || []);
+    modelRow?.classList.remove("hidden");
+    if (apiTarget === "custom") {
+      modelSel?.classList.add("hidden");
+      modelSel?.closest(".fluent-select-wrap")?.classList.add("hidden");
+      modelInp?.classList.remove("hidden");
+      if (modelInp && modelInp.value !== curModel) modelInp.value = curModel;
+    } else {
+      modelInp?.classList.add("hidden");
+      modelSel?.classList.remove("hidden");
+      modelSel?.closest(".fluent-select-wrap")?.classList.remove("hidden");
+      const opts = [...new Set([...models, curModel].filter(Boolean))].map((m) => ({ value: m, label: m }));
+      if (modelSel) populateSelect(modelSel, opts, curModel);
+    }
+
+    const profile = getClientApiModelThinkingProfile(apiTarget, curModel);
+    const curEff = String($(spec.effortEl)?.value || state.config[spec.effortField] || profile.default || "").trim().toLowerCase();
+    if (profile.configurable && Array.isArray(profile.efforts) && profile.efforts.length > 0) {
+      effortRow?.classList.remove("hidden");
+      if (effortSel) {
+        const validEff = profile.efforts.some((o) => o.value === curEff) ? curEff : (profile.default || profile.efforts[0].value);
+        populateSelect(effortSel, profile.efforts, validEff);
+      }
+      if (hintEl) hintEl.classList.add("hidden");
+    } else {
+      effortRow?.classList.add("hidden");
+      if (hintEl) {
+        if (profile.fixed_label) {
+          hintEl.className = "status-text";
+          hintEl.textContent = `当前模型思考模式：${profile.fixed_label}`;
+          hintEl.classList.remove("hidden");
+        } else {
+          hintEl.classList.add("hidden");
+        }
+      }
+    }
+    if (sumSel) sumSel.textContent = curModel ? `${selected} · ${curModel}` : selected;
+    return;
+  }
+
+  const cliTarget = PROVIDER_NAME_TO_CLI_TARGET[selected];
+  if (cliTarget) {
+    const cap = capTarget(cliTarget);
+    modelInp?.classList.add("hidden");
+    modelSel?.classList.remove("hidden");
+    modelSel?.closest(".fluent-select-wrap")?.classList.remove("hidden");
+    const hasModels = syncCliModelVisibility(cliTarget);
+    if (!hasModels) {
+      modelRow?.classList.add("hidden");
+      effortRow?.classList.add("hidden");
+      if (hintEl) {
+        if (state.loadingCliModels?.[cliTarget]) {
+          hintEl.classList.add("hidden");
+        } else {
+          hintEl.className = "status-text";
+          hintEl.textContent = "已登录，点击下方「AI 引擎设置」可刷新获取可用模型与思考深度。";
+          hintEl.classList.remove("hidden");
+        }
+      }
+      if (sumSel) {
+        sumSel.textContent = state.loadingCliModels?.[cliTarget] ? `${selected} · 加载中...` : selected;
+      }
+      return;
+    }
+    modelRow?.classList.remove("hidden");
+    const srcModelSel = $(`cfg${cap}Model`);
+    const srcEffSel = $(`cfg${cap}Effort`);
+    const mOpts = Array.from(srcModelSel?.options || []).map((o) => ({ value: o.value, label: o.textContent || o.label || o.value }));
+    if (modelSel) populateSelect(modelSel, mOpts, srcModelSel?.value || "");
+
+    const effHidden = $(`row${cap}Effort`)?.classList.contains("hidden");
+    if (effHidden) {
+      effortRow?.classList.add("hidden");
+    } else {
+      effortRow?.classList.remove("hidden");
+      const eOpts = Array.from(srcEffSel?.options || []).map((o) => ({ value: o.value, label: o.textContent || o.label || o.value }));
+      if (effortSel) populateSelect(effortSel, eOpts, srcEffSel?.value || "");
+    }
+    if (hintEl) hintEl.classList.add("hidden");
+    const activeLabel = srcModelSel?.options?.[srcModelSel.selectedIndex]?.textContent || state.config[`${cliTarget}_model`] || selected;
+    if (sumSel) sumSel.textContent = `${selected} · ${activeLabel}`;
+    return;
+  }
+
+  modelRow?.classList.add("hidden");
+  effortRow?.classList.add("hidden");
+  if (hintEl) hintEl.classList.add("hidden");
+  if (sumSel) sumSel.textContent = selected;
 }
 
 function refreshAvailableProviderSelects({ syncConfig = false } = {}) {
@@ -526,6 +1041,7 @@ function refreshAvailableProviderSelects({ syncConfig = false } = {}) {
     state.config.ai_provider = selected;
     saveConfigQuiet(false).catch(() => {});
   }
+  syncActiveAiSelectCard();
   updateEngineDetail();
   return available;
 }
@@ -559,29 +1075,38 @@ function syncAgyModels(order, groups, selectFullId, selectEffort) {
 }
 
 function syncAgyEfforts(prefEffort = "") {
-  const baseId = $("cfgAgyModel").value;
+  const baseId = $("cfgAgyModel")?.value || "";
   const effSel = $("cfgAgyEffort");
   const labels = state.presets.agy_effort_labels || {};
 
   if (!baseId || !state.agyGroups[baseId]) {
-    effSel.disabled = false;
-    populateSelect(effSel, state.presets.agy_efforts || [], prefEffort);
+    if (effSel) {
+      populateSelect(effSel, [], "");
+      effSel.disabled = true;
+    }
+    $("rowAgyEffort")?.classList.add("hidden");
     return;
   }
   const effortsMap = state.agyGroups[baseId].efforts || {};
   const named = Object.keys(effortsMap).filter((k) => k);
   if (named.length === 0) {
-    populateSelect(effSel, [{ value: "", label: "固定（该模型无需选择）" }], "");
-    effSel.disabled = true;
+    if (effSel) {
+      populateSelect(effSel, [], "");
+      effSel.disabled = true;
+    }
+    $("rowAgyEffort")?.classList.add("hidden");
     return;
   }
-  effSel.disabled = false;
-  const opts = named.map((ef) => ({ value: ef, label: labels[ef] || ef }));
-  let target = prefEffort;
-  if (!named.includes(target)) {
-    target = named.includes("high") ? "high" : (named.includes("medium") ? "medium" : named[0]);
+  $("rowAgyEffort")?.classList.remove("hidden");
+  if (effSel) {
+    effSel.disabled = false;
+    const opts = named.map((ef) => ({ value: ef, label: labels[ef] || ef }));
+    let target = prefEffort;
+    if (!named.includes(target)) {
+      target = named.includes("high") ? "high" : (named.includes("medium") ? "medium" : named[0]);
+    }
+    populateSelect(effSel, opts, target);
   }
-  populateSelect(effSel, opts, target);
 }
 
 function resolveSelectedAgy() {
@@ -608,16 +1133,31 @@ function syncPresetCli(modelSel, effortSel, presets, selectedModel, selectedEffo
 }
 
 function syncPresetCliEffort(modelSel, effortSel, presets, prefEffort, defaultLabel) {
-  const mid = modelSel.value;
-  const found = presets.find((p) => p.id === mid) || presets[0];
-  const allowed = (found && found.efforts) || [""];
-  const labels = state.presets.agy_effort_labels || {};
-  const opts = allowed.map((ef) => ({
-    value: ef,
-    label: ef === "" ? defaultLabel : (labels[ef] || ef),
-  }));
-  const target = allowed.includes(prefEffort) ? prefEffort : allowed[0];
-  populateSelect(effortSel, opts, target);
+  const mid = modelSel?.value || "";
+  const found = (presets || []).find((p) => p.id === mid) || (presets || [])[0];
+  const allowed = ((found && found.efforts) || []).filter((e) => e !== null && e !== undefined);
+  const realNonEmpty = allowed.filter((e) => String(e).trim());
+  const effRow = effortSel?.closest ? effortSel.closest(".form-row") : null;
+  if (realNonEmpty.length === 0) {
+    effRow?.classList.add("hidden");
+    if (effortSel) {
+      populateSelect(effortSel, [], "");
+      effortSel.value = "";
+      effortSel.disabled = true;
+    }
+    return;
+  }
+  effRow?.classList.remove("hidden");
+  if (effortSel) {
+    effortSel.disabled = false;
+    const labels = state.presets.agy_effort_labels || {};
+    const opts = allowed.map((ef) => ({
+      value: ef,
+      label: ef === "" ? defaultLabel : (labels[ef] || ef),
+    }));
+    const target = allowed.includes(prefEffort) ? prefEffort : allowed[0];
+    populateSelect(effortSel, opts, target);
+  }
 }
 
 function updateAiCardHeaders() {
@@ -654,14 +1194,19 @@ function updateEngineDetail() {
   const apiTarget = PROVIDER_NAME_TO_API_TARGET[p];
   if (apiTarget) {
     const spec = API_PROVIDER_SPECS[apiTarget];
-    lbl.textContent = `模型: ${state.config[spec.modelField] || spec.defaultModel} | 思考深度: ${state.config[spec.effortField] || "medium"}`;
+    const m = state.config[spec.modelField] || spec.defaultModel;
+    const prof = getClientApiModelThinkingProfile(apiTarget, m);
+    const efText = !prof.supported
+      ? "不支持调节"
+      : (!prof.configurable ? (prof.fixed_label || "固定开启思考") : formatEffortDisplay(state.config[spec.effortField] || prof.default));
+    lbl.textContent = `模型: ${m} | 思考深度: ${efText}`;
   } else if (p === "Antigravity (Gemini)") {
-    const mid = state.config.agy_model || (state.agyOrder[0] || "Gemini");
-    lbl.textContent = `模型: ${mid} | 思考深度: ${state.config.agy_effort || "high"}`;
+    const mid = state.config.agy_model || (state.agyOrder[0] || "未获取");
+    lbl.textContent = `模型: ${mid} | 思考深度: ${formatEffortDisplay(state.config.agy_effort) || "未获取"}`;
   } else if (p === "Claude Code (Claude)") {
-    lbl.textContent = `模型: ${state.config.claude_model || "默认"} | 思考深度: ${state.config.claude_effort || "默认"}`;
+    lbl.textContent = `模型: ${state.config.claude_model || "未获取"} | 思考深度: ${formatEffortDisplay(state.config.claude_effort) || "未获取"}`;
   } else if (p === "Codex (ChatGPT)") {
-    lbl.textContent = `模型: ${state.config.codex_model || "默认"} | 思考深度: ${state.config.codex_effort || "默认"}`;
+    lbl.textContent = `模型: ${state.config.codex_model || "未获取"} | 思考深度: ${formatEffortDisplay(state.config.codex_effort) || "未获取"}`;
   } else {
     lbl.textContent = "使用默认配置";
   }
@@ -715,9 +1260,13 @@ function renderSavedAccounts() {
   if (!listEl) return;
   const accounts = state.config.saved_accounts || [];
   const lastUser = state.config.last_login_username || "";
-  const addSummary = $("summaryAccountAdd");
-  if (addSummary) {
-    addSummary.textContent = accounts.length ? `已保存 ${accounts.length} 个` : "点击展开填写";
+  const addSummaryText = $("summaryAccountAddText");
+  const addText = accounts.length ? `已保存 ${accounts.length} 个` : "点击展开填写";
+  if (addSummaryText) {
+    addSummaryText.textContent = addText;
+  } else {
+    const addSummary = $("summaryAccountAdd");
+    if (addSummary) addSummary.textContent = `+ ${addText}`;
   }
   listEl.innerHTML = "";
 
@@ -852,22 +1401,25 @@ function handleAccountStateEvent(d) {
 function collectConfigFromForm() {
   const agy = resolveSelectedAgy();
   const selProv = ($("selectProvider")?.value || "").trim();
+  const agyRowVisible = !$("rowAgyModel")?.classList.contains("hidden") && state.agyOrder.length > 0;
+  const claudeRowVisible = !$("rowClaudeModel")?.classList.contains("hidden") && (state.cliModels.claude || []).length > 0;
+  const codexRowVisible = !$("rowCodexModel")?.classList.contains("hidden") && (state.cliModels.codex || []).length > 0;
   const next = {
     ...state.config,
     ai_provider: selProv || state.config.ai_provider || "DeepSeek API",
     auto_login: true,
     agy_source: $("cfgAgySource").value || "auto",
     agy_path: $("cfgAgyPath").value.trim() || "agy",
-    agy_model: agy.model,
-    agy_effort: agy.effort,
+    agy_model: agyRowVisible ? agy.model : (state.config.agy_model || ""),
+    agy_effort: agyRowVisible ? ($("rowAgyEffort")?.classList.contains("hidden") ? "" : agy.effort) : (state.config.agy_effort || ""),
     claude_source: $("cfgClaudeSource").value || "auto",
     claude_path: $("cfgClaudePath").value.trim() || "claude",
-    claude_model: $("cfgClaudeModel").value,
-    claude_effort: $("cfgClaudeEffort").value,
+    claude_model: claudeRowVisible ? $("cfgClaudeModel").value : (state.config.claude_model || ""),
+    claude_effort: claudeRowVisible ? ($("rowClaudeEffort")?.classList.contains("hidden") ? "" : $("cfgClaudeEffort").value) : (state.config.claude_effort || ""),
     codex_source: $("cfgCodexSource").value || "auto",
     codex_path: $("cfgCodexPath").value.trim() || "codex",
-    codex_model: $("cfgCodexModel").value,
-    codex_effort: $("cfgCodexEffort").value,
+    codex_model: codexRowVisible ? $("cfgCodexModel").value : (state.config.codex_model || ""),
+    codex_effort: codexRowVisible ? ($("rowCodexEffort")?.classList.contains("hidden") ? "" : $("cfgCodexEffort").value) : (state.config.codex_effort || ""),
   };
   for (const t of API_PROVIDER_TARGETS) {
     const spec = API_PROVIDER_SPECS[t];
@@ -876,7 +1428,8 @@ function collectConfigFromForm() {
     }
     next[spec.keyField] = ($(spec.keyEl)?.value || "").trim();
     next[spec.modelField] = ($(spec.modelEl)?.value || "").trim() || spec.defaultModel;
-    next[spec.effortField] = $(spec.effortEl)?.value || (t === "custom" ? "none" : "medium");
+    const effHidden = spec.effortRowEl ? $(spec.effortRowEl)?.classList.contains("hidden") : false;
+    next[spec.effortField] = effHidden ? "" : ($(spec.effortEl)?.value || "");
     if (spec.visionField && spec.visionEl) {
       next[spec.visionField] = Boolean($(spec.visionEl)?.checked);
     }
@@ -909,47 +1462,54 @@ function applyConfigToUi(cfg) {
     }
     const liveModels = state.apiModels[t] || [];
     const presetModels = state.presets[spec.presetKey] || [];
+    const selectedModel = cfg[spec.modelField] || spec.defaultModel;
     populateApiModelSelect(
       t,
       liveModels.length ? liveModels : presetModels,
-      cfg[spec.modelField] || spec.defaultModel
+      selectedModel
     );
-    const curEff = cfg[spec.effortField];
-    const fallbackEff = t === "custom" ? "none" : defaultEff;
-    const validEff = apiEffOpts.some((o) => o.value === curEff) ? curEff : fallbackEff;
-    if ($(spec.effortEl)) $(spec.effortEl).value = validEff;
+    syncApiEffortUi(t, selectedModel, cfg[spec.effortField] || "");
   }
 
   $("cfgAgySource").value = cfg.agy_source || "auto";
   $("cfgAgyPath").value = cfg.agy_path || "agy";
-  syncAgyModels(
-    state.agyOrder.length ? state.agyOrder : state.presets.agy_order,
-    Object.keys(state.agyGroups || {}).length ? state.agyGroups : state.presets.agy_groups,
-    cfg.agy_model || "",
-    cfg.agy_effort || ""
-  );
+  const agyOrder = state.agyOrder.length ? state.agyOrder : (state.presets.agy_order || []);
+  const agyGroups = Object.keys(state.agyGroups || {}).length ? state.agyGroups : (state.presets.agy_groups || {});
+  state.cliModels.agy = { order: agyOrder, groups: agyGroups };
+  syncAgyModels(agyOrder, agyGroups, cfg.agy_model || "", cfg.agy_effort || "");
+  syncCliModelVisibility("agy");
 
   $("cfgClaudeSource").value = cfg.claude_source || "auto";
   $("cfgClaudePath").value = cfg.claude_path || "claude";
+  const claudeList = Array.isArray(state.cliModels.claude) && state.cliModels.claude.length
+    ? state.cliModels.claude
+    : (state.presets.claude_models || []);
+  state.cliModels.claude = claudeList;
   syncPresetCli(
     $("cfgClaudeModel"),
     $("cfgClaudeEffort"),
-    state.presets.claude_models || [],
+    claudeList,
     cfg.claude_model || "",
     cfg.claude_effort || "",
     "默认（跟随 claude 设置）"
   );
+  syncCliModelVisibility("claude");
 
   $("cfgCodexSource").value = cfg.codex_source || "auto";
   $("cfgCodexPath").value = cfg.codex_path || "codex";
+  const codexList = Array.isArray(state.cliModels.codex) && state.cliModels.codex.length
+    ? state.cliModels.codex
+    : (state.presets.codex_models || []);
+  state.cliModels.codex = codexList;
   syncPresetCli(
     $("cfgCodexModel"),
     $("cfgCodexEffort"),
-    state.presets.codex_models || [],
+    codexList,
     cfg.codex_model || "",
     cfg.codex_effort || "",
     "默认（跟随 codex 设置）"
   );
+  syncCliModelVisibility("codex");
 
   syncCustomPathRows();
   renderSavedAccounts();
@@ -990,6 +1550,7 @@ function updateCliStatusLabel(target, ok, message) {
       obEl.textContent = message || (ok ? "已登录授权" : "未登录授权");
     }
   }
+  syncCliModelVisibility(target);
   refreshAvailableProviderSelects({ syncConfig: true });
 }
 
@@ -1052,6 +1613,7 @@ async function startCliAuth(target, forceReauth = false) {
     if (!forceReauth && res.message && res.message.includes("已完成账号授权")) {
       closeAuthModal();
       updateCliStatusLabel(target, true, res.message);
+      refreshCliModels(target, { silent: true }).catch(() => {});
       showToast(res.message);
     }
   } catch (e) {
@@ -1094,6 +1656,9 @@ async function checkCliStatus(target) {
     state.portableClis[target] = !!st.portable;
     syncUninstallButtons();
     updateCliStatusLabel(target, !!st.ok, st.message);
+    if (st.ok && !state.cliModelsLoaded[target]) {
+      refreshCliModels(target, { silent: true }).catch(() => {});
+    }
     return st;
   } catch (e) {
     if (e.name === "AbortError") {
@@ -1162,6 +1727,7 @@ async function checkApiProviderStatus(target, { preferFlash = false, silent = fa
   }
   if (state.checkingApi[target]) return null;
   state.checkingApi[target] = true;
+  syncActiveAiSelectCard();
 
   const btnCheck = $(spec.checkBtn);
   const btnRefresh = $(spec.refreshBtn);
@@ -1196,6 +1762,12 @@ async function checkApiProviderStatus(target, { preferFlash = false, silent = fa
       state.lastCheckedApiKey[target] = key;
       const liveModels = st.models;
       state.apiModels[target] = liveModels;
+      if (st.model_profiles && typeof st.model_profiles === "object") {
+        state.apiModelProfiles[target] = {
+          ...(state.apiModelProfiles[target] || {}),
+          ...st.model_profiles,
+        };
+      }
       const curVal = $(spec.modelEl)?.value || state.config[spec.modelField] || "";
       const nextModel = pickPreferredApiModel(
         target,
@@ -1204,6 +1776,7 @@ async function checkApiProviderStatus(target, { preferFlash = false, silent = fa
         preferFlash && spec.preferFlashOnCheck
       );
       populateApiModelSelect(target, liveModels, nextModel);
+      syncApiEffortUi(target, nextModel, $(spec.effortEl)?.value || state.config[spec.effortField] || "");
 
       const switchedToFlash = preferFlash && spec.preferFlashOnCheck && nextModel.toLowerCase().includes("flash");
       const msg = switchedToFlash
@@ -1215,6 +1788,9 @@ async function checkApiProviderStatus(target, { preferFlash = false, silent = fa
         await saveConfigQuiet(false);
       } else {
         refreshAvailableProviderSelects({ syncConfig: true });
+      }
+      if (!state.apiModelProfiles?.[target]?.[nextModel]?.probed || !silent) {
+        probeApiModelThinkingProfile(target, nextModel, { forceRefresh: !silent }).catch(() => {});
       }
       if (!silent) showToast(msg);
       return st;
@@ -1234,6 +1810,7 @@ async function checkApiProviderStatus(target, { preferFlash = false, silent = fa
   } finally {
     clearTimeout(timeoutId);
     state.checkingApi[target] = false;
+    syncActiveAiSelectCard();
     if (btnCheck) {
       btnCheck.disabled = false;
       btnCheck.classList.remove("btn-checking");
@@ -1360,6 +1937,9 @@ function connectSse() {
         handleAccountStateEvent(evt.data);
       } else if (evt.type === "cli_install") {
         renderCliDownloadState(evt.data);
+      } else if (evt.type === "agy_daemon") {
+        state.agyDaemon = evt.data || { status: "idle", message: "" };
+        syncActiveAiSelectCard();
       } else if (evt.type === "cli_auth") {
         handleAuthEvent(evt.data);
       } else if (evt.type === "map_point_picked") {
@@ -1376,6 +1956,7 @@ function connectSse() {
           state.config.agy_model || "",
           state.config.agy_effort || ""
         );
+        syncCliModelVisibility("agy");
         refreshAvailableProviderSelects({ syncConfig: false });
       }
     } catch (_) {}
@@ -1407,6 +1988,7 @@ function handleAuthEvent(d) {
     state.portableClis[d.target] = !!st.portable;
     syncUninstallButtons();
     updateCliStatusLabel(d.target, true, st.message || "已登录授权");
+    refreshCliModels(d.target, { silent: true }).catch(() => {});
     showToast(`${d.target} 账号授权成功！`);
   } else if (d.kind === "finished") {
     $("authSpinner").classList.add("hidden");
@@ -1438,9 +2020,10 @@ function bindEvents() {
         tabBar.dataset.activeIdx = btn.dataset.tabIdx ?? String(idx);
       }
       const target = btn.dataset.tab;
-      // 切换大标签页时自动收起所有折叠卡片，并退出签到历史子页面
+      // 切换大标签页时自动收起所有折叠卡片，并退出子页面
       document.querySelectorAll(".ai-card").forEach((c) => c.classList.add("collapsed"));
       closeSignHistoryDetail();
+      closeAiSettingsSubView(false);
       const panel = $(`tab-${target}`);
       if (panel) {
         void panel.offsetWidth;
@@ -1458,8 +2041,108 @@ function bindEvents() {
     });
   });
 
-  // Settings collapsible sub-page cards (accordion: "添加新账号", "界面风格" and all AI engine cards mutually collapse each other)
-  const AI_ENGINE_CARD_KEYS = new Set(["account-add", "android-theme", "deepseek", "agy", "codex", "qwen", "zhipu", "doubao", "kimi", "claude", "custom"]);
+  // Settings collapsible sub-page cards (accordion)
+  const AI_ENGINE_CARD_KEYS = new Set(["account-add", "android-theme", "exam-plugin", "ai-select", "deepseek", "agy", "codex", "qwen", "zhipu", "doubao", "kimi", "claude", "custom"]);
+
+  $("btnOpenAiSettings")?.addEventListener("click", () => openAiSettingsSubView());
+  $("btnAiSettingsBack")?.addEventListener("click", () => closeAiSettingsSubView());
+
+  // AI 引擎选择卡片（与控制台及子页面各引擎卡片实时同步）
+  $("cfgActiveProviderSelect")?.addEventListener("change", async () => {
+    const val = $("cfgActiveProviderSelect").value;
+    if (!val) return;
+    const consSel = $("selectProvider");
+    if (consSel) consSel.value = val;
+    state.config.ai_provider = val;
+    const apiTarget = PROVIDER_NAME_TO_API_TARGET[val];
+    const cliTarget = PROVIDER_NAME_TO_CLI_TARGET[val];
+    if (apiTarget) {
+      const spec = API_PROVIDER_SPECS[apiTarget];
+      const curModel = String($(spec.modelEl)?.value || state.config[spec.modelField] || spec.defaultModel || "").trim();
+      if (curModel && !state.apiModelProfiles?.[apiTarget]?.[curModel]?.probed) {
+        probeApiModelThinkingProfile(apiTarget, curModel).catch(() => {});
+      }
+    } else if (cliTarget && state.cliAuthHints?.[cliTarget]?.logged_in && !state.cliModelsLoaded[cliTarget]) {
+      refreshCliModels(cliTarget, { silent: true }).catch(() => {});
+    }
+    syncActiveAiSelectCard();
+    await saveConfigQuiet(false);
+    showToast(`已切换引擎: ${val}`);
+  });
+  $("cfgActiveModel")?.addEventListener("change", async () => {
+    const prov = $("cfgActiveProviderSelect")?.value || state.config.ai_provider || "";
+    const apiTarget = PROVIDER_NAME_TO_API_TARGET[prov];
+    const cliTarget = PROVIDER_NAME_TO_CLI_TARGET[prov];
+    const val = $("cfgActiveModel").value;
+    if (apiTarget) {
+      const spec = API_PROVIDER_SPECS[apiTarget];
+      if ($(spec.modelEl)) $(spec.modelEl).value = val;
+      syncApiEffortUi(apiTarget, val, $(spec.effortEl)?.value || state.config[spec.effortField] || "");
+      syncActiveAiSelectCard();
+      await saveConfigQuiet(false);
+      probeApiModelThinkingProfile(apiTarget, val).catch(() => {});
+    } else if (cliTarget) {
+      const cap = capTarget(cliTarget);
+      const srcModel = $(`cfg${cap}Model`);
+      if (srcModel) {
+        srcModel.value = val;
+        if (cliTarget === "agy") syncAgyEfforts($("cfgAgyEffort")?.value || "");
+        else syncPresetCliEffort(srcModel, $(`cfg${cap}Effort`), state.cliModels[cliTarget] || [], $(`cfg${cap}Effort`)?.value || "", `默认（跟随 ${cliTarget} 设置）`);
+      }
+      syncCliModelVisibility(cliTarget);
+      syncActiveAiSelectCard();
+      await saveConfigQuiet(false);
+    }
+  });
+  $("cfgActiveModelInput")?.addEventListener("change", async () => {
+    const prov = $("cfgActiveProviderSelect")?.value || state.config.ai_provider || "";
+    if (PROVIDER_NAME_TO_API_TARGET[prov] === "custom") {
+      const val = $("cfgActiveModelInput").value.trim();
+      if ($("cfgCustomModel")) $("cfgCustomModel").value = val;
+      syncApiEffortUi("custom", val, $("cfgCustomEffort")?.value || "");
+      syncActiveAiSelectCard();
+      await saveConfigQuiet(false);
+      if (val) probeApiModelThinkingProfile("custom", val).catch(() => {});
+    }
+  });
+  $("cfgActiveEffort")?.addEventListener("change", async () => {
+    const prov = $("cfgActiveProviderSelect")?.value || state.config.ai_provider || "";
+    const val = $("cfgActiveEffort").value;
+    const apiTarget = PROVIDER_NAME_TO_API_TARGET[prov];
+    const cliTarget = PROVIDER_NAME_TO_CLI_TARGET[prov];
+    if (apiTarget) {
+      const spec = API_PROVIDER_SPECS[apiTarget];
+      if ($(spec.effortEl)) $(spec.effortEl).value = val;
+      await saveConfigQuiet(false);
+    } else if (cliTarget) {
+      const cap = capTarget(cliTarget);
+      if ($(`cfg${cap}Effort`)) $(`cfg${cap}Effort`).value = val;
+      await saveConfigQuiet(false);
+    }
+  });
+  $("btnRefreshActiveModel")?.addEventListener("click", async () => {
+    const btn = $("btnRefreshActiveModel");
+    const prov = $("cfgActiveProviderSelect")?.value || state.config.ai_provider || "";
+    const apiTarget = PROVIDER_NAME_TO_API_TARGET[prov];
+    const cliTarget = PROVIDER_NAME_TO_CLI_TARGET[prov];
+    if (btn) {
+      btn.disabled = true;
+      btn.textContent = "刷新中...";
+    }
+    try {
+      if (apiTarget) {
+        const spec = API_PROVIDER_SPECS[apiTarget];
+        await checkApiProviderStatus(apiTarget, { preferFlash: spec.preferFlashOnCheck, silent: false });
+      } else if (cliTarget) {
+        await refreshCliModels(cliTarget, { silent: false });
+      }
+    } finally {
+      if (btn) {
+        btn.disabled = false;
+        btn.textContent = "刷新";
+      }
+    }
+  });
   document.querySelectorAll("[data-ai-toggle]").forEach((btn) => {
     btn.addEventListener("click", () => {
       const card = btn.closest(".ai-card");
@@ -1470,6 +2153,12 @@ function bindEvents() {
         document.querySelectorAll(".ai-card[data-ai-card]").forEach((other) => {
           if (other !== card && AI_ENGINE_CARD_KEYS.has(other.dataset.aiCard || "")) {
             other.classList.add("collapsed");
+            const otherBtn = other.querySelector("[data-ai-toggle]");
+            if (otherBtn) {
+              otherBtn.setAttribute("aria-expanded", "false");
+              const otherBody = $(otherBtn.getAttribute("aria-controls") || "");
+              if (otherBody) otherBody.inert = true;
+            }
           }
         });
       }
@@ -1517,11 +2206,74 @@ function bindEvents() {
     });
   })();
 
+  // Android-exclusive standalone Exam Plugin card (under "考试设置")
+  (function initAndroidExamPluginCard() {
+    const refreshUi = (raw) => {
+      let data = raw;
+      if (typeof raw === "string") {
+        try {
+          data = JSON.parse(raw);
+        } catch (_) {
+          data = null;
+        }
+      }
+      if (!data || typeof data !== "object") return;
+      const installed = Boolean(data.installed);
+      const ver = String(data.versionName || "").trim();
+      const summary = $("summaryExamPlugin");
+      if (summary) {
+        summary.textContent = installed ? (ver ? `已安装 v${ver}` : "已安装") : "未安装";
+      }
+      const hint = $("examPluginHint");
+      if (hint) {
+        hint.textContent = installed
+          ? "考试插件已就绪，可通过「插件配置」开启悬浮窗与无障碍服务，或点击「更新插件」前往浏览器下载新版 XxtAssistant-Plugin-exam.apk。"
+          : "为保持主应用纯净并避免误报，考试插件作为独立安装包分发；点击「安装插件」将在系统浏览器打开 XxtAssistant-Plugin-exam.apk 下载页。";
+      }
+      $("examPluginActionsNotInstalled")?.classList.toggle("hidden", installed);
+      $("examPluginActionsInstalled")?.classList.toggle("hidden", !installed);
+    };
+
+    window.__neoAndroidRefreshExamPlugin = refreshUi;
+
+    try {
+      if (window.AndroidExamPluginBridge && typeof window.AndroidExamPluginBridge.getStatusJson === "function") {
+        refreshUi(String(window.AndroidExamPluginBridge.getStatusJson() || "{}"));
+      }
+    } catch (_) {}
+
+    $("btnInstallExamPlugin")?.addEventListener("click", () => {
+      try {
+        window.AndroidExamPluginBridge?.installPlugin?.();
+      } catch (_) {}
+    });
+    $("btnUninstallExamPlugin")?.addEventListener("click", () => {
+      try {
+        window.AndroidExamPluginBridge?.uninstallPlugin?.();
+      } catch (_) {}
+    });
+    $("btnUpdateExamPlugin")?.addEventListener("click", () => {
+      try {
+        window.AndroidExamPluginBridge?.installPlugin?.();
+      } catch (_) {}
+    });
+    $("btnConfigExamPlugin")?.addEventListener("click", () => {
+      try {
+        window.AndroidExamPluginBridge?.openPluginConfig?.();
+      } catch (_) {}
+    });
+  })();
+
   // Custom OpenAI-compatible API extra inputs auto-save
   ["cfgCustomBaseUrl", "cfgCustomModel"].forEach((id) => {
     const el = $(id);
     if (!el) return;
     el.addEventListener("change", () => {
+      if (id === "cfgCustomModel") {
+        const val = el.value.trim();
+        syncApiEffortUi("custom", val, $("cfgCustomEffort")?.value || "");
+        if (val) probeApiModelThinkingProfile("custom", val).catch(() => {});
+      }
       refreshAvailableProviderSelects({ syncConfig: false });
       saveConfigQuiet(false);
     });
@@ -1564,6 +2316,10 @@ function bindEvents() {
   $("selectProvider").onchange = async () => {
     const val = $("selectProvider").value;
     if (!val) return;
+    const cliTarget = PROVIDER_NAME_TO_CLI_TARGET[val];
+    if (cliTarget && state.cliAuthHints?.[cliTarget]?.logged_in && !state.cliModelsLoaded[cliTarget]) {
+      refreshCliModels(cliTarget, { silent: true }).catch(() => {});
+    }
     await saveConfigQuiet(false);
     showToast(`已切换引擎: ${val}`);
   };
@@ -1603,7 +2359,15 @@ function bindEvents() {
   // OpenAI-compatible HTTP API model/effort selects
   for (const t of API_PROVIDER_TARGETS) {
     const spec = API_PROVIDER_SPECS[t];
-    if ($(spec.modelEl)) $(spec.modelEl).onchange = () => saveConfigQuiet(false);
+    if ($(spec.modelEl)) {
+      $(spec.modelEl).onchange = () => {
+        const val = $(spec.modelEl).value;
+        syncApiEffortUi(t, val, $(spec.effortEl)?.value || state.config[spec.effortField] || "");
+        syncActiveAiSelectCard();
+        saveConfigQuiet(false);
+        if (val) probeApiModelThinkingProfile(t, val).catch(() => {});
+      };
+    }
     if ($(spec.effortEl)) $(spec.effortEl).onchange = () => saveConfigQuiet(false);
   }
 
@@ -1732,7 +2496,7 @@ function bindEvents() {
           showToast("已取消导出调试日志");
         }
       } else {
-        const filename = res.filename || `xxtcracked_debug_${Date.now()}.log`;
+        const filename = res.filename || `XxtAssistant_debug_${Date.now()}.log`;
         const blob = new Blob([res.content || ""], { type: "text/plain;charset=utf-8" });
         const url = URL.createObjectURL(blob);
         const a = document.createElement("a");
@@ -1766,31 +2530,46 @@ function bindEvents() {
   // CLI Model selectors sync
   $("cfgAgyModel").onchange = () => {
     syncAgyEfforts($("cfgAgyEffort").value);
+    syncCliModelVisibility("agy");
+    syncActiveAiSelectCard();
     saveConfigQuiet(false);
   };
-  $("cfgAgyEffort").onchange = () => saveConfigQuiet(false);
+  $("cfgAgyEffort").onchange = () => {
+    syncActiveAiSelectCard();
+    saveConfigQuiet(false);
+  };
   $("cfgClaudeModel").onchange = () => {
     syncPresetCliEffort(
       $("cfgClaudeModel"),
       $("cfgClaudeEffort"),
-      state.presets.claude_models || [],
+      state.cliModels.claude || state.presets.claude_models || [],
       $("cfgClaudeEffort").value,
       "默认（跟随 claude 设置）"
     );
+    syncCliModelVisibility("claude");
+    syncActiveAiSelectCard();
     saveConfigQuiet(false);
   };
-  $("cfgClaudeEffort").onchange = () => saveConfigQuiet(false);
+  $("cfgClaudeEffort").onchange = () => {
+    syncActiveAiSelectCard();
+    saveConfigQuiet(false);
+  };
   $("cfgCodexModel").onchange = () => {
     syncPresetCliEffort(
       $("cfgCodexModel"),
       $("cfgCodexEffort"),
-      state.presets.codex_models || [],
+      state.cliModels.codex || state.presets.codex_models || [],
       $("cfgCodexEffort").value,
       "默认（跟随 codex 设置）"
     );
+    syncCliModelVisibility("codex");
+    syncActiveAiSelectCard();
     saveConfigQuiet(false);
   };
-  $("cfgCodexEffort").onchange = () => saveConfigQuiet(false);
+  $("cfgCodexEffort").onchange = () => {
+    syncActiveAiSelectCard();
+    saveConfigQuiet(false);
+  };
 
   // Refresh & auto-check all HTTP API providers (DeepSeek prioritizes flash)
   for (const t of API_PROVIDER_TARGETS) {
@@ -1803,50 +2582,9 @@ function bindEvents() {
     );
   }
 
-  $("btnRefreshAgy").onclick = async () => {
-    const btn = $("btnRefreshAgy");
-    btn.disabled = true;
-    btn.textContent = "刷新中...";
-    try {
-      const res = await api("/api/models/refresh", "POST", {
-        target: "agy",
-        agy_path: $("cfgAgyPath").value.trim() || "agy",
-        agy_source: $("cfgAgySource").value || "auto",
-      });
-      const cur = resolveSelectedAgy();
-      syncAgyModels(res.order, res.groups, cur.model, cur.effort);
-      showToast(`agy 已刷新 ${res.order.length} 个模型`);
-    } catch (e) {
-      showToast(e.message);
-    } finally {
-      btn.disabled = false;
-      btn.textContent = "刷新";
-    }
-  };
-
-  $("btnRefreshCodex").onclick = async () => {
-    const btn = $("btnRefreshCodex");
-    btn.disabled = true;
-    btn.textContent = "刷新中...";
-    try {
-      const res = await api("/api/models/refresh", "POST", { target: "codex" });
-      state.presets.codex_models = res.models || [];
-      syncPresetCli(
-        $("cfgCodexModel"),
-        $("cfgCodexEffort"),
-        state.presets.codex_models,
-        $("cfgCodexModel").value,
-        $("cfgCodexEffort").value,
-        "默认（跟随 codex 设置）"
-      );
-      showToast(`Codex 已刷新 ${Math.max(0, state.presets.codex_models.length - 1)} 个模型`);
-    } catch (e) {
-      showToast(e.message);
-    } finally {
-      btn.disabled = false;
-      btn.textContent = "刷新";
-    }
-  };
+  $("btnRefreshAgy").onclick = () => refreshCliModels("agy", { silent: false });
+  $("btnRefreshCodex").onclick = () => refreshCliModels("codex", { silent: false });
+  $("btnRefreshClaude")?.addEventListener("click", () => refreshCliModels("claude", { silent: false }));
 
   // CLI check buttons (with 10s lock)
   document.querySelectorAll("[data-cli-check]").forEach((btn) => {
@@ -4612,6 +5350,22 @@ async function init() {
     const data = await api("/api/bootstrap");
     if (data.theme_info || data.theme) applyTheme(data.theme_info || data.theme);
     state.presets = data.presets || {};
+    const serverCachedProfiles = data.api_model_profiles || {};
+    const presetProfiles = state.presets.api_model_profiles || {};
+    state.apiModelProfiles = {
+      deepseek: { ...(presetProfiles.deepseek || {}), ...(serverCachedProfiles.deepseek || {}) },
+      qwen: { ...(presetProfiles.qwen || {}), ...(serverCachedProfiles.qwen || {}) },
+      zhipu: { ...(presetProfiles.zhipu || {}), ...(serverCachedProfiles.zhipu || {}) },
+      doubao: { ...(presetProfiles.doubao || {}), ...(serverCachedProfiles.doubao || {}) },
+      kimi: { ...(presetProfiles.kimi || {}), ...(serverCachedProfiles.kimi || {}) },
+      custom: { ...(presetProfiles.custom || {}), ...(serverCachedProfiles.custom || {}) },
+    };
+    state.cliModels = {
+      agy: { order: state.presets.agy_order || [], groups: state.presets.agy_groups || {} },
+      claude: Array.isArray(state.presets.claude_models) ? state.presets.claude_models : [],
+      codex: Array.isArray(state.presets.codex_models) ? state.presets.codex_models : [],
+    };
+    state.agyDaemon = data.agy_daemon || { status: "idle", message: "" };
     state.portableClis = data.portable_clis || {};
     state.cliAuthHints = {
       agy: { logged_in: false, message: "" },
@@ -4659,7 +5413,25 @@ async function init() {
 
     applyConfigToUi(data.config);
     state.bootstrapped = true;
+    for (const t of ["agy", "claude", "codex"]) {
+      const h = state.cliAuthHints[t];
+      const hasCached = t === "agy"
+        ? state.agyOrder.length > 0
+        : (state.cliModels[t] || []).length > 0;
+      if (h && h.logged_in && !hasCached) {
+        refreshCliModels(t, { silent: true }).catch(() => {});
+      }
+    }
     refreshAvailableProviderSelects({ syncConfig: true });
+    const activeApiTarget = PROVIDER_NAME_TO_API_TARGET[state.config.ai_provider || ""];
+    if (activeApiTarget) {
+      const activeSpec = API_PROVIDER_SPECS[activeApiTarget];
+      const activeModel = String($(activeSpec.modelEl)?.value || state.config[activeSpec.modelField] || activeSpec.defaultModel || "").trim();
+      const activeKey = String($(activeSpec.keyEl)?.value || state.config[activeSpec.keyField] || "").trim();
+      if (activeKey && activeModel && !state.apiModelProfiles?.[activeApiTarget]?.[activeModel]?.probed) {
+        probeApiModelThinkingProfile(activeApiTarget, activeModel).catch(() => {});
+      }
+    }
     renderSignLocations();
     state.signHistory = Array.isArray(data.sign_history) ? data.sign_history : [];
     renderSignHistory();

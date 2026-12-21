@@ -22,7 +22,7 @@ data class LogExportResult(
 )
 
 /**
- * Unified 2 MB ring-buffer logger and single-file exporter for xxtcracked.
+ * Unified 2 MB ring-buffer logger and single-file exporter for XxtAssistant.
  *
  * ALL runtime logs (App/UI/Navigation events, WebView JS console, Crash & Exit reports,
  * and Python backend / EventBus / StudyV2 logs) are stored in ONE single file:
@@ -69,7 +69,7 @@ object DebugLogExporter {
                 unifiedLogFile = f
                 appendLocked(
                     f,
-                    "\n=== xxtcracked Session Start ($ts) ===\n" +
+                    "\n=== XxtAssistant Session Start ($ts) ===\n" +
                         "Device : ${Build.MANUFACTURER} ${Build.MODEL} (${Build.DEVICE})\n" +
                         "Android: ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})\n" +
                         "WebView: $wvInfo\n",
@@ -185,7 +185,7 @@ object DebugLogExporter {
         val browserMode = PythonBackendManager.chaoxingController?.browserMode?.value?.name ?: "UNKNOWN"
         val activeUa = PythonBackendManager.chaoxingController?.getCurrentUserAgent().orEmpty().ifBlank { "unknown" }
 
-        sb.appendLine("================ xxtcracked Android Full Debug Report ================")
+        sb.appendLine("================ XxtAssistant Android Full Debug Report ================")
         sb.appendLine("Generated At : $nowStr")
         sb.appendLine("App Version  : ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})")
         sb.appendLine("Device       : ${Build.MANUFACTURER} ${Build.MODEL} (${Build.DEVICE})")
@@ -255,7 +255,7 @@ object DebugLogExporter {
      */
     fun exportToDownloads(context: Context): Result<LogExportResult> = runCatching {
         val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
-        val fileName = "xxtcracked_debug_$stamp.txt"
+        val fileName = "XxtAssistant_debug_$stamp.txt"
         val reportBytes = buildDiagnosticReport(context).toByteArray(Charsets.UTF_8)
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {

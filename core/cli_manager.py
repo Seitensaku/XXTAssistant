@@ -8,10 +8,12 @@
 
 from __future__ import annotations
 
+import atexit
 import hashlib
 import json
 import os
 import platform
+import queue
 import re
 import shlex
 import shutil
@@ -448,15 +450,25 @@ def invoke_cli_prompt(
                 save_config({"agy_model": agy_model, "agy_effort": agy_effort})
             except Exception:
                 pass
+        eff_for_timeout = agy_effort or embedded_effort
+        timeout_sec = 240 if eff_for_timeout in ("high", "xhigh", "max") else 180
+        # 优先复用后台常驻的 agy stream-json 会话（消除冷启动耗时）；不支持时自动回退单次调用
+        try:
+            return agy_daemon.send_prompt(prompt, config, timeout=timeout_sec, should_stop=should_stop)
+        except RuntimeError as daemon_err:
+            if "用户已中止" in str(daemon_err):
+                raise
+            event_bus.emit_log(f"[agy] 常驻会话不可用，回退单次调用: {daemon_err}", level="warning")
+            agy_daemon.stop()
+        except Exception as daemon_err:
+            event_bus.emit_log(f"[agy] 常驻会话异常，回退单次调用: {daemon_err}", level="warning")
+            agy_daemon.stop()
         cmd = [bin_path, "--disable-slash-commands"]
         if agy_model:
             cmd.extend(["--model", agy_model])
-        _, _, embedded_effort = split_agy_model_id(agy_model)
         if agy_effort and agy_effort != embedded_effort:
             cmd.extend(["--effort", agy_effort])
         cmd.extend(["-p", prompt, "--output-format", "json"])
-        eff_for_timeout = agy_effort or embedded_effort
-        timeout_sec = 240 if eff_for_timeout in ("high", "xhigh", "max") else 180
         # 将工作目录隔离到轻量的截图临时目录，避免 agy 扫描整个项目目录引发多余开销
         IMG_DIR.mkdir(parents=True, exist_ok=True)
         raw = run_cli_hidden(cmd, timeout=timeout_sec, should_stop=should_stop, cwd=str(IMG_DIR))
@@ -796,12 +808,12 @@ class CLIInstallManager:
         event_bus.publish("cli_install", payload)
 
     def _fetch_text(self, url: str, timeout: int = 25) -> str:
-        req = urllib.request.Request(url, headers={"User-Agent": "xxtcracked/2.0"})
+        req = urllib.request.Request(url, headers={"User-Agent": "XxtAssistant/2.0"})
         with urllib.request.urlopen(req, timeout=timeout) as resp:
             return resp.read().decode("utf-8", errors="replace")
 
     def _download(self, target: str, url: str, dest_part: Path, hash_algo: str | None = None, expected_total: int = 0) -> str:
-        req = urllib.request.Request(url, headers={"User-Agent": "xxtcracked/2.0"})
+        req = urllib.request.Request(url, headers={"User-Agent": "XxtAssistant/2.0"})
         hasher = hashlib.new(hash_algo) if hash_algo else None
         downloaded = 0
         last_emit = 0.0
@@ -1346,5 +1358,324 @@ class CLIAuthSessionManager:
             self._emit(target, "finished", f"启动登录流程失败：{e}", returncode=-1)
 
 
+class AgyBackgroundDaemon:
+    """Keep a single warmed-up `agy --input-format stream-json --output-format stream-json` process alive.
+
+    - Starts asynchronously when the user selects Antigravity (Gemini) and is logged in.
+    - Reuses the warmed process across turns with zero cold-start overhead.
+    - Automatically stops when switching to another provider or exiting the app.
+    """
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._turn_lock = threading.Lock()
+        self._proc: subprocess.Popen[str] | None = None
+        self._stdout_queue: queue.Queue[str | None] = queue.Queue()
+        self._reader_thread: threading.Thread | None = None
+        self._starter_gen = 0
+        self._signature: tuple[str, str, str] | None = None
+        self._status = "idle"  # idle | starting | ready | error
+        self._message = ""
+        self._cmd_wrapper: Callable[[str, list[str]], list[str]] | None = None
+        self._env_builder: Callable[[], dict[str, str]] | None = None
+        self._skip_predicate: Callable[[dict[str, Any]], bool] | None = None
+
+    def configure_platform(
+        self,
+        *,
+        cmd_wrapper: Callable[[str, list[str]], list[str]] | None = None,
+        env_builder: Callable[[], dict[str, str]] | None = None,
+        skip_predicate: Callable[[dict[str, Any]], bool] | None = None,
+    ) -> None:
+        self._cmd_wrapper = cmd_wrapper
+        self._env_builder = env_builder
+        self._skip_predicate = skip_predicate
+
+    def get_state(self) -> dict[str, Any]:
+        with self._lock:
+            sig = self._signature
+            return {
+                "status": self._status,
+                "model": sig[1] if sig else "",
+                "effort": sig[2] if sig else "",
+                "message": self._message,
+            }
+
+    def _emit_state(self) -> None:
+        try:
+            event_bus.publish("agy_daemon", self.get_state())
+        except Exception:
+            pass
+
+    def _set_state(self, status: str, message: str = "", signature: tuple[str, str, str] | None = None) -> None:
+        with self._lock:
+            self._status = status
+            self._message = message
+            if signature is not None:
+                self._signature = signature
+            elif status == "idle":
+                self._signature = None
+        self._emit_state()
+
+    def _build_cmd(self, bin_path: str, agy_model: str, agy_effort: str) -> list[str]:
+        args = [
+            "--disable-slash-commands",
+            "--input-format",
+            "stream-json",
+            "--output-format",
+            "stream-json",
+        ]
+        if agy_model:
+            args.extend(["--model", agy_model])
+        _, _, embedded_effort = split_agy_model_id(agy_model)
+        if agy_effort and agy_effort != embedded_effort:
+            args.extend(["--effort", agy_effort])
+        args.extend(["-p", ""])
+        if self._cmd_wrapper is not None:
+            return self._cmd_wrapper(bin_path, args)
+        return [bin_path, *args]
+
+    def _resolve_target(self, config: dict[str, Any]) -> tuple[str, str, str] | None:
+        provider = (config.get("ai_provider") or "").strip()
+        if provider not in ("Antigravity (Gemini)", "Antigravity (agy)"):
+            return None
+        if self._skip_predicate is not None and self._skip_predicate(config):
+            return None
+        if not get_local_cli_auth_hint("agy", config).get("logged_in"):
+            return None
+        try:
+            bin_path = resolve_cli_binary(
+                config.get("agy_path", "agy"),
+                CLI_DISPLAY_NAMES["agy"],
+                source=config.get("agy_source", "auto"),
+                target_hint="agy",
+            )
+        except Exception:
+            return None
+        agy_model = (config.get("agy_model") or "").strip()
+        agy_effort = (config.get("agy_effort") or "").strip().lower()
+        return (bin_path, agy_model, agy_effort)
+
+    def _terminate_proc_locked(self) -> subprocess.Popen[str] | None:
+        proc = self._proc
+        self._proc = None
+        return proc
+
+    @staticmethod
+    def _shutdown_proc(proc: subprocess.Popen[str] | None) -> None:
+        if proc is None:
+            return
+        try:
+            if proc.stdin:
+                proc.stdin.close()
+        except Exception:
+            pass
+        try:
+            proc.terminate()
+        except Exception:
+            pass
+        try:
+            proc.wait(timeout=1.5)
+        except Exception:
+            try:
+                proc.kill()
+            except Exception:
+                pass
+
+    def stop(self) -> None:
+        with self._lock:
+            self._starter_gen += 1
+            proc = self._terminate_proc_locked()
+            was_active = proc is not None or self._status in ("starting", "ready", "error")
+            self._status = "idle"
+            self._message = ""
+            self._signature = None
+            self._stdout_queue = queue.Queue()
+        self._shutdown_proc(proc)
+        if was_active:
+            self._emit_state()
+
+    def _start_async(self, sig: tuple[str, str, str]) -> None:
+        bin_path, agy_model, agy_effort = sig
+        with self._lock:
+            self._starter_gen += 1
+            gen = self._starter_gen
+            old_proc = self._terminate_proc_locked()
+            self._status = "starting"
+            self._message = "正在后台启动 Antigravity 引擎..."
+            self._signature = sig
+            q: queue.Queue[str | None] = queue.Queue()
+            self._stdout_queue = q
+        self._shutdown_proc(old_proc)
+        self._emit_state()
+
+        def _worker() -> None:
+            try:
+                IMG_DIR.mkdir(parents=True, exist_ok=True)
+                cmd = self._build_cmd(bin_path, agy_model, agy_effort)
+                env = self._env_builder() if self._env_builder is not None else None
+                proc = subprocess.Popen(
+                    cmd,
+                    stdin=subprocess.PIPE,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    text=True,
+                    encoding="utf-8",
+                    errors="replace",
+                    cwd=str(IMG_DIR),
+                    env=env,
+                    **hidden_subprocess_kwargs(),
+                )
+            except Exception as exc:
+                with self._lock:
+                    if gen != self._starter_gen:
+                        return
+                    self._status = "error"
+                    self._message = f"后台启动失败: {exc}"
+                self._emit_state()
+                return
+
+            with self._lock:
+                if gen != self._starter_gen:
+                    self._shutdown_proc(proc)
+                    return
+                self._proc = proc
+
+            def _reader() -> None:
+                try:
+                    if proc.stdout is not None:
+                        for line in iter(proc.stdout.readline, ""):
+                            q.put(line)
+                            try:
+                                obj = json.loads(line)
+                            except Exception:
+                                obj = None
+                            if isinstance(obj, dict) and obj.get("event") == "init":
+                                with self._lock:
+                                    if gen == self._starter_gen and self._status == "starting":
+                                        self._status = "ready"
+                                        self._message = "Antigravity 后台已就绪"
+                                        emit_ready = True
+                                    else:
+                                        emit_ready = False
+                                if emit_ready:
+                                    self._emit_state()
+                finally:
+                    q.put(None)
+                    with self._lock:
+                        if gen == self._starter_gen and self._proc is proc:
+                            self._proc = None
+                            if self._status in ("starting", "ready"):
+                                self._status = "idle"
+                                self._message = ""
+                                emit_exit = True
+                            else:
+                                emit_exit = False
+                        else:
+                            emit_exit = False
+                    if emit_exit:
+                        self._emit_state()
+
+            rt = threading.Thread(target=_reader, name="AgyDaemonReader", daemon=True)
+            with self._lock:
+                self._reader_thread = rt
+            rt.start()
+
+        threading.Thread(target=_worker, name="AgyDaemonStarter", daemon=True).start()
+
+    def sync_with_config(self, config: dict[str, Any]) -> None:
+        sig = self._resolve_target(config)
+        if sig is None:
+            self.stop()
+            return
+        with self._lock:
+            if (
+                self._signature == sig
+                and self._status in ("starting", "ready")
+                and (self._proc is None or self._proc.poll() is None)
+            ):
+                return
+        self._start_async(sig)
+
+    def send_prompt(
+        self,
+        prompt: str,
+        config: dict[str, Any],
+        timeout: int = 180,
+        should_stop: Callable[[], bool] | None = None,
+    ) -> str:
+        sig = self._resolve_target(config)
+        if sig is None:
+            raise RuntimeError("Antigravity (Gemini) 未选择或未登录")
+
+        with self._turn_lock:
+            self.sync_with_config(config)
+
+            # Wait for daemon init (up to 25s)
+            ready_deadline = time.time() + 25.0
+            while True:
+                if should_stop and should_stop():
+                    self.stop()
+                    raise RuntimeError("用户已中止推理任务")
+                with self._lock:
+                    st = self._status
+                    proc = self._proc
+                    q = self._stdout_queue
+                    msg = self._message
+                if st == "ready" and proc is not None and proc.poll() is None:
+                    break
+                if st == "error":
+                    raise RuntimeError(msg or "agy 后台启动失败")
+                if time.time() >= ready_deadline:
+                    self.stop()
+                    raise TimeoutError("agy 后台启动超时")
+                time.sleep(0.1)
+
+            # Drain any leftover init/stale lines before sending this turn
+            while True:
+                try:
+                    q.get_nowait()
+                except queue.Empty:
+                    break
+
+            payload = json.dumps({"event": "user", "message": {"content": prompt}}, ensure_ascii=False) + "\n"
+            try:
+                assert proc.stdin is not None
+                proc.stdin.write(payload)
+                proc.stdin.flush()
+            except Exception as exc:
+                self.stop()
+                raise RuntimeError(f"向 agy 后台发送请求失败: {exc}") from exc
+
+            deadline = time.time() + max(1, int(timeout))
+            while True:
+                if should_stop and should_stop():
+                    self.stop()
+                    raise RuntimeError("用户已中止推理任务")
+                remaining = deadline - time.time()
+                if remaining <= 0:
+                    self.stop()
+                    raise TimeoutError(f"agy 后台推理超时 ({timeout}s)")
+                try:
+                    line = q.get(timeout=min(0.2, remaining))
+                except queue.Empty:
+                    continue
+                if line is None:
+                    raise RuntimeError("agy 后台进程已意外退出")
+                try:
+                    obj = json.loads(line)
+                except Exception:
+                    continue
+                if isinstance(obj, dict) and obj.get("event") == "result":
+                    res = obj.get("result") or {}
+                    err_text = str(res.get("error") or "").strip()
+                    status_text = str(res.get("status") or "").strip().upper()
+                    if err_text or status_text == "ERROR":
+                        raise RuntimeError(err_text or "agy 返回错误")
+                    return str(res.get("response") or "")
+
+
 cli_installer = CLIInstallManager()
 cli_auth_manager = CLIAuthSessionManager()
+agy_daemon = AgyBackgroundDaemon()
+atexit.register(agy_daemon.stop)

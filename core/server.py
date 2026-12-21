@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import base64
+import hmac
 import json
 import mimetypes
+import os
 import platform
 import queue
 import re
@@ -18,17 +20,22 @@ from urllib.parse import unquote, urlparse
 
 from .ai_engine import (
     OPENAI_API_SPECS,
+    _fetch_openai_api_models_with_profiles,
     check_api_provider_status,
     check_deepseek_status,
     fetch_available_models,
+    get_active_ai_engine_status,
+    get_all_cached_api_profiles_by_target,
     pick_preferred_api_model,
     pick_preferred_deepseek_model,
+    probe_api_model_thinking_profile,
     recognize_gesture_from_image,
 )
 from .bridge import CHAOXING_HOME_URL, PipelineController
 from .cli_manager import (
     CLI_DISPLAY_NAMES,
     CLI_STATUS_TIMEOUT_SEC,
+    agy_daemon,
     check_cli_status,
     cli_auth_manager,
     cli_installer,
@@ -43,7 +50,6 @@ from .config import (
     delete_sign_location,
     get_presets_payload,
     group_agy_models,
-    load_codex_models,
     load_config,
     load_sign_history,
     save_config,
@@ -51,6 +57,7 @@ from .config import (
     upsert_saved_account,
     upsert_sign_location,
 )
+from .exam_overlay_engine import solve_exam_overlay
 from .paths import DATA_DIR, LOG_FILE, QUESTION_CACHE_FILE, WEB_DIR, event_bus
 from .sign_engine import (
     ChaoxingSignClient,
@@ -70,6 +77,30 @@ from .wallpaper import (
 )
 
 
+_EXAM_BRIDGE_TOKEN_LOCK = threading.Lock()
+_EXAM_BRIDGE_TOKEN: str | None = None
+
+
+def set_exam_bridge_token(token: str | None) -> str:
+    """Set or clear the process-level Bearer token required for /api/exam_overlay/*."""
+    global _EXAM_BRIDGE_TOKEN
+    with _EXAM_BRIDGE_TOKEN_LOCK:
+        if token is None:
+            _EXAM_BRIDGE_TOKEN = None
+            return (os.environ.get("NEO_EXAM_BRIDGE_TOKEN") or "").strip()
+        cleaned = str(token).strip()
+        _EXAM_BRIDGE_TOKEN = cleaned
+        return cleaned
+
+
+def get_exam_bridge_token() -> str:
+    """Return the active exam bridge token (explicit process value or NEO_EXAM_BRIDGE_TOKEN env)."""
+    with _EXAM_BRIDGE_TOKEN_LOCK:
+        if _EXAM_BRIDGE_TOKEN is not None:
+            return _EXAM_BRIDGE_TOKEN
+    return (os.environ.get("NEO_EXAM_BRIDGE_TOKEN") or "").strip()
+
+
 def _mask_secret(value: str, head: int = 3, tail: int = 4) -> str:
     s = (value or "").strip()
     if not s:
@@ -82,7 +113,7 @@ def _mask_secret(value: str, head: int = 3, tail: int = 4) -> str:
 def _build_debug_log_bundle(controller: PipelineController) -> tuple[str, str]:
     """Assemble a single sanitized debug log file combining runtime state and the unified 2 MB app.log."""
     now_str = time.strftime("%Y-%m-%d %H:%M:%S")
-    filename = f"xxtcracked_debug_{time.strftime('%Y%m%d_%H%M%S')}.log"
+    filename = f"XxtAssistant_debug_{time.strftime('%Y%m%d_%H%M%S')}.log"
     cfg = load_config()
     page_mode = controller.get_page_mode() or {}
     task_state = controller.get_task_state() or {}
@@ -133,7 +164,7 @@ def _build_debug_log_bundle(controller: PipelineController) -> tuple[str, str]:
 
     lines: list[str] = [
         "============================================================",
-        "超星学习通【破解版】电脑版调试日志",
+        "XXT助手 调试日志",
         "============================================================",
         f"导出时间: {now_str}",
         f"操作系统: {platform.platform()}",
@@ -247,9 +278,19 @@ class NeoAppServer:
                 self.send_response(HTTPStatus.NO_CONTENT)
                 self.send_header("Access-Control-Allow-Origin", "*")
                 self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
-                self.send_header("Access-Control-Allow-Headers", "Content-Type")
+                self.send_header("Access-Control-Allow-Headers", "Content-Type, Authorization")
                 self.send_header("Content-Length", "0")
                 self.end_headers()
+
+            def _is_exam_overlay_authorized(self) -> bool:
+                expected = get_exam_bridge_token()
+                if not expected:
+                    return True
+                auth = (self.headers.get("Authorization") or "").strip()
+                if not auth.lower().startswith("bearer "):
+                    return False
+                supplied = auth[7:].strip()
+                return bool(supplied) and hmac.compare_digest(supplied, expected)
 
             def do_GET(self) -> None:
                 parsed = urlparse(self.path)
@@ -267,7 +308,7 @@ class NeoAppServer:
                         {
                             "ok": True,
                             "config": cfg,
-                            "presets": get_presets_payload(),
+                            "presets": get_presets_payload(cli_auth_hints=cli_auth_hints),
                             "platform": server_ref.controller.bridge.platform_name,
                             "theme": server_ref.controller.bridge.get_system_theme(),
                             "theme_info": server_ref.controller.bridge.get_system_theme_info(),
@@ -280,6 +321,8 @@ class NeoAppServer:
                             "browser_muted": server_ref.controller.bridge.get_muted(),
                             "cli_installs": cli_installer.get_states(),
                             "cli_auth_hints": cli_auth_hints,
+                            "api_model_profiles": get_all_cached_api_profiles_by_target(cfg),
+                            "agy_daemon": agy_daemon.get_state(),
                             "logs": event_bus.get_recent_logs(),
                             "portable_clis": portable,
                             "sign_history": load_sign_history(),
@@ -294,6 +337,16 @@ class NeoAppServer:
 
                 if path == "/api/health":
                     self._send_json({"ok": True, "ts": time.time()})
+                    return
+
+                if path.startswith("/api/exam_overlay/") and not self._is_exam_overlay_authorized():
+                    self._send_json({"ok": False, "error": "考试悬浮窗桥接鉴权失败，请从主应用重新连接"}, status=401)
+                    return
+
+                if path == "/api/exam_overlay/ai_status":
+                    cfg = load_config()
+                    res = get_active_ai_engine_status(cfg)
+                    self._send_json(res)
                     return
 
                 if path == "/api/logs/export":
@@ -361,6 +414,10 @@ class NeoAppServer:
             def do_POST(self) -> None:
                 parsed = urlparse(self.path)
                 path = parsed.path
+                if path.startswith("/api/exam_overlay/") and not self._is_exam_overlay_authorized():
+                    self.close_connection = True
+                    self._send_json({"ok": False, "error": "Unauthorized"}, status=HTTPStatus.UNAUTHORIZED)
+                    return
                 try:
                     body = self._read_json()
                 except Exception as e:
@@ -383,6 +440,7 @@ class NeoAppServer:
                     if path == "/api/config":
                         saved = save_config(body)
                         server_ref.controller.reset_auto_login_flag()
+                        agy_daemon.sync_with_config(saved)
                         if body.get("_log_save", True):
                             event_bus.emit_log("配置已保存到 config.json。")
                         self._send_json({"ok": True, "config": saved})
@@ -578,12 +636,47 @@ class NeoAppServer:
 
                     if path == "/api/models/refresh":
                         target = (body.get("target") or "").strip().lower()
+                        cfg = load_config()
                         if target == "codex":
-                            models = load_codex_models()
-                            event_bus.emit_log(f"Codex 模型列表已刷新（共 {len(models) - 1} 个可选模型）。")
+                            for k in ("codex_path", "codex_source"):
+                                if k in body and body[k] is not None:
+                                    cfg[k] = str(body[k]).strip()
+                            try:
+                                models = fetch_available_models("codex", cfg)
+                            except Exception as e:
+                                try:
+                                    event_bus.emit_log(f"Codex 模型列表联网刷新失败: {e}", level="warning")
+                                except Exception:
+                                    pass
+                                raise
+                            try:
+                                event_bus.emit_log(
+                                    f"Codex 模型列表已联网刷新（共 {max(0, len(models) - 1)} 个可选模型）。"
+                                )
+                            except Exception:
+                                pass
                             self._send_json({"ok": True, "target": target, "models": models})
                             return
-                        cfg = load_config()
+                        if target == "claude":
+                            for k in ("claude_path", "claude_source"):
+                                if k in body and body[k] is not None:
+                                    cfg[k] = str(body[k]).strip()
+                            try:
+                                models = fetch_available_models("claude", cfg)
+                            except Exception as e:
+                                try:
+                                    event_bus.emit_log(f"Claude Code 模型列表刷新失败: {e}", level="warning")
+                                except Exception:
+                                    pass
+                                raise
+                            try:
+                                event_bus.emit_log(
+                                    f"Claude Code 模型列表已刷新（共 {len(models)} 个可用模型）。"
+                                )
+                            except Exception:
+                                pass
+                            self._send_json({"ok": True, "target": target, "models": models})
+                            return
                         for k in (
                             "deepseek_api_key",
                             "qwen_api_key",
@@ -604,26 +697,51 @@ class NeoAppServer:
                                 cfg[spec["key_field"]] = str(body["api_key"]).strip()
                             if target == "custom" and "base_url" in body and body["base_url"] is not None:
                                 cfg["custom_base_url"] = str(body["base_url"]).strip()
-                        items = fetch_available_models(target, cfg)
-                        if target == "agy":
-                            set_cached_agy_models(items)
-                            order, groups = group_agy_models(items)
-                            event_bus.emit_log(
-                                f"Antigravity (Gemini) 模型列表已刷新，共 {len(order)} 个模型（{len(items)} 个档位）。"
+                            items, _used_fb, model_profiles = _fetch_openai_api_models_with_profiles(
+                                target, cfg, timeout_sec=15
                             )
-                            self._send_json({"ok": True, "target": target, "order": order, "groups": groups})
-                        elif target in OPENAI_API_SPECS:
-                            spec = OPENAI_API_SPECS[target]
+                            if not items:
+                                raise RuntimeError("接口未返回任何可用语言模型。")
                             rec = pick_preferred_api_model(
                                 target,
                                 items,
                                 cfg.get(spec["model_field"], ""),
                                 prefer_flash=bool(body.get("prefer_flash", target == "deepseek")),
                             )
-                            event_bus.emit_log(f"{spec['display_name']} 模型列表已刷新，共 {len(items)} 个模型。")
+                            active_model = (cfg.get(spec["model_field"]) or "").strip() or rec
+                            if active_model and active_model in items:
+                                try:
+                                    probed = probe_api_model_thinking_profile(
+                                        target,
+                                        active_model,
+                                        cfg,
+                                        force_refresh=bool(body.get("force_refresh", True)),
+                                        timeout_sec=12,
+                                    )
+                                    if isinstance(probed, dict):
+                                        model_profiles[active_model] = probed
+                                except Exception:
+                                    pass
+                            event_bus.emit_log(f"{spec['display_name']} 语言模型列表已刷新，共 {len(items)} 个模型。")
                             self._send_json(
-                                {"ok": True, "target": target, "models": items, "recommended_model": rec}
+                                {
+                                    "ok": True,
+                                    "target": target,
+                                    "models": items,
+                                    "model_profiles": model_profiles,
+                                    "recommended_model": rec,
+                                }
                             )
+                            return
+                        items = fetch_available_models(target, cfg)
+                        if target == "agy":
+                            set_cached_agy_models(items)
+                            order, groups = group_agy_models(items)
+                            agy_daemon.sync_with_config(load_config())
+                            event_bus.emit_log(
+                                f"Antigravity (Gemini) 模型列表已刷新，共 {len(order)} 个模型（{len(items)} 个档位）。"
+                            )
+                            self._send_json({"ok": True, "target": target, "order": order, "groups": groups})
                         else:
                             rec = pick_preferred_deepseek_model(
                                 items, cfg.get("deepseek_model", ""), prefer_flash=bool(body.get("prefer_flash", False))
@@ -632,6 +750,38 @@ class NeoAppServer:
                             self._send_json(
                                 {"ok": True, "target": target, "models": items, "recommended_model": rec}
                             )
+                        return
+
+                    if path == "/api/models/thinking-profile":
+                        target = str(body.get("target") or "").strip().lower()
+                        model = str(body.get("model") or "").strip()
+                        force_refresh = bool(body.get("force_refresh"))
+                        if target not in OPENAI_API_SPECS:
+                            self._send_json({"ok": False, "error": f"不支持的 API 引擎: {target}"}, status=400)
+                            return
+                        if not model:
+                            self._send_json({"ok": False, "error": "缺少模型名称 model"}, status=400)
+                            return
+                        cfg = load_config()
+                        spec = OPENAI_API_SPECS[target]
+                        kf = spec["key_field"]
+                        if "api_key" in body and body["api_key"] is not None:
+                            cfg[kf] = str(body["api_key"]).strip()
+                        if kf in body and body[kf] is not None:
+                            cfg[kf] = str(body[kf]).strip()
+                        if target == "custom":
+                            if "base_url" in body and body["base_url"] is not None:
+                                cfg["custom_base_url"] = str(body["base_url"]).strip()
+                            if "custom_base_url" in body and body["custom_base_url"] is not None:
+                                cfg["custom_base_url"] = str(body["custom_base_url"]).strip()
+                        profile = probe_api_model_thinking_profile(
+                            target,
+                            model,
+                            cfg,
+                            force_refresh=force_refresh,
+                            timeout_sec=12,
+                        )
+                        self._send_json({"ok": True, "target": target, "model": model, "profile": profile})
                         return
 
                     if path in ("/api/deepseek/status", "/api/provider/status"):
@@ -1076,6 +1226,65 @@ class NeoAppServer:
                         self._send_json({"ok": True, "config": saved, "item": summary})
                         return
 
+                    # ==================== 独立考试悬浮窗插件桥接 ====================
+                    if path == "/api/exam_overlay/solve":
+                        image_b64 = str(body.get("image_b64") or "")
+                        raw_nodes = body.get("nodes")
+                        if raw_nodes is None:
+                            nodes: list[dict[str, Any]] = []
+                        elif isinstance(raw_nodes, list):
+                            nodes = [n for n in raw_nodes if isinstance(n, dict)]
+                        else:
+                            self._send_json({"ok": False, "error": "nodes 必须为数组"}, status=400)
+                            return
+                        mode = str(body.get("mode") or "single").strip() or "single"
+                        cfg = load_config()
+                        try:
+                            res = solve_exam_overlay(image_b64, nodes, mode, cfg)
+                        except Exception as solve_err:
+                            event_bus.emit_log(f"[考试悬浮窗] 识图推理失败: {solve_err}", level="error")
+                            self._send_json({"ok": False, "error": str(solve_err)})
+                            return
+                        qtype = str(res.get("question_type") or "题目")
+                        summary = str(res.get("summary") or "").strip()
+                        act_cnt = len(res.get("actions") or [])
+                        event_bus.emit_log(
+                            f"[考试悬浮窗] {qtype} | {summary or '已生成操作'}（actions={act_cnt}, last={bool(res.get('is_last_question'))}）"
+                        )
+                        self._send_json(res)
+                        return
+
+                    if path == "/api/exam_overlay/telemetry":
+                        error_text = str(
+                            body.get("errorText") or body.get("error_text") or body.get("error") or ""
+                        ).strip()
+                        status_text = str(
+                            body.get("statusText") or body.get("status_text") or body.get("message") or ""
+                        ).strip()
+                        last_summary = str(
+                            body.get("lastSummary") or body.get("last_summary") or body.get("summary") or ""
+                        ).strip()
+                        solved_count = body.get("solvedCount", body.get("solved_count"))
+                        auto_mode = body.get("autoMode", body.get("auto_mode"))
+                        parts: list[str] = []
+                        if auto_mode is not None:
+                            parts.append("自动模式" if auto_mode else "单题模式")
+                        if status_text:
+                            parts.append(status_text)
+                        if solved_count is not None:
+                            parts.append(f"已完成={solved_count}")
+                        if last_summary:
+                            parts.append(last_summary)
+                        if error_text:
+                            parts.append(f"错误: {error_text}")
+                        level = str(body.get("level") or ("error" if error_text else "info")).strip().lower()
+                        if level not in ("info", "warning", "error"):
+                            level = "info"
+                        msg = " | ".join(parts) if parts else "插件状态同步"
+                        event_bus.emit_log(f"[考试插件] {msg}", level=level)
+                        self._send_json({"ok": True})
+                        return
+
                     self._send_json({"ok": False, "error": f"未知接口: {path}"}, status=404)
                 except Exception as e:
                     self._send_json({"ok": False, "error": str(e)}, status=500)
@@ -1198,9 +1407,14 @@ class NeoAppServer:
         self.port = self._httpd.server_address[1]
         self._thread = threading.Thread(target=self._httpd.serve_forever, daemon=True)
         self._thread.start()
+        try:
+            agy_daemon.sync_with_config(load_config())
+        except Exception:
+            pass
         return self.url
 
     def stop(self) -> None:
+        agy_daemon.stop()
         cli_auth_manager.stop()
         if self._httpd:
             try:

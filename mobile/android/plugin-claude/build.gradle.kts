@@ -4,12 +4,15 @@ plugins {
     id("com.android.application")
 }
 
+val repoRootDir = rootProject.projectDir.parentFile.parentFile
 val mobileDir = rootProject.projectDir.parentFile
 val fetchCliScript = mobileDir.resolve("scripts/fetch_linux_arm64_clis.py")
 val pluginJniDir = file("src/main/jniLibs/arm64-v8a")
 
 fun resolveHostPythonExe(): String {
     val isWin = System.getProperty("os.name").lowercase().contains("win")
+    val bundled = repoRootDir.resolve(if (isWin) "runtime/python.exe" else "runtime/bin/python3")
+    if (bundled.isFile) return bundled.absolutePath
     val pathEnv = System.getenv("PATH") ?: ""
     val pathDirs = pathEnv.split(File.pathSeparator).filter { it.isNotBlank() }.map { File(it) }
     val names = if (isWin) listOf("python.exe", "python3.exe", "py.exe") else listOf("python3", "python")
@@ -54,7 +57,7 @@ android {
     compileSdk = 37
 
     defaultConfig {
-        applicationId = "com.xxtcracked.mobile.plugin.claude"
+        applicationId = "com.XxtAssistant.mobile.plugin.claude"
         minSdk = 26
         targetSdk = 37
         versionCode = 1
@@ -65,9 +68,31 @@ android {
         }
     }
 
+    val persistentPluginKeystore = rootProject.file("app/plugin_signer.p12")
+
+    signingConfigs {
+        if (persistentPluginKeystore.isFile) {
+            create("pluginSigner") {
+                storeFile = persistentPluginKeystore
+                storeType = "PKCS12"
+                storePassword = "neoPlugin2026"
+                keyAlias = "neoplugin"
+                keyPassword = "neoPlugin2026"
+            }
+        }
+    }
+
     buildTypes {
+        debug {
+            if (persistentPluginKeystore.isFile) {
+                signingConfig = signingConfigs.getByName("pluginSigner")
+            }
+        }
         release {
             isMinifyEnabled = false
+            if (persistentPluginKeystore.isFile) {
+                signingConfig = signingConfigs.getByName("pluginSigner")
+            }
         }
     }
 

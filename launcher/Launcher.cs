@@ -61,6 +61,7 @@ namespace StudyStudioNeoLauncher
                 };
                 psi.EnvironmentVariables["PYTHONUTF8"] = "1";
                 psi.EnvironmentVariables["PYTHONDONTWRITEBYTECODE"] = "1";
+                psi.EnvironmentVariables["COMPLUS_LoadFromRemoteSources"] = "1";
 
                 Process.Start(psi);
                 return 0;

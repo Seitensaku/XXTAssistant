@@ -15,6 +15,7 @@ import androidx.compose.animation.shrinkHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -30,11 +31,13 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Computer
 import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.MoreVert
+import androidx.compose.material.icons.rounded.Quiz
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Smartphone
 import androidx.compose.material.icons.rounded.ZoomIn
@@ -95,6 +98,7 @@ import com.xxtcracked.neo.R
 import com.xxtcracked.neo.runtime.AndroidCameraQrManager
 import com.xxtcracked.neo.runtime.CliPluginManager
 import com.xxtcracked.neo.runtime.DebugLogExporter
+import com.xxtcracked.neo.runtime.ExamPluginLauncher
 import com.xxtcracked.neo.runtime.PythonBackendManager
 import com.xxtcracked.neo.ui.components.AppTab
 import com.xxtcracked.neo.ui.components.BingMapPickerSheet
@@ -130,7 +134,6 @@ fun XxtCrackedScreen(
     onRequestLocationPermission: () -> Unit,
     onMoveToBackground: () -> Unit,
     onRegisterGhostPillHandler: (bounds: Rect?, onDoubleTap: () -> Unit) -> Unit,
-    onPickLocalPluginApk: (target: String) -> Unit,
 ) {
     val context = LocalContext.current
     val uiUrl by PythonBackendManager.uiUrl.collectAsState()
@@ -141,6 +144,7 @@ fun XxtCrackedScreen(
     val initError by PythonBackendManager.initError.collectAsState()
     val onboardingFullscreen by PythonBackendManager.onboardingFullscreen.collectAsState()
     val webModalOpen by PythonBackendManager.webModalOpen.collectAsState()
+    val webSubViewOpen by PythonBackendManager.webSubViewOpen.collectAsState()
     val pluginDialogTarget by CliPluginManager.installDialogTarget.collectAsState()
     val cameraQrState by AndroidCameraQrManager.uiState.collectAsState()
     val browserModeFlow = remember { PythonBackendManager.chaoxingController?.browserMode }
@@ -153,8 +157,15 @@ fun XxtCrackedScreen(
 
     LaunchedEffect(Unit) {
         CliPluginManager.refreshAll(context)
+        ExamPluginLauncher.refresh(context)
         CliPluginManager.toastEvents.collect { msg ->
             snackbarHostState.showSnackbar(msg)
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        PythonBackendManager.windowFocusEvents.collect {
+            ExamPluginLauncher.refresh(context)
         }
     }
 
@@ -190,6 +201,9 @@ fun XxtCrackedScreen(
             }
             activeTabKey = tab.key
         } else if (activeTabKey != tab.key) {
+            if (activeTab == AppTab.SETTINGS) {
+                PythonBackendManager.setWebSubViewOpen(false)
+            }
             activeTabKey = tab.key
             studyConsoleExpanded = false
         }
@@ -255,6 +269,9 @@ fun XxtCrackedScreen(
             onboardingFullscreen || webModalOpen -> Unit
             activeTab == AppTab.STUDY && studyConsoleExpanded -> {
                 studyConsoleExpanded = false
+            }
+            activeTab == AppTab.SETTINGS && webSubViewOpen -> {
+                PythonBackendManager.requestCloseWebSubView()
             }
             activeTab != AppTab.STUDY -> {
                 selectTab(AppTab.STUDY)
@@ -366,6 +383,7 @@ fun XxtCrackedScreen(
             },
             title = {
                 val titleText = when {
+                    activeTab == AppTab.SETTINGS && webSubViewOpen -> "AI 引擎设置"
                     activeTab != AppTab.STUDY -> activeTab.label
                     v2Route is StudyV2Route.CourseDetail -> v2Route.course.name
                     v2Route is StudyV2Route.WebPage -> v2Route.title
@@ -749,7 +767,6 @@ fun XxtCrackedScreen(
     pluginDialogTarget?.let { target ->
         CliPluginInstallDialog(
             target = target,
-            onPickLocalApk = onPickLocalPluginApk,
             onDismiss = { CliPluginManager.dismissInstallDialog() },
         )
     }

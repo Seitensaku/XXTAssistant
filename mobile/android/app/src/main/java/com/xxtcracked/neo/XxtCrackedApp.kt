@@ -23,7 +23,7 @@ class XxtCrackedApp : Application() {
         installCrashLogger()
         com.xxtcracked.neo.runtime.DebugLogExporter.initRealtimeDiagLog(this)
         dumpHistoricalExitReasons()
-        com.xxtcracked.neo.runtime.DebugLogExporter.recordAppEvent("App", "xxtcracked App.onCreate started")
+        com.xxtcracked.neo.runtime.DebugLogExporter.recordAppEvent("App", "XxtAssistant App.onCreate started")
         runCatching {
             if (!Python.isStarted()) {
                 Python.start(AndroidPlatform(this))
@@ -83,7 +83,7 @@ class XxtCrackedApp : Application() {
                 append(sw.toString())
             }
             com.xxtcracked.neo.runtime.DebugLogExporter.recordBlock(this, "Crash/$tag", body)
-            Log.e("xxtcrackedCrash", body)
+            Log.e("XxtAssistantCrash", body)
         }
     }
 

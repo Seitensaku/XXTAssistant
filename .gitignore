@@ -2,7 +2,12 @@
 /config.json
 /data/
 /GITHUB_HANDOFF.md
+/*_HANDOFF.md
+/debug.log
+/.msi_tmp/
 mobile/android/local.properties
+mobile/android/keystore.properties
+keystore.properties
 *.p12
 *.jks
 *.keystore
@@ -28,13 +33,14 @@ __pycache__/
 .venv/
 venv/
 mobile/release/
+mobile/debug/
 mobile/android/.gradle/
 mobile/android/.idea/
 mobile/android/build/
 mobile/android/**/build/
 mobile/android/**/release/
 mobile/android/**/jniLibs/
-mobile/android/app/src/main/assets/glibc_soname_map.json
+mobile/android/**/src/main/assets/glibc_soname_map.json
 
 # --- macOS & Xcode ---
 .DS_Store

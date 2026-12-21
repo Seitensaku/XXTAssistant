@@ -86,11 +86,11 @@ object Material3WebInjector {
               --dur-entrance: 320ms !important;
             }
 
-            /* Hide Windows-only appearance/wallpaper cards on Android; reveal Android-exclusive style card */
-            #appearanceCard, #wallpaperCard {
+            /* Hide Windows-only appearance/wallpaper cards on Android; reveal Android-exclusive style & exam cards */
+            #appearanceCard, #wallpaperCard, #aiSettingsSubViewHead {
               display: none !important;
             }
-            #androidThemeCard {
+            #androidThemeCard, #examSettingsDivider, #androidExamPluginCard {
               display: block !important;
             }
             ${if (uiStyle == AndroidUiStyle.OLED || uiStyle == AndroidUiStyle.MIUIX) """
@@ -156,9 +156,23 @@ object Material3WebInjector {
             .tab-panel.active {
               animation: neoM3TabFade 170ms cubic-bezier(0.05, 0.7, 0.1, 1.0) both !important;
             }
-            .tab-panel.active > * {
+            .tab-panel.active > *:not(.subview-anim-enter):not(.subview-anim-back) {
               animation: none !important;
               animation-delay: 0ms !important;
+            }
+            @keyframes neoSubViewEnter {
+              from { opacity: 0; transform: translateX(24px) scale(0.985); }
+              to { opacity: 1; transform: translateX(0) scale(1); }
+            }
+            @keyframes neoSubViewBack {
+              from { opacity: 0; transform: translateX(-18px); }
+              to { opacity: 1; transform: translateX(0); }
+            }
+            .tab-panel.active > .subview-anim-enter {
+              animation: neoSubViewEnter 260ms cubic-bezier(0.05, 0.7, 0.1, 1.0) both !important;
+            }
+            .tab-panel.active > .subview-anim-back {
+              animation: neoSubViewBack 220ms cubic-bezier(0.05, 0.7, 0.1, 1.0) both !important;
             }
             .card {
               background: ${colorScheme.surfaceContainer.hex()} !important;
@@ -1222,6 +1236,9 @@ object Material3WebInjector {
                 });
                 if (typeof window.__neoCloseSignHistoryDetail === 'function') {
                   window.__neoCloseSignHistoryDetail();
+                }
+                if (typeof window.__neoCloseAiSettingsSubView === 'function') {
+                  window.__neoCloseAiSettingsSubView();
                 }
                 var btn = document.querySelector('.tab-btn[data-tab="$safeKey"]');
                 if (btn) {

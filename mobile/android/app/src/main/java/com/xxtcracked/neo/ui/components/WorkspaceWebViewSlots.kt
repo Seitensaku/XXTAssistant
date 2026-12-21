@@ -32,6 +32,8 @@ import com.xxtcracked.neo.runtime.AndroidScreenShareManager
 import com.xxtcracked.neo.runtime.CliPluginManager
 import com.xxtcracked.neo.runtime.CliPluginUiState
 import com.xxtcracked.neo.runtime.DebugLogExporter
+import com.xxtcracked.neo.runtime.ExamPluginLauncher
+import com.xxtcracked.neo.runtime.ExamPluginStatus
 import com.xxtcracked.neo.runtime.PythonBackendManager
 import com.xxtcracked.neo.service.LiveUpdateState
 import com.xxtcracked.neo.ui.theme.Material3WebInjector
@@ -173,6 +175,13 @@ private class AndroidDebugLogJsBridge(
     }
 }
 
+private class AndroidSubViewBridge {
+    @JavascriptInterface
+    fun setAiSettingsOpen(open: Boolean) {
+        PythonBackendManager.setWebSubViewOpen(open)
+    }
+}
+
 private class AndroidAuthClipboardJsBridge(
     private val context: Context,
 ) {
@@ -264,6 +273,34 @@ private class AndroidThemeJsBridge(
     }
 }
 
+private class AndroidExamPluginJsBridge(
+    private val context: Context,
+) {
+    @JavascriptInterface
+    fun getStatusJson(): String = ExamPluginLauncher.getStatusJson(context)
+
+    @JavascriptInterface
+    fun installPlugin() {
+        ExamPluginLauncher.installBundledExamPlugin(context)
+    }
+
+    @JavascriptInterface
+    fun uninstallPlugin() {
+        ExamPluginLauncher.uninstall(context)
+    }
+
+    @JavascriptInterface
+    fun openPluginConfig() {
+        ExamPluginLauncher.launchPluginConfig(context)
+    }
+}
+
+private fun serializeExamPluginStatus(st: ExamPluginStatus): String = JSONObject().apply {
+    put("installed", st.installed)
+    put("versionName", st.versionName)
+    put("versionCode", st.versionCode)
+}.toString()
+
 private fun serializeCliPluginStates(states: Map<String, CliPluginUiState>): String {
     val root = JSONObject()
     for ((key, st) in states) {
@@ -306,6 +343,9 @@ fun ControlPanelWebViewSlot(
     val pluginStates by CliPluginManager.states.collectAsState()
     val pluginStatesJson = remember(pluginStates) { serializeCliPluginStates(pluginStates) }
     val latestPluginStatesJson by rememberUpdatedState(pluginStatesJson)
+    val examPluginStatus by ExamPluginLauncher.status.collectAsState()
+    val examPluginStatusJson = remember(examPluginStatus) { serializeExamPluginStatus(examPluginStatus) }
+    val latestExamPluginStatusJson by rememberUpdatedState(examPluginStatusJson)
 
     LaunchedEffect(m3SkinJs) {
         val wv = webViewRef ?: return@LaunchedEffect
@@ -320,13 +360,33 @@ fun ControlPanelWebViewSlot(
         )
     }
 
+    LaunchedEffect(examPluginStatusJson) {
+        val wv = webViewRef ?: return@LaunchedEffect
+        wv.evaluateJavascript(
+            "window.__neoAndroidRefreshExamPlugin && window.__neoAndroidRefreshExamPlugin(${JSONObject.quote(examPluginStatusJson)});",
+            null,
+        )
+    }
+
     LaunchedEffect(targetWebTab, interactive) {
         val wv = webViewRef ?: return@LaunchedEffect
         val tab = targetWebTab
+        if (tab != "settings") {
+            PythonBackendManager.setWebSubViewOpen(false)
+        }
         wv.evaluateJavascript(Material3WebInjector.buildSwitchTabJs(tab)) {
             wv.postDelayed({
                 if (latestTargetTab == tab) latestOnTabReady?.invoke(tab)
             }, 36L)
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        PythonBackendManager.webSubViewCloseEvents.collect {
+            webViewRef?.evaluateJavascript(
+                "window.__neoCloseAiSettingsSubView && window.__neoCloseAiSettingsSubView();",
+                null,
+            )
         }
     }
 
@@ -436,6 +496,14 @@ fun ControlPanelWebViewSlot(
                     AndroidThemeJsBridge(ctx.applicationContext),
                     "AndroidThemeBridge",
                 )
+                addJavascriptInterface(
+                    AndroidExamPluginJsBridge(ctx.applicationContext),
+                    "AndroidExamPluginBridge",
+                )
+                addJavascriptInterface(
+                    AndroidSubViewBridge(),
+                    "AndroidSubViewBridge",
+                )
                 layoutParams = ViewGroup.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,
                     ViewGroup.LayoutParams.MATCH_PARENT,
@@ -525,6 +593,10 @@ fun ControlPanelWebViewSlot(
                         }
                         view.evaluateJavascript(
                             "window.__neoAndroidRefreshPlugins && window.__neoAndroidRefreshPlugins(${JSONObject.quote(latestPluginStatesJson)});",
+                            null,
+                        )
+                        view.evaluateJavascript(
+                            "window.__neoAndroidRefreshExamPlugin && window.__neoAndroidRefreshExamPlugin(${JSONObject.quote(latestExamPluginStatusJson)});",
                             null,
                         )
                         view.postDelayed({

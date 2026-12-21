@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">XXT考试助手</string>
+    <string name="setup_title">XXT考试助手</string>
+    <string name="accessibility_service_label">XXT考试助手无障碍服务</string>
+    <string name="accessibility_service_description">仅用于读取学习通答题页面结构并代为点击选项与翻页，绝不自动点击交卷按钮。</string>
+    <string name="capture_channel_name">考试辅助屏幕采集</string>
+    <string name="capture_channel_desc">仅在点击识别时截取当前题目画面用于 AI 识题，不录制音频或后台常驻录像</string>
+    <string name="capture_notif_title">考试辅助屏幕共享已就绪</string>
+    <string name="capture_notif_text">点击悬浮球即可识别当前学习通题目，可随时停止共享</string>
+    <string name="capture_notif_stop">停止</string>
+</resources>

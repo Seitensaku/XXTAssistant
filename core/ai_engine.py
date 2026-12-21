@@ -13,21 +13,31 @@ import math
 import os
 import re
 import subprocess
+import threading
 import time
 import urllib.error
 import urllib.request
 from pathlib import Path
 from typing import Any, Callable
 
+from . import cli_manager
 from .cli_manager import hidden_subprocess_kwargs, invoke_cli_prompt, resolve_cli_binary
 from .config import (
+    AGY_EFFORT_LABELS,
     DEEPSEEK_PRESET_MODELS,
     DOUBAO_PRESET_MODELS,
     KIMI_PRESET_MODELS,
+    load_codex_models,
+    parse_claude_models_payload,
+    parse_codex_models_payload,
     QWEN_PRESET_MODELS,
+    save_agy_models_snapshot,
+    save_claude_models_snapshot,
+    save_codex_models_snapshot,
+    set_cached_agy_models,
     ZHIPU_PRESET_MODELS,
 )
-from .paths import QUESTION_CACHE_FILE
+from .paths import API_THINKING_PROFILES_CACHE_FILE, QUESTION_CACHE_FILE
 
 OPENAI_API_SPECS: dict[str, dict[str, Any]] = {
     "deepseek": {
@@ -144,23 +154,674 @@ def _resolve_openai_api_urls(target: str, config: dict[str, Any]) -> tuple[str, 
     return f"{raw_base}/chat/completions", f"{raw_base}/models"
 
 _NON_CHAT_MODEL_MARKERS = (
+    # Embedding / rerank
     "embedding",
+    "embed-",
+    "-embed",
+    "bge-",
+    "gte-",
     "rerank",
+    # Image / video generation & editing
+    "wanx",
+    "wan2",
+    "wan-",
+    "flux",
+    "stable-diffusion",
+    "sdxl",
+    "sd3",
+    "cogview",
+    "cogvideo",
+    "seedream",
+    "seedance",
+    "seededit",
+    "pixeldance",
+    "seaweed",
+    "jimeng",
+    "high-aes",
+    "dall-e",
+    "sora",
+    "gpt-image",
+    "qwen-image",
+    "z-image",
+    "image-generation",
+    "text-to-image",
+    "img2img",
+    "wordart",
+    "liveportrait",
+    "animate",
+    "facechain",
+    "emoji",
+    "video-generation",
+    # Audio / speech / TTS / ASR / realtime
     "whisper",
     "tts",
     "asr",
     "paraformer",
     "cosyvoice",
     "sambert",
-    "wanx",
-    "cogview",
-    "cogvideo",
-    "seedream",
-    "seedance",
-    "image-generation",
-    "text-to-image",
+    "sensevoice",
+    "fun-asr",
+    "gummy",
+    "qwen-audio",
+    "qwen-tts",
+    "qwen-asr",
+    "qwen-voice",
+    "qwen-livetranslate",
+    "seed-asr",
+    "seed-tts",
+    "glm-4-voice",
+    "glm-asr",
+    "glm-realtime",
+    "doubao-realtime",
+    "gpt-audio",
+    "gpt-realtime",
+    "realtime",
+    "transcribe",
+    "speech",
     "audio-only",
+    # Non-general utility / domain
+    "moderation",
+    "qwen-mt",
+    "qwen-ocr",
+    "qwen-character",
+    "farui",
+    "tongyi-intent",
+    "ocr",
 )
+
+_NON_CHAT_MODEL_WORD_RE = re.compile(
+    r"(?:^|[-_/.:])(?:babbage|davinci|curie|ada)(?:$|[-_/.:\d])",
+    re.IGNORECASE,
+)
+
+_NON_CHAT_META_TYPES = (
+    "embedding",
+    "rerank",
+    "image",
+    "video",
+    "audio",
+    "tts",
+    "asr",
+    "speech",
+    "realtime",
+    "moderation",
+    "ocr",
+    "translation",
+)
+
+_EFFORT_DISPLAY_LABELS = {
+    "none": "关闭思考",
+    "off": "关闭思考 (Off)",
+    "enabled": "开启思考",
+    "minimal": "极低 (Minimal)",
+    "low": "低 (Low)",
+    "medium": "中 (Medium)",
+    "high": "高 (High)",
+    "xhigh": "极高 (XHigh)",
+    "max": "最高 (Max)",
+    "ultra": "极限 (Ultra)",
+}
+
+_CANONICAL_EFFORT_ORDER = (
+    "none",
+    "off",
+    "minimal",
+    "low",
+    "medium",
+    "high",
+    "xhigh",
+    "max",
+    "ultra",
+)
+_KNOWN_REASONING_EFFORTS = set(_CANONICAL_EFFORT_ORDER) | {"disabled"}
+
+_API_PROFILE_CACHE_LOCK = threading.Lock()
+_API_PROFILE_CACHE_MEM: dict[str, dict[str, Any]] | None = None
+_API_THINKING_PROFILE_TTL_SEC = 7 * 86400
+
+
+def _parse_metadata_thinking_profile(raw_item: dict[str, Any] | None) -> dict[str, Any] | None:
+    """Extract real thinking/effort capability from live /models metadata when available."""
+    if not isinstance(raw_item, dict):
+        return None
+
+    for key in (
+        "supported_reasoning_levels",
+        "supported_reasoning_efforts",
+        "supportedReasoningEfforts",
+        "reasoning_efforts",
+    ):
+        raw_levels = raw_item.get(key)
+        if isinstance(raw_levels, list) and raw_levels:
+            parsed: list[dict[str, str]] = []
+            seen: set[str] = set()
+            for entry in raw_levels:
+                val = (
+                    entry.get("effort")
+                    or entry.get("reasoningEffort")
+                    or entry.get("reasoning_effort")
+                    or entry.get("id")
+                    or ""
+                    if isinstance(entry, dict)
+                    else entry
+                )
+                val_s = str(val or "").strip().lower()
+                if val_s and val_s not in seen:
+                    seen.add(val_s)
+                    parsed.append({"value": val_s, "label": _EFFORT_DISPLAY_LABELS.get(val_s, val_s)})
+            if parsed:
+                default_val = "medium" if "medium" in seen else parsed[0]["value"]
+                return {
+                    "supported": True,
+                    "configurable": len(parsed) >= 2,
+                    "fixed_label": "" if len(parsed) >= 2 else parsed[0]["label"],
+                    "efforts": parsed if len(parsed) >= 2 else [],
+                    "default": default_val,
+                }
+
+    supported_params = raw_item.get("supported_parameters")
+    if isinstance(supported_params, list):
+        params_l = {str(p or "").strip().lower() for p in supported_params}
+        if not (params_l & {"reasoning", "reasoning_effort", "include_reasoning", "thinking"}):
+            return {
+                "supported": False,
+                "configurable": False,
+                "fixed_label": "",
+                "efforts": [],
+                "default": "",
+            }
+    return None
+
+
+def _profile_none(probed: bool = False, source: str = "heuristic") -> dict[str, Any]:
+    return {
+        "supported": False,
+        "configurable": False,
+        "fixed_label": "",
+        "efforts": [],
+        "default": "",
+        "param_mode": "none",
+        "probed": bool(probed),
+        "source": source,
+    }
+
+
+def _profile_fixed_on(
+    label: str = "固定开启思考",
+    param_mode: str = "fixed_on",
+    probed: bool = False,
+    source: str = "heuristic",
+) -> dict[str, Any]:
+    return {
+        "supported": True,
+        "configurable": False,
+        "fixed_label": label,
+        "efforts": [],
+        "default": "",
+        "param_mode": param_mode,
+        "probed": bool(probed),
+        "source": source,
+    }
+
+
+def _profile_toggle(
+    default: str = "none",
+    param_mode: str = "thinking_obj",
+    probed: bool = False,
+    source: str = "heuristic",
+) -> dict[str, Any]:
+    return {
+        "supported": True,
+        "configurable": True,
+        "fixed_label": "",
+        "efforts": [
+            {"value": "none", "label": "关闭思考"},
+            {"value": "enabled", "label": "开启思考"},
+        ],
+        "default": default,
+        "param_mode": param_mode,
+        "probed": bool(probed),
+        "source": source,
+    }
+
+
+def _profile_efforts(
+    levels: list[str],
+    default: str = "medium",
+    param_mode: str = "reasoning_effort",
+    probed: bool = False,
+    source: str = "heuristic",
+) -> dict[str, Any]:
+    efforts = [{"value": lv, "label": _EFFORT_DISPLAY_LABELS.get(lv, lv)} for lv in levels]
+    eff_default = default if default in levels else (levels[0] if levels else "")
+    return {
+        "supported": True,
+        "configurable": len(efforts) >= 2,
+        "fixed_label": "" if len(efforts) >= 2 else (efforts[0]["label"] if efforts else ""),
+        "efforts": efforts if len(efforts) >= 2 else [],
+        "default": eff_default,
+        "param_mode": param_mode,
+        "probed": bool(probed),
+        "source": source,
+    }
+
+
+def _extract_error_message_text(err_body: str) -> str:
+    text = (err_body or "").strip()
+    if not text:
+        return ""
+    try:
+        parsed = json.loads(text)
+    except Exception:
+        return text
+    if isinstance(parsed, dict):
+        err_obj = parsed.get("error")
+        if isinstance(err_obj, dict) and err_obj.get("message"):
+            return str(err_obj.get("message"))
+        if parsed.get("message"):
+            return str(parsed.get("message"))
+    return text
+
+
+def _parse_reasoning_effort_error(err_body: str) -> list[str]:
+    """Extract allowed reasoning_effort enum values from HTTP 400/422 error payloads."""
+    msg = _extract_error_message_text(err_body)
+    if not msg:
+        return []
+    low = msg.lower()
+    if "reasoning_effort" not in low and not ("unknown variant" in low and "__neo_probe__" in low):
+        return []
+
+    indicator = re.search(
+        r"(?:expected\s+one\s+of|must\s+be\s+one\s+of|must\s+be\s+in|one\s+of\s*:?|allowed\s+values?\s*:?|supported\s+values?\s*:?|valid\s+values?\s*:?)",
+        msg,
+        re.IGNORECASE,
+    )
+    if not indicator:
+        return []
+
+    tail = msg[indicator.end() :]
+    # Stop at common trailing metadata markers such as "at line 1" or "(request_id:"
+    stop = re.search(r"\bat\s+line\s+\d|\(request_id:", tail, re.IGNORECASE)
+    if stop:
+        tail = tail[: stop.start()]
+
+    raw_tokens = re.findall(r"[`'\"]\s*([a-zA-Z0-9_-]+)\s*[`'\"]", tail)
+    if not raw_tokens:
+        return []
+
+    seen: set[str] = set()
+    for tok in raw_tokens:
+        t = tok.strip().lower()
+        if t == "disabled":
+            t = "none"
+        if t in _KNOWN_REASONING_EFFORTS:
+            seen.add(t)
+
+    if not seen:
+        return []
+    if "none" in seen and "off" in seen:
+        seen.discard("off")
+
+    return [lv for lv in _CANONICAL_EFFORT_ORDER if lv in seen]
+
+
+def _load_api_profile_cache_unlocked() -> dict[str, dict[str, Any]]:
+    global _API_PROFILE_CACHE_MEM
+    if _API_PROFILE_CACHE_MEM is not None:
+        return _API_PROFILE_CACHE_MEM
+    data: dict[str, dict[str, Any]] = {}
+    try:
+        if API_THINKING_PROFILES_CACHE_FILE.is_file():
+            raw = json.loads(API_THINKING_PROFILES_CACHE_FILE.read_text(encoding="utf-8"))
+            if isinstance(raw, dict):
+                data = {
+                    str(k): v
+                    for k, v in raw.items()
+                    if isinstance(v, dict) and isinstance(v.get("profile"), dict)
+                }
+    except Exception:
+        data = {}
+    _API_PROFILE_CACHE_MEM = data
+    return _API_PROFILE_CACHE_MEM
+
+
+def _save_api_profile_cache_unlocked(cache: dict[str, dict[str, Any]]) -> None:
+    try:
+        API_THINKING_PROFILES_CACHE_FILE.parent.mkdir(parents=True, exist_ok=True)
+        tmp = API_THINKING_PROFILES_CACHE_FILE.with_suffix(".tmp")
+        tmp.write_text(json.dumps(cache, ensure_ascii=False, indent=2), encoding="utf-8")
+        tmp.replace(API_THINKING_PROFILES_CACHE_FILE)
+    except Exception:
+        pass
+
+
+def _api_profile_cache_key(target: str, chat_url: str, model_id: str) -> str:
+    return f"{(target or '').strip().lower()}|{(chat_url or '').strip().rstrip('/')}|{(model_id or '').strip()}"
+
+
+def get_cached_api_thinking_profile(target: str, chat_url: str, model_id: str) -> dict[str, Any] | None:
+    if not model_id or not chat_url:
+        return None
+    key = _api_profile_cache_key(target, chat_url, model_id)
+    now = time.time()
+    with _API_PROFILE_CACHE_LOCK:
+        cache = _load_api_profile_cache_unlocked()
+        entry = cache.get(key)
+        if not entry:
+            return None
+        ts = float(entry.get("ts") or 0)
+        if (now - ts) > _API_THINKING_PROFILE_TTL_SEC:
+            return None
+        profile = entry.get("profile")
+        if isinstance(profile, dict):
+            return dict(profile)
+    return None
+
+
+def save_cached_api_thinking_profile(
+    target: str,
+    chat_url: str,
+    model_id: str,
+    profile: dict[str, Any],
+) -> None:
+    if not model_id or not chat_url or not isinstance(profile, dict):
+        return
+    key = _api_profile_cache_key(target, chat_url, model_id)
+    with _API_PROFILE_CACHE_LOCK:
+        cache = _load_api_profile_cache_unlocked()
+        cache[key] = {"ts": time.time(), "profile": dict(profile)}
+        _save_api_profile_cache_unlocked(cache)
+
+
+def get_all_cached_api_profiles_by_target(config: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    """Return cached probed thinking profiles grouped by API target for current base URLs."""
+    now = time.time()
+    result: dict[str, dict[str, Any]] = {t: {} for t in OPENAI_API_SPECS}
+    target_urls: dict[str, str] = {}
+    for t in OPENAI_API_SPECS:
+        try:
+            chat_url, _ = _resolve_openai_api_urls(t, config)
+            target_urls[t] = chat_url.strip().rstrip("/")
+        except Exception:
+            target_urls[t] = ""
+
+    with _API_PROFILE_CACHE_LOCK:
+        cache = _load_api_profile_cache_unlocked()
+        for key, entry in cache.items():
+            parts = key.split("|", 2)
+            if len(parts) != 3:
+                continue
+            t, url, mid = parts
+            if t not in result or not mid:
+                continue
+            if not target_urls.get(t) or target_urls[t] != url:
+                continue
+            ts = float(entry.get("ts") or 0)
+            if (now - ts) > _API_THINKING_PROFILE_TTL_SEC:
+                continue
+            prof = entry.get("profile")
+            if isinstance(prof, dict):
+                result[t][mid] = dict(prof)
+    return result
+
+
+def _raw_probe_chat(
+    chat_url: str,
+    api_key: str,
+    payload: dict[str, Any],
+    timeout_sec: int = 10,
+) -> tuple[int, str]:
+    req = urllib.request.Request(
+        chat_url,
+        data=json.dumps(payload).encode("utf-8"),
+        headers={
+            "Content-Type": "application/json",
+            "Authorization": f"Bearer {api_key}",
+        },
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=timeout_sec) as resp:
+            return int(getattr(resp, "status", 200)), resp.read().decode("utf-8", errors="replace")
+    except urllib.error.HTTPError as e:
+        try:
+            body = e.read().decode("utf-8", errors="replace")
+        except Exception:
+            body = ""
+        return int(e.code), body
+    except Exception as e:
+        return -1, str(e)
+
+
+def _response_has_reasoning_content(body: str) -> bool:
+    try:
+        data = json.loads(body)
+    except Exception:
+        return False
+    choices = data.get("choices") if isinstance(data, dict) else None
+    if not isinstance(choices, list) or not choices:
+        return False
+    msg = choices[0].get("message") if isinstance(choices[0], dict) else None
+    if not isinstance(msg, dict):
+        return False
+    for k in ("reasoning_content", "reasoning"):
+        val = msg.get(k)
+        if isinstance(val, str) and val.strip():
+            return True
+    return False
+
+
+def _is_non_param_model_error(err_body: str) -> bool:
+    low = _extract_error_message_text(err_body).lower()
+    if any(
+        hint in low
+        for hint in (
+            "model_not_found",
+            "model not found",
+            "does not exist",
+            "access denied",
+            "insufficient_quota",
+            "quota",
+            "arrearage",
+            "rate limit",
+        )
+    ):
+        return True
+    return False
+
+
+def probe_api_model_thinking_profile(
+    target: str,
+    model_id: str,
+    config: dict[str, Any],
+    raw_item: dict[str, Any] | None = None,
+    force_refresh: bool = False,
+    timeout_sec: int = 10,
+) -> dict[str, Any]:
+    """Automatically probe real supported thinking depths for an OpenAI-compatible API model."""
+    t = (target or "").strip().lower()
+    mid = (model_id or "").strip()
+    if t not in OPENAI_API_SPECS or not mid:
+        return _profile_none()
+
+    spec = OPENAI_API_SPECS[t]
+    api_key = (config.get(spec["key_field"]) or "").strip()
+    if not api_key:
+        return get_api_model_thinking_profile(t, mid, raw_item)
+    try:
+        chat_url, _ = _resolve_openai_api_urls(t, config)
+    except Exception:
+        return get_api_model_thinking_profile(t, mid, raw_item)
+
+    if not force_refresh:
+        cached = get_cached_api_thinking_profile(t, chat_url, mid)
+        if cached is not None:
+            return cached
+
+    meta = _parse_metadata_thinking_profile(raw_item)
+    if meta is not None and meta.get("efforts"):
+        meta = {**meta, "param_mode": "reasoning_effort", "probed": True, "source": "metadata"}
+        save_cached_api_thinking_profile(t, chat_url, mid, meta)
+        return meta
+
+    base_payload: dict[str, Any] = {
+        "model": mid,
+        "messages": [{"role": "user", "content": "hi"}],
+        "max_tokens": 1,
+    }
+
+    # Step 1: Probe invalid reasoning_effort enum value
+    step1_payload = {**base_payload, "reasoning_effort": "__neo_probe__"}
+    code1, body1 = _raw_probe_chat(chat_url, api_key, step1_payload, timeout_sec=timeout_sec)
+
+    if code1 in (400, 422):
+        levels = _parse_reasoning_effort_error(body1)
+        if levels:
+            default_val = "medium" if "medium" in levels else ("low" if "low" in levels else levels[0])
+            prof = _profile_efforts(
+                levels,
+                default=default_val,
+                param_mode="reasoning_effort",
+                probed=True,
+                source="probe",
+            )
+            save_cached_api_thinking_profile(t, chat_url, mid, prof)
+            return prof
+        if _is_non_param_model_error(body1):
+            return get_api_model_thinking_profile(t, mid, raw_item)
+    elif code1 in (401, 403, 404, 429) or code1 >= 500 or code1 < 0:
+        return get_api_model_thinking_profile(t, mid, raw_item)
+
+    # Step 2: reasoning_effort was ignored (HTTP 200) or rejected as unsupported field (400/422)
+    step1_has_reasoning = (code1 == 200) and _response_has_reasoning_content(body1)
+    if t == "qwen" or "dashscope" in chat_url.lower():
+        toggle_mode = "enable_thinking"
+        enable_extra: dict[str, Any] = {"enable_thinking": True}
+        disable_extra: dict[str, Any] = {"enable_thinking": False}
+    else:
+        toggle_mode = "thinking_obj"
+        enable_extra = {"thinking": {"type": "enabled"}}
+        disable_extra = {"thinking": {"type": "disabled"}}
+
+    if step1_has_reasoning:
+        code2, body2 = _raw_probe_chat(chat_url, api_key, {**base_payload, **disable_extra}, timeout_sec=timeout_sec)
+        if code2 == 200 and not _response_has_reasoning_content(body2):
+            prof = _profile_toggle("none", param_mode=toggle_mode, probed=True, source="probe")
+            save_cached_api_thinking_profile(t, chat_url, mid, prof)
+            return prof
+        if code2 in (400, 422) or (code2 == 200 and _response_has_reasoning_content(body2)):
+            prof = _profile_fixed_on("固定开启思考", param_mode="fixed_on", probed=True, source="probe")
+            save_cached_api_thinking_profile(t, chat_url, mid, prof)
+            return prof
+        return get_api_model_thinking_profile(t, mid, raw_item)
+
+    code2, body2 = _raw_probe_chat(chat_url, api_key, {**base_payload, **enable_extra}, timeout_sec=timeout_sec)
+    if code2 == 200:
+        if _response_has_reasoning_content(body2):
+            if code1 != 200:
+                code3, body3 = _raw_probe_chat(
+                    chat_url, api_key, {**base_payload, **disable_extra}, timeout_sec=timeout_sec
+                )
+                if code3 in (400, 422) or (code3 == 200 and _response_has_reasoning_content(body3)):
+                    prof = _profile_fixed_on("固定开启思考", param_mode="fixed_on", probed=True, source="probe")
+                    save_cached_api_thinking_profile(t, chat_url, mid, prof)
+                    return prof
+            prof = _profile_toggle("none", param_mode=toggle_mode, probed=True, source="probe")
+            save_cached_api_thinking_profile(t, chat_url, mid, prof)
+            return prof
+        prof = _profile_none(probed=True, source="probe")
+        save_cached_api_thinking_profile(t, chat_url, mid, prof)
+        return prof
+    if code2 in (400, 422):
+        low2 = _extract_error_message_text(body2).lower()
+        if any(p in low2 for p in ("restricted to true", "must be enabled", "cannot be disabled")):
+            prof = _profile_fixed_on("固定开启思考", param_mode="fixed_on", probed=True, source="probe")
+        else:
+            prof = _profile_none(probed=True, source="probe")
+        save_cached_api_thinking_profile(t, chat_url, mid, prof)
+        return prof
+    return get_api_model_thinking_profile(t, mid, raw_item)
+
+
+def get_api_model_thinking_profile(
+    target: str,
+    model_id: str,
+    raw_item: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Return real documented thinking capability for an API model — never fabricate efforts."""
+    meta_profile = _parse_metadata_thinking_profile(raw_item)
+    if meta_profile is not None:
+        return meta_profile
+
+    t = (target or "").strip().lower()
+    m = (model_id or "").strip().lower()
+    if not m:
+        return _profile_none()
+
+    if t == "deepseek":
+        if "reasoner" in m:
+            return _profile_fixed_on()
+        if m == "deepseek-chat" or m.startswith(("deepseek-v3", "deepseek-v4", "deepseek-flash")):
+            return _profile_toggle("none")
+        return _profile_none()
+
+    if t == "qwen":
+        if m.startswith("qwq") or "-thinking" in m or m.endswith("thinking"):
+            return _profile_fixed_on()
+        if "-instruct" in m:
+            return _profile_none()
+        if m.startswith(("qwen3", "qwen-plus", "qwen-flash", "qwen-turbo")):
+            return _profile_toggle("none")
+        return _profile_none()
+
+    if t == "zhipu":
+        if m.startswith("glm-z1") or "-thinking" in m:
+            return _profile_fixed_on()
+        if m.startswith(("glm-4.5", "glm-4.6", "glm-4.7", "glm-5")):
+            return _profile_toggle("none")
+        return _profile_none()
+
+    if t == "doubao":
+        if "thinking" in m:
+            return _profile_fixed_on()
+        if m.startswith((
+            "doubao-seed-1-6",
+            "doubao-seed-1.6",
+            "doubao-seed-1-8",
+            "doubao-seed-1.8",
+            "doubao-seed-2",
+        )):
+            return _profile_efforts(["minimal", "low", "medium", "high"], default="medium")
+        return _profile_none()
+
+    if t == "kimi":
+        if "thinking" in m:
+            return _profile_fixed_on()
+        if m.startswith("kimi-k2.5"):
+            return _profile_toggle("none")
+        return _profile_none()
+
+    # custom (OpenAI-compatible)
+    if re.match(r"^(?:openai/)?(?:o1|o3|o4-mini)(?:$|[-_])", m):
+        return _profile_efforts(["low", "medium", "high"], default="medium")
+    if re.match(r"^(?:openai/)?gpt-5(?:$|[-_.])", m):
+        return _profile_efforts(["minimal", "low", "medium", "high"], default="medium")
+    if (
+        "reasoner" in m
+        or re.search(r"(?:^|/)qwq", m)
+        or "-thinking" in m
+        or re.search(r"(?:^|/)glm-z1", m)
+    ):
+        return _profile_fixed_on()
+    if (
+        re.search(r"(?:^|/)deepseek-chat", m)
+        or re.search(r"(?:^|/)glm-4\.[567]", m)
+        or re.search(r"(?:^|/)kimi-k2\.5", m)
+        or (re.search(r"(?:^|/)qwen3", m) and "-instruct" not in m)
+    ):
+        return _profile_toggle("none")
+    return _profile_none()
 
 
 def extract_json_object(content: str) -> dict[str, Any]:
@@ -358,6 +1019,10 @@ def _call_openai_api(
         raise ValueError(f"未配置 {disp} 模型名称，请先在【账号与 AI 设置】中填写模型 ID。")
     effort = (config.get(spec["effort_field"]) or "").strip().lower()
     thinking_mode = spec["thinking_mode"]
+    thinking_profile = (
+        get_cached_api_thinking_profile(target, chat_url, model)
+        or get_api_model_thinking_profile(target, model)
+    )
     allow_vision = bool(config.get("custom_vision", True)) if target == "custom" else True
     has_images = allow_vision and any(q.get("image_b64") or q.get("image") for q in questions)
 
@@ -369,47 +1034,43 @@ def _call_openai_api(
         }
         model_low = model.lower()
         is_thinking_on = False
-        if thinking_mode == "deepseek":
-            if effort == "none":
-                payload["reasoning_effort"] = "none"
+        param_mode = str(thinking_profile.get("param_mode") or "").strip().lower()
+        profile_efforts = [
+            str(e.get("value") or "").strip().lower()
+            for e in (thinking_profile.get("efforts") or [])
+            if isinstance(e, dict) and str(e.get("value") or "").strip()
+        ]
+        is_effort_list = param_mode == "reasoning_effort" or (
+            effort in _KNOWN_REASONING_EFFORTS
+            and bool(profile_efforts)
+            and any(v not in ("none", "enabled") for v in profile_efforts)
+        )
+        if not thinking_profile.get("supported"):
+            # Do not send thinking / reasoning_effort parameters to models that do not support them.
+            pass
+        elif not thinking_profile.get("configurable"):
+            # Always-on reasoning model (e.g., deepseek-reasoner / qwq / kimi-k2-thinking / glm-z1)
+            is_thinking_on = True
+        elif is_effort_list and profile_efforts:
+            eff = effort if effort in profile_efforts else (str(thinking_profile.get("default") or "").strip().lower() or profile_efforts[0])
+            if target == "doubao" and eff == "minimal":
                 payload["thinking"] = {"type": "disabled"}
-            elif effort in ("low", "medium", "high", "max"):
-                payload["reasoning_effort"] = effort
-                payload["thinking"] = {"type": "enabled"}
-                is_thinking_on = True
-            elif model_low == "deepseek-reasoner":
-                is_thinking_on = True
-        elif thinking_mode == "qwen":
+                payload["reasoning_effort"] = "minimal"
+                is_thinking_on = False
+            else:
+                payload["reasoning_effort"] = eff
+                is_thinking_on = eff not in ("none", "off", "disabled")
+        elif param_mode == "enable_thinking" or (not param_mode and thinking_mode == "qwen"):
             if effort == "none":
                 payload["enable_thinking"] = False
-            elif effort in ("low", "medium", "high", "max"):
+            elif effort in _KNOWN_REASONING_EFFORTS or effort == "enabled":
                 payload["enable_thinking"] = True
                 is_thinking_on = True
-            elif "qwq" in model_low or "thinking" in model_low:
-                is_thinking_on = True
-        elif thinking_mode == "doubao":
-            if effort == "none":
-                payload["thinking"] = {"type": "disabled"}
-            elif effort in ("low", "medium", "high", "max"):
-                payload["thinking"] = {"type": "enabled"}
-                if effort in ("low", "medium", "high"):
-                    payload["reasoning_effort"] = effort
-                is_thinking_on = True
-            elif "thinking" in model_low:
-                is_thinking_on = True
-        elif thinking_mode == "openai_compat":
-            # 开源 OpenAI 兼容规范：仅在明确启用思考深度时附带标准 reasoning_effort，关闭时不附带专有字段
-            if effort in ("low", "medium", "high", "max"):
-                payload["reasoning_effort"] = "high" if effort == "max" else effort
-                is_thinking_on = True
         else:
-            # zhipu / kimi 等 OpenAI 兼容思考开关
             if effort == "none":
                 payload["thinking"] = {"type": "disabled"}
-            elif effort in ("low", "medium", "high", "max"):
+            elif effort in _KNOWN_REASONING_EFFORTS or effort == "enabled":
                 payload["thinking"] = {"type": "enabled"}
-                is_thinking_on = True
-            elif "thinking" in model_low or "z1" in model_low:
                 is_thinking_on = True
 
         if not is_thinking_on and "kimi-k2.5" not in model_low:
@@ -595,7 +1256,7 @@ def _is_heavy_thinking_config(config: dict[str, Any]) -> bool:
         spec = OPENAI_API_SPECS[api_target]
         model = (config.get(spec["model_field"]) or "").strip().lower()
         ef = (config.get(spec["effort_field"]) or "").strip().lower()
-        return ef in ("high", "max") or any(k in model for k in ("reasoner", "thinking", "qwq", "glm-z1"))
+        return ef in ("enabled", "high", "xhigh", "max") or any(k in model for k in ("reasoner", "thinking", "qwq", "glm-z1"))
     if provider in ("Antigravity (Gemini)", "Antigravity (agy)"):
         ef = (config.get("agy_effort") or "").strip().lower()
         m = (config.get("agy_model") or "").strip().lower()
@@ -1158,19 +1819,71 @@ def recognize_gesture_from_image(
     return seq
 
 
+def _is_non_language_model_item(item: dict[str, Any]) -> bool:
+    mid = str(item.get("id") or "").strip().lower()
+    if not mid:
+        return True
+    if any(bad in mid for bad in _NON_CHAT_MODEL_MARKERS):
+        return True
+    if _NON_CHAT_MODEL_WORD_RE.search(mid):
+        return True
+
+    # Check explicit metadata fields returned by some providers/gateways
+    for field in ("type", "task_type", "model_type", "domain", "endpoint"):
+        val = str(item.get(field) or "").strip().lower()
+        if val and any(bad in val for bad in _NON_CHAT_META_TYPES):
+            return True
+
+    out_mods = item.get("output_modalities")
+    if isinstance(out_mods, list) and out_mods:
+        mods_l = {str(x or "").strip().lower() for x in out_mods}
+        if "text" not in mods_l:
+            return True
+
+    arch = item.get("architecture")
+    if isinstance(arch, dict):
+        arch_out = arch.get("output_modalities")
+        if isinstance(arch_out, list) and arch_out:
+            mods_l = {str(x or "").strip().lower() for x in arch_out}
+            if "text" not in mods_l:
+                return True
+        modality_str = str(arch.get("modality") or "").strip().lower()
+        if "->" in modality_str:
+            out_part = modality_str.split("->", 1)[1]
+            if "text" not in out_part:
+                return True
+
+    return False
+
+
+def _filter_language_models(target: str, raw_items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Filter raw OpenAI-compatible /models items down to language/multimodal-chat models only."""
+    seen: set[str] = set()
+    kept: list[dict[str, Any]] = []
+    for item in raw_items or []:
+        if not isinstance(item, dict):
+            continue
+        mid = str(item.get("id") or "").strip()
+        if not mid or mid in seen:
+            continue
+        seen.add(mid)
+        if not _is_non_language_model_item(item):
+            kept.append(item)
+    kept.sort(key=lambda x: str(x.get("id") or "").strip().lower())
+    return kept
+
+
 def _filter_chat_model_ids(raw_ids: list[str]) -> list[str]:
-    cleaned = sorted({str(m or "").strip() for m in raw_ids if str(m or "").strip()})
-    chat_like = [
-        m for m in cleaned if not any(bad in m.lower() for bad in _NON_CHAT_MODEL_MARKERS)
-    ]
-    return chat_like or cleaned
+    items = _filter_language_models("", [{"id": str(m or "").strip()} for m in (raw_ids or [])])
+    return [str(it["id"]).strip() for it in items if it.get("id")]
 
 
-def _fetch_openai_api_models(target: str, config: dict[str, Any], timeout_sec: int = 15) -> tuple[list[str], bool]:
-    """Fetch models from an OpenAI-compatible API; falls back to chat probe + presets if /models is unavailable.
-
-    Returns (models, used_presets_fallback).
-    """
+def _fetch_openai_api_models_with_profiles(
+    target: str,
+    config: dict[str, Any],
+    timeout_sec: int = 15,
+) -> tuple[list[str], bool, dict[str, dict[str, Any]]]:
+    """Fetch language models and per-model thinking profiles from an OpenAI-compatible API."""
     spec = OPENAI_API_SPECS[target]
     disp = spec["display_name"]
     chat_url, models_url = _resolve_openai_api_urls(target, config)
@@ -1187,14 +1900,19 @@ def _fetch_openai_api_models(target: str, config: dict[str, Any], timeout_sec: i
         with urllib.request.urlopen(req, timeout=timeout_sec) as resp:
             data = json.loads(resp.read().decode("utf-8", errors="replace"))
         raw_list = data.get("data") if isinstance(data, dict) else data
-        ids = [
-            item.get("id", "").strip()
-            for item in (raw_list or [])
-            if isinstance(item, dict) and item.get("id")
-        ]
-        models = _filter_chat_model_ids(ids)
-        if models:
-            return models, False
+        raw_items = [item for item in (raw_list or []) if isinstance(item, dict) and item.get("id")]
+        filtered_items = _filter_language_models(target, raw_items)
+        if filtered_items:
+            models = [str(item["id"]).strip() for item in filtered_items]
+            profiles = {
+                str(item["id"]).strip(): get_api_model_thinking_profile(target, str(item["id"]).strip(), item)
+                for item in filtered_items
+            }
+            cached_profiles = get_all_cached_api_profiles_by_target(config).get(target, {})
+            for mid, cprof in cached_profiles.items():
+                if mid in profiles:
+                    profiles[mid] = cprof
+            return models, False, profiles
     except urllib.error.HTTPError as e:
         err_body = e.read().decode("utf-8", errors="replace")
         if e.code in (401, 403):
@@ -1214,10 +1932,181 @@ def _fetch_openai_api_models(target: str, config: dict[str, Any], timeout_sec: i
         presets = list(spec["presets"])
         if probe_model and probe_model not in presets:
             presets.insert(0, probe_model)
-        return presets, True
+        profiles = {m: get_api_model_thinking_profile(target, m) for m in presets}
+        return presets, True, profiles
     except urllib.error.HTTPError as e:
         err_body = e.read().decode("utf-8", errors="replace")
         raise RuntimeError(f"HTTP {e.code}: {err_body[:200]}") from e
+
+
+def _fetch_openai_api_models(target: str, config: dict[str, Any], timeout_sec: int = 15) -> tuple[list[str], bool]:
+    """Backward-compatible wrapper returning (models, used_presets_fallback)."""
+    models, used_fb, _profiles = _fetch_openai_api_models_with_profiles(target, config, timeout_sec=timeout_sec)
+    return models, used_fb
+
+
+CODEX_MODEL_CATALOG_TIMEOUT_SEC = 30
+
+
+def _run_codex_catalog_command(cmd: list[str], timeout_sec: int) -> str:
+    """Run `codex debug models` (without --bundled) so Codex refreshes its live catalog."""
+    try:
+        result = subprocess.run(
+            cmd,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=timeout_sec,
+            **hidden_subprocess_kwargs(),
+        )
+    except FileNotFoundError as e:
+        raise RuntimeError(f"未找到 Codex CLI: {cmd[0]}") from e
+    except PermissionError as e:
+        raise RuntimeError(f"无法执行 Codex CLI（{cmd[0]}）：{e}") from e
+    except subprocess.TimeoutExpired as e:
+        raise RuntimeError(
+            f"Codex 模型列表获取超时（{timeout_sec} 秒），请检查网络后重试。"
+        ) from e
+
+    stdout = (result.stdout or "").strip()
+    stderr = (result.stderr or "").strip()
+    if result.returncode != 0 and not stdout:
+        low = stderr.lower()
+        if any(
+            hint in low
+            for hint in (
+                "unrecognized subcommand",
+                "unknown subcommand",
+                "unexpected argument",
+                "unknown command",
+            )
+        ):
+            raise RuntimeError("当前 Codex CLI 版本过旧，不支持联网刷新模型列表，请先更新 Codex CLI。")
+        raise RuntimeError(
+            f"Codex 模型列表获取失败（退出码 {result.returncode}）：{stderr[:240] or '无错误详情'}"
+        )
+    return stdout
+
+
+def fetch_codex_models_online(
+    config: dict[str, Any],
+    command_runner: Callable[[list[str], int], str] | None = None,
+    timeout_sec: int = CODEX_MODEL_CATALOG_TIMEOUT_SEC,
+) -> list[dict[str, Any]]:
+    """Fetch the live Codex model catalog online and persist it for subsequent UI loads."""
+    bin_path = resolve_cli_binary(
+        config.get("codex_path", "codex"),
+        "Codex (ChatGPT)",
+        source=config.get("codex_source", "auto"),
+        target_hint="codex",
+    )
+    cmd = [bin_path, "debug", "models"]
+    try:
+        raw = (
+            command_runner(cmd, timeout_sec)
+            if command_runner is not None
+            else _run_codex_catalog_command(cmd, timeout_sec)
+        )
+    except subprocess.TimeoutExpired as e:
+        raise RuntimeError(
+            f"Codex 模型列表获取超时（{timeout_sec} 秒），请检查网络后重试。"
+        ) from e
+    except PermissionError as e:
+        raise RuntimeError(f"无法执行 Codex CLI（{bin_path}）：{e}") from e
+    except FileNotFoundError as e:
+        raise RuntimeError(f"未找到 Codex CLI: {bin_path}") from e
+
+    models = parse_codex_models_payload(raw, include_hidden=False)
+    if not models:
+        raise RuntimeError(
+            "Codex 返回的模型列表为空，请确认已登录 Codex 账号；"
+            "若仍为空，请更新 Codex CLI 后重试。"
+        )
+    save_codex_models_snapshot(models)
+    # Prefer the just-fetched catalog for this response even if the snapshot write failed.
+    return load_codex_models(prefetched_models=models)
+
+
+def _run_claude_initialize_command(cmd: list[str], timeout_sec: int, env: dict[str, str] | None = None) -> str:
+    """Spawn Claude CLI in stream-json mode and send a control_request initialize handshake."""
+    init_req = json.dumps(
+        {
+            "type": "control_request",
+            "request_id": "neo_init",
+            "request": {"subtype": "initialize"},
+        }
+    ) + "\n"
+    proc = subprocess.Popen(
+        cmd,
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        env=env,
+        **hidden_subprocess_kwargs(),
+    )
+    collected: list[str] = []
+    try:
+        if proc.stdin:
+            proc.stdin.write(init_req)
+            proc.stdin.flush()
+        deadline = time.time() + max(1, int(timeout_sec))
+        while time.time() < deadline:
+            if proc.stdout is None:
+                break
+            line = proc.stdout.readline()
+            if not line:
+                break
+            collected.append(line)
+            if "control_response" in line and ("neo_init" in line or "models" in line):
+                break
+        return "".join(collected)
+    finally:
+        try:
+            proc.terminate()
+            proc.wait(timeout=2)
+        except Exception:
+            try:
+                proc.kill()
+            except Exception:
+                pass
+
+
+def fetch_claude_models_online(
+    config: dict[str, Any],
+    command_runner: Callable[[list[str], int], str] | None = None,
+    timeout_sec: int = 20,
+) -> list[dict[str, Any]]:
+    """Fetch live Claude Code available models and supportedEffortLevels via stream-json initialize."""
+    bin_path = resolve_cli_binary(
+        config.get("claude_path", "claude"),
+        "Claude Code (Claude)",
+        source=config.get("claude_source", "auto"),
+        target_hint="claude",
+    )
+    cmd = [bin_path, "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose"]
+    try:
+        raw = (
+            command_runner(cmd, timeout_sec)
+            if command_runner is not None
+            else _run_claude_initialize_command(cmd, timeout_sec)
+        )
+    except subprocess.TimeoutExpired as e:
+        raise RuntimeError(f"Claude 模型列表获取超时（{timeout_sec} 秒），请检查网络后重试。") from e
+    except FileNotFoundError as e:
+        raise RuntimeError(f"未找到 Claude CLI: {bin_path}") from e
+    except PermissionError as e:
+        raise RuntimeError(f"无法执行 Claude CLI（{bin_path}）：{e}") from e
+
+    models = parse_claude_models_payload(raw)
+    if not models:
+        raise RuntimeError("未获取到 Claude 可用模型，请确认已登录账号并更新至新版 Claude Code CLI。")
+    save_claude_models_snapshot(models)
+    return models
 
 
 def fetch_available_models(target: str, config: dict[str, Any]) -> list[Any]:
@@ -1264,7 +2153,15 @@ def fetch_available_models(target: str, config: dict[str, Any]) -> list[Any]:
                 items.append((mid, label))
         if not items:
             raise RuntimeError("未解析到可用 agy 模型，请确认已登录 agy。")
+        set_cached_agy_models(items)
+        save_agy_models_snapshot(items)
         return items
+
+    if target == "codex":
+        return fetch_codex_models_online(config)
+
+    if target == "claude":
+        return fetch_claude_models_online(config)
 
     raise ValueError(f"不支持的模型拉取目标: {target}")
 
@@ -1327,7 +2224,7 @@ def check_api_provider_status(target: str, config: dict[str, Any], timeout_sec: 
             "recommended_model": "",
         }
     try:
-        models, used_fb = _fetch_openai_api_models(target, config, timeout_sec=timeout_sec)
+        models, used_fb, model_profiles = _fetch_openai_api_models_with_profiles(target, config, timeout_sec=timeout_sec)
     except RuntimeError as e:
         raw_msg = str(e)
         if "HTTP 401" in raw_msg or "HTTP 403" in raw_msg:
@@ -1340,6 +2237,7 @@ def check_api_provider_status(target: str, config: dict[str, Any], timeout_sec: 
             "connected": False,
             "message": msg,
             "models": [],
+            "model_profiles": {},
             "recommended_model": "",
         }
     except Exception as e:
@@ -1348,6 +2246,7 @@ def check_api_provider_status(target: str, config: dict[str, Any], timeout_sec: 
             "connected": False,
             "message": f"无法连接 {disp}：{e}",
             "models": [],
+            "model_profiles": {},
             "recommended_model": "",
         }
 
@@ -1355,8 +2254,9 @@ def check_api_provider_status(target: str, config: dict[str, Any], timeout_sec: 
         return {
             "ok": False,
             "connected": False,
-            "message": "连接成功但未返回可用模型列表",
+            "message": "连接成功但未返回可用语言模型列表",
             "models": [],
+            "model_profiles": {},
             "recommended_model": "",
         }
     rec = pick_preferred_api_model(
@@ -1365,16 +2265,30 @@ def check_api_provider_status(target: str, config: dict[str, Any], timeout_sec: 
         config.get(spec["model_field"], ""),
         prefer_flash=(target == "deepseek"),
     )
+    active_model = (config.get(spec["model_field"]) or "").strip() or rec
+    if active_model and active_model in models:
+        try:
+            probed = probe_api_model_thinking_profile(
+                target,
+                active_model,
+                config,
+                timeout_sec=min(timeout_sec, 10),
+            )
+            if isinstance(probed, dict):
+                model_profiles[active_model] = probed
+        except Exception:
+            pass
     msg = (
         f"连接正常 · 已载入 {len(models)} 个预设模型"
         if used_fb
-        else f"连接正常 · 已拉取 {len(models)} 个可用模型"
+        else f"连接正常 · 已拉取 {len(models)} 个可用语言模型"
     )
     return {
         "ok": True,
         "connected": True,
         "message": msg,
         "models": models,
+        "model_profiles": model_profiles,
         "recommended_model": rec,
     }
 
@@ -1382,3 +2296,159 @@ def check_api_provider_status(target: str, config: dict[str, Any], timeout_sec: 
 def check_deepseek_status(config: dict[str, Any], timeout_sec: int = 10) -> dict[str, Any]:
     """Verify DeepSeek API connectivity and fetch available models in one lightweight request."""
     return check_api_provider_status("deepseek", config, timeout_sec=timeout_sec)
+
+
+def _format_effort_label(effort: str, fixed_label: str = "") -> str:
+    ef = (effort or "").strip().lower()
+    if fixed_label:
+        return fixed_label
+    if not ef:
+        return "无（不支持调节）"
+    return _EFFORT_DISPLAY_LABELS.get(ef) or AGY_EFFORT_LABELS.get(ef) or ef
+
+
+_CLI_HEALTHY_STATUS_CACHE: dict[tuple[str, str, str], tuple[float, dict[str, Any]]] = {}
+_CLI_HEALTHY_CACHE_TTL_SEC = 30.0
+
+
+def get_active_ai_engine_status(config: dict[str, Any], timeout_sec: int = 15) -> dict[str, Any]:
+    """Return active AI provider, model, thinking depth, and real health status for the exam plugin."""
+    provider = (config.get("ai_provider") or "").strip() or "DeepSeek API"
+    api_target = PROVIDER_TO_API_TARGET.get(provider)
+
+    if api_target:
+        spec = OPENAI_API_SPECS[api_target]
+        model = (config.get(spec["model_field"]) or spec["default_model"]).strip()
+        effort = (config.get(spec["effort_field"]) or "").strip().lower()
+        cached_prof = None
+        try:
+            chat_url, _ = _resolve_openai_api_urls(api_target, config)
+            cached_prof = get_cached_api_thinking_profile(api_target, chat_url, model)
+        except Exception:
+            cached_prof = None
+        profile = cached_prof or get_api_model_thinking_profile(api_target, model)
+
+        def _fmt_api_effort(prof: dict[str, Any]) -> str:
+            if not prof.get("supported"):
+                return "无（不支持调节）"
+            if not prof.get("configurable"):
+                return str(prof.get("fixed_label") or "固定开启思考")
+            return _format_effort_label(effort or str(prof.get("default") or ""))
+
+        effort_label = _fmt_api_effort(profile)
+
+        api_key = (config.get(spec["key_field"]) or "").strip()
+        if not api_key:
+            return {
+                "ok": True,
+                "engine_ok": False,
+                "provider": provider,
+                "model": model,
+                "effort": effort,
+                "effort_label": effort_label,
+                "status_text": "异常 · 未配置 API Key",
+            }
+        if api_target == "custom":
+            if not (config.get("custom_base_url") or "").strip():
+                return {
+                    "ok": True,
+                    "engine_ok": False,
+                    "provider": provider,
+                    "model": model,
+                    "effort": effort,
+                    "effort_label": effort_label,
+                    "status_text": "异常 · 未配置自定义 API 地址",
+                }
+            if not model:
+                return {
+                    "ok": True,
+                    "engine_ok": False,
+                    "provider": provider,
+                    "model": "",
+                    "effort": effort,
+                    "effort_label": effort_label,
+                    "status_text": "异常 · 未配置模型名称",
+                }
+
+        st = check_api_provider_status(api_target, config, timeout_sec=timeout_sec)
+        engine_ok = bool(st.get("ok"))
+        if engine_ok:
+            probed_prof = (st.get("model_profiles") or {}).get(model)
+            if isinstance(probed_prof, dict):
+                effort_label = _fmt_api_effort(probed_prof)
+        status_text = "正常 · 已连接" if engine_ok else f"异常 · {st.get('message') or '连接失败'}"
+        return {
+            "ok": True,
+            "engine_ok": engine_ok,
+            "provider": provider,
+            "model": model,
+            "effort": effort,
+            "effort_label": effort_label,
+            "status_text": status_text,
+        }
+
+    cli_map = {
+        "Antigravity (Gemini)": "agy",
+        "Antigravity (agy)": "agy",
+        "Claude Code (Claude)": "claude",
+        "Claude Code (claude)": "claude",
+        "Codex (ChatGPT)": "codex",
+        "Codex (codex)": "codex",
+    }
+    cli_target = cli_map.get(provider)
+    if cli_target:
+        model = (config.get(f"{cli_target}_model") or "").strip()
+        effort = (config.get(f"{cli_target}_effort") or "").strip().lower()
+        effort_label = _format_effort_label(effort) if effort else "未获取"
+        cache_key = (
+            cli_target,
+            str(config.get(f"{cli_target}_source") or "auto").strip().lower(),
+            str(config.get(f"{cli_target}_path") or "").strip(),
+        )
+        now_ts = time.time()
+        cached = _CLI_HEALTHY_STATUS_CACHE.get(cache_key)
+        if cached and (now_ts - cached[0]) < _CLI_HEALTHY_CACHE_TTL_SEC:
+            return {
+                **cached[1],
+                "provider": provider,
+                "model": model,
+                "effort": effort,
+                "effort_label": effort_label,
+            }
+
+        hint = cli_manager.get_local_cli_auth_hint(cli_target, config)
+        st = cli_manager.check_cli_status(cli_target, config, timeout_sec=timeout_sec)
+        if st.get("ok"):
+            engine_ok = True
+            status_text = "正常 · 已登录授权"
+        elif st.get("timed_out") and st.get("installed", True) and hint.get("logged_in"):
+            engine_ok = True
+            status_text = "正常 · 已登录授权（本地凭据就绪）"
+        else:
+            engine_ok = False
+            status_text = f"异常 · {st.get('message') or '未登录授权'}"
+
+        result = {
+            "ok": True,
+            "engine_ok": engine_ok,
+            "provider": provider,
+            "model": model,
+            "effort": effort,
+            "effort_label": effort_label,
+            "status_text": status_text,
+        }
+        if engine_ok:
+            _CLI_HEALTHY_STATUS_CACHE[cache_key] = (now_ts, dict(result))
+        else:
+            _CLI_HEALTHY_STATUS_CACHE.pop(cache_key, None)
+        return result
+
+    return {
+        "ok": True,
+        "engine_ok": False,
+        "provider": provider,
+        "model": "",
+        "effort": "",
+        "effort_label": "未获取",
+        "status_text": f"异常 · 未知 AI 引擎: {provider}",
+    }

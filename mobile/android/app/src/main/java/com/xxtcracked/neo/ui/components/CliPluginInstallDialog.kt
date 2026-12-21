@@ -6,7 +6,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -21,13 +20,12 @@ import androidx.compose.ui.unit.dp
 import com.xxtcracked.neo.runtime.CliPluginManager
 
 /**
- * Fallback & configuration dialog when downloading a CLI plugin APK without a pre-configured URL:
- * lets the user either pick a local plugin APK directly from phone storage OR enter a direct/release URL.
+ * Configuration dialog for entering a CLI plugin download URL (e.g. GitHub Releases)
+ * and opening it in the system browser (zero in-app installer permission).
  */
 @Composable
 fun CliPluginInstallDialog(
     target: String,
-    onPickLocalApk: (target: String) -> Unit,
     onDismiss: () -> Unit,
 ) {
     val context = LocalContext.current
@@ -40,7 +38,7 @@ fun CliPluginInstallDialog(
         onDismissRequest = onDismiss,
         title = {
             Text(
-                text = "安装 ${spec.displayName} 插件",
+                text = "下载 ${spec.displayName} 插件",
                 style = MaterialTheme.typography.titleMedium,
             )
         },
@@ -50,23 +48,16 @@ fun CliPluginInstallDialog(
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 Text(
-                    text = "主软件已瘦身，CLI 组件以独立插件 APK（${spec.apkFileName}）形式按需安装。可从本机直接选择插件 APK，或填写下载地址在线下载安装。",
+                    text = "主软件不内嵌插件且不申请安装权限。请填写 ${spec.apkFileName} 的 GitHub Releases 下载地址，点击后将在系统浏览器中下载并安装。",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-
-                OutlinedButton(
-                    onClick = { onPickLocalApk(spec.target) },
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Text("从手机本地选择插件 APK 安装")
-                }
 
                 OutlinedTextField(
                     value = urlInput,
                     onValueChange = { urlInput = it },
                     label = { Text("插件下载地址（直链或发布目录基址）") },
-                    placeholder = { Text("https://.../releases/latest/download") },
+                    placeholder = { Text("https://github.com/.../releases/latest/download") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
                 )
@@ -82,10 +73,10 @@ fun CliPluginInstallDialog(
                     CliPluginManager.saveCustomUrl(context, spec.target, trimmed)
                     val resolved = CliPluginManager.getSavedUrlForTarget(context, spec.target)
                     onDismiss()
-                    CliPluginManager.startRemoteDownload(context, spec.target, resolved)
+                    CliPluginManager.openDownloadInBrowser(context, spec.target, resolved)
                 },
             ) {
-                Text("保存并下载")
+                Text("保存并在浏览器打开")
             }
         },
         dismissButton = {

@@ -224,6 +224,7 @@
 
       <!-- ==================== TAB 3: 账号与 AI 设置 ==================== -->
       <section id="tab-settings" class="tab-panel">
+        <div id="settingsMainView" class="settings-main-view">
         <!-- 学习通多账号管理 -->
         <div class="card">
           <div class="card-title-row">
@@ -243,7 +244,7 @@
               <span class="ai-card-title">添加新账号</span>
             </div>
             <div class="ai-card-right">
-              <span class="ai-card-summary" id="summaryAccountAdd">点击展开填写</span>
+              <span class="ai-card-summary acc-add-summary" id="summaryAccountAdd"><span class="acc-add-plus">+</span><span id="summaryAccountAddText">点击展开填写</span></span>
               <span class="ai-chevron">▸</span>
             </div>
           </button>
@@ -423,364 +424,83 @@
           </div></div>
         </div>
 
+        <div class="section-divider" id="examSettingsDivider" style="display:none">考试设置</div>
+
+        <!-- Android 专属考试插件折叠卡片（Windows 端隐藏，Android 端由原生注入器显示） -->
+        <div class="card ai-card collapsed" data-ai-card="exam-plugin" id="androidExamPluginCard" style="display:none">
+          <button type="button" class="ai-card-header" data-ai-toggle="exam-plugin" aria-expanded="false" aria-controls="androidExamPluginCardBody">
+            <div class="ai-card-title-wrap">
+              <span class="ai-card-title">考试插件</span>
+            </div>
+            <div class="ai-card-right">
+              <span class="ai-card-summary" id="summaryExamPlugin">检测中</span>
+              <span class="ai-chevron" aria-hidden="true">▸</span>
+            </div>
+          </button>
+          <div class="ai-card-collapse" id="androidExamPluginCardBody" inert><div class="ai-card-body">
+            <p id="examPluginHint" class="wp-hint" style="margin-top: 0; margin-bottom: 12px;">
+              为保持主应用权限纯净，官方学习通悬浮窗与无障碍自动答题由独立考试插件提供。
+            </p>
+            <div class="inline-row" id="examPluginActionsNotInstalled">
+              <button type="button" id="btnInstallExamPlugin" class="btn btn-sm btn-primary flex-1">安装插件</button>
+            </div>
+            <div class="inline-row hidden" id="examPluginActionsInstalled">
+              <button type="button" id="btnUninstallExamPlugin" class="btn btn-sm flex-1">卸载插件</button>
+              <button type="button" id="btnUpdateExamPlugin" class="btn btn-sm flex-1">更新插件</button>
+              <button type="button" id="btnConfigExamPlugin" class="btn btn-sm btn-primary flex-1">插件配置</button>
+            </div>
+          </div></div>
+        </div>
+
         <div class="section-divider">AI 引擎配置</div>
 
-        <!-- 1. DeepSeek API 折叠卡片 -->
-        <div class="card ai-card collapsed" data-ai-card="deepseek" id="aiCardDeepseek">
-          <button type="button" class="ai-card-header" data-ai-toggle="deepseek">
+        <!-- 选项 1：AI 引擎选择（当前正在使用的引擎 / 模型 / 思考深度，可折叠卡片） -->
+        <div class="card ai-card collapsed" data-ai-card="ai-select" id="aiCardSelect">
+          <button type="button" class="ai-card-header" data-ai-toggle="ai-select" aria-expanded="false" aria-controls="aiCardSelectBody">
             <div class="ai-card-title-wrap">
-              <span class="ai-card-title">DeepSeek API</span>
+              <span class="ai-card-title">AI 引擎选择</span>
             </div>
             <div class="ai-card-right">
-              <span class="ai-card-summary" id="summaryDeepseek">deepseek-chat</span>
-              <span class="ai-chevron">▸</span>
+              <span class="ai-card-summary" id="summaryAiSelect">加载中</span>
+              <span class="ai-chevron" aria-hidden="true">▸</span>
             </div>
           </button>
-          <div class="ai-card-collapse"><div class="ai-card-body">
+          <div class="ai-card-collapse" id="aiCardSelectBody"><div class="ai-card-body">
             <div class="form-row">
-              <label for="cfgDsKey">API Key</label>
-              <input id="cfgDsKey" class="input" type="text" autocomplete="off" placeholder="sk-...（输入后自动检测连接并拉取模型）" />
+              <label for="cfgActiveProviderSelect">当前引擎</label>
+              <select id="cfgActiveProviderSelect" class="input"></select>
             </div>
-            <div class="form-row">
-              <label for="cfgDsModel">模型版本</label>
+            <div class="form-row" id="rowActiveModel">
+              <label for="cfgActiveModel">选择模型</label>
               <div class="inline-row flex-1">
-                <select id="cfgDsModel" class="input flex-1"></select>
-                <button type="button" id="btnRefreshDs" class="btn btn-sm">刷新</button>
+                <select id="cfgActiveModel" class="input flex-1"></select>
+                <input id="cfgActiveModelInput" class="input flex-1 hidden" type="text" list="customModelDatalist" placeholder="输入模型 ID 或点刷新" autocomplete="off" />
+                <button type="button" id="btnRefreshActiveModel" class="btn btn-sm">刷新</button>
               </div>
             </div>
-            <div class="form-row">
-              <label for="cfgDsEffort">思考深度</label>
-              <select id="cfgDsEffort" class="input"></select>
+            <div class="form-row hidden" id="rowActiveEffort">
+              <label for="cfgActiveEffort">思考深度</label>
+              <select id="cfgActiveEffort" class="input"></select>
             </div>
-            <div id="statusDeepseek" class="status-text">未检测（填写 API Key 后将自动检测连接并拉取可用模型）</div>
-            <div class="inline-row">
-              <button type="button" id="btnCheckDeepseek" class="btn btn-sm flex-1">检测连接并拉取模型</button>
+            <div id="activeAiLoadingRow" class="auth-status-row hidden" style="margin-top:4px;">
+              <span class="spinner"></span>
+              <div id="activeAiLoadingText" class="meta-line">正在加载模型与配置...</div>
             </div>
+            <div id="activeAiHint" class="status-text hidden"></div>
           </div></div>
         </div>
 
-        <!-- 2. AGY CLI 折叠卡片 -->
-        <div class="card ai-card collapsed" data-ai-card="agy" id="aiCardAgy">
-          <button type="button" class="ai-card-header" data-ai-toggle="agy">
+        <!-- 选项 2：AI 引擎设置（点击进入独立子页面，管理全部 CLI 与 API 配置卡片） -->
+        <div class="card ai-card ai-nav-entry" id="aiCardSettingsEntry">
+          <button type="button" class="ai-card-header" id="btnOpenAiSettings">
             <div class="ai-card-title-wrap">
-              <span class="ai-card-title">Antigravity (Gemini)</span>
+              <span class="ai-card-title">AI 引擎设置</span>
             </div>
             <div class="ai-card-right">
-              <span class="ai-card-summary" id="summaryAgy">账号授权 CLI</span>
-              <span class="ai-chevron">▸</span>
+              <span class="ai-card-summary" id="summaryAiSettings">配置 CLI / API</span>
+              <span class="ai-chevron" aria-hidden="true">▸</span>
             </div>
           </button>
-          <!-- 内联下载进度条：即使卡片缩回也持续显示 -->
-          <div id="dlStripAgy" class="cli-dl-strip hidden">
-            <div class="cli-dl-row">
-              <span id="dlMsgAgy" class="cli-dl-msg">准备连接官方源...</span>
-              <button id="btnDlCancelAgy" class="btn btn-xs btn-danger" data-cli-cancel="agy">取消</button>
-              <button id="btnDlDismissAgy" class="btn btn-xs hidden" data-cli-dismiss="agy">关闭</button>
-            </div>
-            <div class="progress-track"><div id="dlBarAgy" class="progress-bar" style="width:0%"></div></div>
-          </div>
-          <div class="ai-card-collapse"><div class="ai-card-body">
-            <div class="form-row">
-              <label for="cfgAgySource">调用来源</label>
-              <select id="cfgAgySource" class="input"></select>
-            </div>
-            <div class="form-row hidden" id="rowAgyCustomPath">
-              <label for="cfgAgyPath">自定义路径</label>
-              <input id="cfgAgyPath" class="input" type="text" placeholder="填写 agy.exe 完整路径" />
-            </div>
-            <div class="form-row">
-              <label for="cfgAgyModel">选择模型</label>
-              <div class="inline-row flex-1">
-                <select id="cfgAgyModel" class="input flex-1"></select>
-                <button id="btnRefreshAgy" class="btn btn-sm">刷新</button>
-              </div>
-            </div>
-            <div class="form-row">
-              <label for="cfgAgyEffort">思考深度</label>
-              <select id="cfgAgyEffort" class="input"></select>
-            </div>
-            <div id="statusAgy" class="status-text">未检测（点击“登录授权”将自动打开内置浏览器登录）</div>
-            <div class="btn-grid">
-              <button class="btn btn-sm btn-primary" data-cli-auth="agy">登录授权</button>
-              <button class="btn btn-sm" data-cli-check="agy">检测状态</button>
-              <button class="btn btn-sm" data-cli-install="agy" id="btnInstallAgy">按需下载</button>
-              <button class="btn btn-sm" data-cli-uninstall="agy" id="btnUninstallAgy">卸载内置</button>
-            </div>
-          </div></div>
-        </div>
-
-        <!-- 3. CODEX CLI 折叠卡片 -->
-        <div class="card ai-card collapsed" data-ai-card="codex" id="aiCardCodex">
-          <button type="button" class="ai-card-header" data-ai-toggle="codex">
-            <div class="ai-card-title-wrap">
-              <span class="ai-card-title">Codex (ChatGPT)</span>
-            </div>
-            <div class="ai-card-right">
-              <span class="ai-card-summary" id="summaryCodex">账号授权 CLI</span>
-              <span class="ai-chevron">▸</span>
-            </div>
-          </button>
-          <div id="dlStripCodex" class="cli-dl-strip hidden">
-            <div class="cli-dl-row">
-              <span id="dlMsgCodex" class="cli-dl-msg">准备连接官方源...</span>
-              <button id="btnDlCancelCodex" class="btn btn-xs btn-danger" data-cli-cancel="codex">取消</button>
-              <button id="btnDlDismissCodex" class="btn btn-xs hidden" data-cli-dismiss="codex">关闭</button>
-            </div>
-            <div class="progress-track"><div id="dlBarCodex" class="progress-bar" style="width:0%"></div></div>
-          </div>
-          <div class="ai-card-collapse"><div class="ai-card-body">
-            <div class="form-row">
-              <label for="cfgCodexSource">调用来源</label>
-              <select id="cfgCodexSource" class="input"></select>
-            </div>
-            <div class="form-row hidden" id="rowCodexCustomPath">
-              <label for="cfgCodexPath">自定义路径</label>
-              <input id="cfgCodexPath" class="input" type="text" placeholder="填写 codex.exe 完整路径" />
-            </div>
-            <div class="form-row">
-              <label for="cfgCodexModel">选择模型</label>
-              <div class="inline-row flex-1">
-                <select id="cfgCodexModel" class="input flex-1"></select>
-                <button id="btnRefreshCodex" class="btn btn-sm">刷新</button>
-              </div>
-            </div>
-            <div class="form-row">
-              <label for="cfgCodexEffort">思考深度</label>
-              <select id="cfgCodexEffort" class="input"></select>
-            </div>
-            <div id="statusCodex" class="status-text">未检测（点击“登录授权”将自动打开内置浏览器登录）</div>
-            <div class="btn-grid">
-              <button class="btn btn-sm btn-primary" data-cli-auth="codex">登录授权</button>
-              <button class="btn btn-sm" data-cli-check="codex">检测状态</button>
-              <button class="btn btn-sm" data-cli-install="codex" id="btnInstallCodex">按需下载</button>
-              <button class="btn btn-sm" data-cli-uninstall="codex" id="btnUninstallCodex">卸载内置</button>
-            </div>
-          </div></div>
-        </div>
-
-        <!-- 4. 千问 API 折叠卡片 -->
-        <div class="card ai-card collapsed" data-ai-card="qwen" id="aiCardQwen">
-          <button type="button" class="ai-card-header" data-ai-toggle="qwen">
-            <div class="ai-card-title-wrap">
-              <span class="ai-card-title">千问 API</span>
-            </div>
-            <div class="ai-card-right">
-              <span class="ai-card-summary" id="summaryQwen">qwen-plus</span>
-              <span class="ai-chevron">▸</span>
-            </div>
-          </button>
-          <div class="ai-card-collapse"><div class="ai-card-body">
-            <div class="form-row">
-              <label for="cfgQwenKey">API Key</label>
-              <input id="cfgQwenKey" class="input" type="text" autocomplete="off" placeholder="sk-...（阿里云百炼 API Key，输入后自动检测）" />
-            </div>
-            <div class="form-row">
-              <label for="cfgQwenModel">模型版本</label>
-              <div class="inline-row flex-1">
-                <select id="cfgQwenModel" class="input flex-1"></select>
-                <button type="button" id="btnRefreshQwen" class="btn btn-sm">刷新</button>
-              </div>
-            </div>
-            <div class="form-row">
-              <label for="cfgQwenEffort">思考深度</label>
-              <select id="cfgQwenEffort" class="input"></select>
-            </div>
-            <div id="statusQwen" class="status-text">未检测（填写 API Key 后将自动检测连接并拉取可用模型）</div>
-            <div class="inline-row">
-              <button type="button" id="btnCheckQwen" class="btn btn-sm flex-1">检测连接并拉取模型</button>
-            </div>
-          </div></div>
-        </div>
-
-        <!-- 5. 智谱 API 折叠卡片 -->
-        <div class="card ai-card collapsed" data-ai-card="zhipu" id="aiCardZhipu">
-          <button type="button" class="ai-card-header" data-ai-toggle="zhipu">
-            <div class="ai-card-title-wrap">
-              <span class="ai-card-title">智谱 API</span>
-            </div>
-            <div class="ai-card-right">
-              <span class="ai-card-summary" id="summaryZhipu">glm-4.5-flash</span>
-              <span class="ai-chevron">▸</span>
-            </div>
-          </button>
-          <div class="ai-card-collapse"><div class="ai-card-body">
-            <div class="form-row">
-              <label for="cfgZhipuKey">API Key</label>
-              <input id="cfgZhipuKey" class="input" type="text" autocomplete="off" placeholder="填写智谱 BigModel API Key（输入后自动检测）" />
-            </div>
-            <div class="form-row">
-              <label for="cfgZhipuModel">模型版本</label>
-              <div class="inline-row flex-1">
-                <select id="cfgZhipuModel" class="input flex-1"></select>
-                <button type="button" id="btnRefreshZhipu" class="btn btn-sm">刷新</button>
-              </div>
-            </div>
-            <div class="form-row">
-              <label for="cfgZhipuEffort">思考深度</label>
-              <select id="cfgZhipuEffort" class="input"></select>
-            </div>
-            <div id="statusZhipu" class="status-text">未检测（填写 API Key 后将自动检测连接并拉取可用模型）</div>
-            <div class="inline-row">
-              <button type="button" id="btnCheckZhipu" class="btn btn-sm flex-1">检测连接并拉取模型</button>
-            </div>
-          </div></div>
-        </div>
-
-        <!-- 6. 豆包 API 折叠卡片 -->
-        <div class="card ai-card collapsed" data-ai-card="doubao" id="aiCardDoubao">
-          <button type="button" class="ai-card-header" data-ai-toggle="doubao">
-            <div class="ai-card-title-wrap">
-              <span class="ai-card-title">豆包 API</span>
-            </div>
-            <div class="ai-card-right">
-              <span class="ai-card-summary" id="summaryDoubao">doubao-seed-1-6-flash</span>
-              <span class="ai-chevron">▸</span>
-            </div>
-          </button>
-          <div class="ai-card-collapse"><div class="ai-card-body">
-            <div class="form-row">
-              <label for="cfgDoubaoKey">API Key</label>
-              <input id="cfgDoubaoKey" class="input" type="text" autocomplete="off" placeholder="填写火山方舟 API Key（输入后自动检测）" />
-            </div>
-            <div class="form-row">
-              <label for="cfgDoubaoModel">模型版本</label>
-              <div class="inline-row flex-1">
-                <select id="cfgDoubaoModel" class="input flex-1"></select>
-                <button type="button" id="btnRefreshDoubao" class="btn btn-sm">刷新</button>
-              </div>
-            </div>
-            <div class="form-row">
-              <label for="cfgDoubaoEffort">思考深度</label>
-              <select id="cfgDoubaoEffort" class="input"></select>
-            </div>
-            <div id="statusDoubao" class="status-text">未检测（填写 API Key 后将自动检测连接并拉取可用模型）</div>
-            <div class="inline-row">
-              <button type="button" id="btnCheckDoubao" class="btn btn-sm flex-1">检测连接并拉取模型</button>
-            </div>
-          </div></div>
-        </div>
-
-        <!-- 7. Kimi API 折叠卡片 -->
-        <div class="card ai-card collapsed" data-ai-card="kimi" id="aiCardKimi">
-          <button type="button" class="ai-card-header" data-ai-toggle="kimi">
-            <div class="ai-card-title-wrap">
-              <span class="ai-card-title">Kimi API</span>
-            </div>
-            <div class="ai-card-right">
-              <span class="ai-card-summary" id="summaryKimi">kimi-k2.5</span>
-              <span class="ai-chevron">▸</span>
-            </div>
-          </button>
-          <div class="ai-card-collapse"><div class="ai-card-body">
-            <div class="form-row">
-              <label for="cfgKimiKey">API Key</label>
-              <input id="cfgKimiKey" class="input" type="text" autocomplete="off" placeholder="sk-...（Moonshot API Key，输入后自动检测）" />
-            </div>
-            <div class="form-row">
-              <label for="cfgKimiModel">模型版本</label>
-              <div class="inline-row flex-1">
-                <select id="cfgKimiModel" class="input flex-1"></select>
-                <button type="button" id="btnRefreshKimi" class="btn btn-sm">刷新</button>
-              </div>
-            </div>
-            <div class="form-row">
-              <label for="cfgKimiEffort">思考深度</label>
-              <select id="cfgKimiEffort" class="input"></select>
-            </div>
-            <div id="statusKimi" class="status-text">未检测（填写 API Key 后将自动检测连接并拉取可用模型）</div>
-            <div class="inline-row">
-              <button type="button" id="btnCheckKimi" class="btn btn-sm flex-1">检测连接并拉取模型</button>
-            </div>
-          </div></div>
-        </div>
-
-        <!-- 8. CLAUDE CLI 折叠卡片 -->
-        <div class="card ai-card collapsed" data-ai-card="claude" id="aiCardClaude">
-          <button type="button" class="ai-card-header" data-ai-toggle="claude">
-            <div class="ai-card-title-wrap">
-              <span class="ai-card-title">Claude Code (Claude)</span>
-            </div>
-            <div class="ai-card-right">
-              <span class="ai-card-summary" id="summaryClaude">账号授权 CLI</span>
-              <span class="ai-chevron">▸</span>
-            </div>
-          </button>
-          <div id="dlStripClaude" class="cli-dl-strip hidden">
-            <div class="cli-dl-row">
-              <span id="dlMsgClaude" class="cli-dl-msg">准备连接官方源...</span>
-              <button id="btnDlCancelClaude" class="btn btn-xs btn-danger" data-cli-cancel="claude">取消</button>
-              <button id="btnDlDismissClaude" class="btn btn-xs hidden" data-cli-dismiss="claude">关闭</button>
-            </div>
-            <div class="progress-track"><div id="dlBarClaude" class="progress-bar" style="width:0%"></div></div>
-          </div>
-          <div class="ai-card-collapse"><div class="ai-card-body">
-            <div class="form-row">
-              <label for="cfgClaudeSource">调用来源</label>
-              <select id="cfgClaudeSource" class="input"></select>
-            </div>
-            <div class="form-row hidden" id="rowClaudeCustomPath">
-              <label for="cfgClaudePath">自定义路径</label>
-              <input id="cfgClaudePath" class="input" type="text" placeholder="填写 claude.exe 完整路径" />
-            </div>
-            <div class="form-row">
-              <label for="cfgClaudeModel">选择模型</label>
-              <select id="cfgClaudeModel" class="input"></select>
-            </div>
-            <div class="form-row">
-              <label for="cfgClaudeEffort">思考深度</label>
-              <select id="cfgClaudeEffort" class="input"></select>
-            </div>
-            <div id="statusClaude" class="status-text">未检测（点击“登录授权”将自动打开内置浏览器登录）</div>
-            <div class="btn-grid">
-              <button class="btn btn-sm btn-primary" data-cli-auth="claude">登录授权</button>
-              <button class="btn btn-sm" data-cli-check="claude">检测状态</button>
-              <button class="btn btn-sm" data-cli-install="claude" id="btnInstallClaude">按需下载</button>
-              <button class="btn btn-sm" data-cli-uninstall="claude" id="btnUninstallClaude">卸载内置</button>
-            </div>
-          </div></div>
-        </div>
-
-        <!-- 9. 自定义 OpenAI 兼容 API 折叠卡片 -->
-        <div class="card ai-card collapsed" data-ai-card="custom" id="aiCardCustom">
-          <button type="button" class="ai-card-header" data-ai-toggle="custom">
-            <div class="ai-card-title-wrap">
-              <span class="ai-card-title">自定义 API（OpenAI 兼容）</span>
-            </div>
-            <div class="ai-card-right">
-              <span class="ai-card-summary" id="summaryCustom">未配置</span>
-              <span class="ai-chevron">▸</span>
-            </div>
-          </button>
-          <div class="ai-card-collapse"><div class="ai-card-body">
-            <div class="form-row">
-              <label for="cfgCustomBaseUrl">API 地址</label>
-              <input id="cfgCustomBaseUrl" class="input" type="text" placeholder="https://api.openai.com/v1" autocomplete="off" />
-            </div>
-            <div class="form-row">
-              <label for="cfgCustomKey">API Key</label>
-              <input id="cfgCustomKey" class="input" type="text" placeholder="sk-...（Bearer 鉴权）" autocomplete="off" />
-            </div>
-            <div class="form-row">
-              <label for="cfgCustomModel">模型名称</label>
-              <div class="inline-row flex-1">
-                <input id="cfgCustomModel" class="input flex-1" type="text" list="customModelDatalist" placeholder="输入模型 ID 或点刷新" autocomplete="off" />
-                <datalist id="customModelDatalist"></datalist>
-                <button type="button" id="btnRefreshCustom" class="btn btn-sm">刷新</button>
-              </div>
-            </div>
-            <div class="form-row">
-              <label for="cfgCustomEffort">思考深度</label>
-              <select id="cfgCustomEffort" class="input"></select>
-            </div>
-            <label class="check-row">
-              <input id="cfgCustomVision" type="checkbox" checked />
-              <span>启用多模态识图（发送题目截图，适配字体混淆与公式题）</span>
-            </label>
-            <div id="statusCustom" class="status-text">未配置（遵循 OpenAI 兼容 API 开源规范，支持中转站、OpenRouter、Ollama 等）</div>
-            <div class="inline-row">
-              <button type="button" id="btnCheckCustom" class="btn btn-sm flex-1">检测连接并拉取模型</button>
-            </div>
-          </div></div>
         </div>
 
         <div class="settings-footer-row">
@@ -788,6 +508,385 @@
         </div>
         <div class="settings-cmd-note">
           安全说明：使用 Antigravity (Gemini)、Claude Code 或 Codex 等本地 AI 命令行工具检测状态、刷新模型或答题时，屏幕上偶尔会弹出黑色命令行（CMD）窗口并在几秒内自动关闭。这是本地 AI 工具在后台临时启动推理服务或加载插件的正常现象，并非异常程序或安全风险，请放心使用。
+        </div>
+        </div>
+
+        <!-- AI 引擎设置子页面（包含全部 CLI 与 API 可折叠卡片，保留原有全部 DOM ID） -->
+        <div id="aiSettingsSubView" class="ai-settings-subview hidden">
+          <div class="card sign-history-detail-head" id="aiSettingsSubViewHead">
+            <div class="sign-history-detail-bar">
+              <button type="button" id="btnAiSettingsBack" class="btn btn-sm">← 返回</button>
+              <div class="sign-history-detail-meta">
+                <div class="sign-history-detail-title">AI 引擎设置</div>
+                <div class="sign-history-detail-sub">配置 CLI 账号授权与 API 接口（点击卡片展开）</div>
+              </div>
+            </div>
+          </div>
+
+          <div class="section-divider">CLI 账号授权</div>
+
+          <!-- 1. AGY CLI 折叠卡片 -->
+          <div class="card ai-card collapsed" data-ai-card="agy" id="aiCardAgy">
+            <button type="button" class="ai-card-header" data-ai-toggle="agy">
+              <div class="ai-card-title-wrap">
+                <span class="ai-card-title">Antigravity (Gemini)</span>
+              </div>
+              <div class="ai-card-right">
+                <span class="ai-card-summary" id="summaryAgy">账号授权 CLI</span>
+                <span class="ai-chevron">▸</span>
+              </div>
+            </button>
+            <!-- 内联下载进度条：即使卡片缩回也持续显示 -->
+            <div id="dlStripAgy" class="cli-dl-strip hidden">
+              <div class="cli-dl-row">
+                <span id="dlMsgAgy" class="cli-dl-msg">准备连接官方源...</span>
+                <button id="btnDlCancelAgy" class="btn btn-xs btn-danger" data-cli-cancel="agy">取消</button>
+                <button id="btnDlDismissAgy" class="btn btn-xs hidden" data-cli-dismiss="agy">关闭</button>
+              </div>
+              <div class="progress-track"><div id="dlBarAgy" class="progress-bar" style="width:0%"></div></div>
+            </div>
+            <div class="ai-card-collapse"><div class="ai-card-body">
+              <div class="form-row">
+                <label for="cfgAgySource">调用来源</label>
+                <select id="cfgAgySource" class="input"></select>
+              </div>
+              <div class="form-row hidden" id="rowAgyCustomPath">
+                <label for="cfgAgyPath">自定义路径</label>
+                <input id="cfgAgyPath" class="input" type="text" placeholder="填写 agy.exe 完整路径" />
+              </div>
+              <div class="form-row hidden" id="rowAgyModel">
+                <label for="cfgAgyModel">选择模型</label>
+                <div class="inline-row flex-1">
+                  <select id="cfgAgyModel" class="input flex-1"></select>
+                  <button id="btnRefreshAgy" class="btn btn-sm">刷新</button>
+                </div>
+              </div>
+              <div class="form-row hidden" id="rowAgyEffort">
+                <label for="cfgAgyEffort">思考深度</label>
+                <select id="cfgAgyEffort" class="input"></select>
+              </div>
+              <div id="statusAgy" class="status-text">未检测（点击“登录授权”将自动打开内置浏览器登录）</div>
+              <div class="btn-grid">
+                <button class="btn btn-sm btn-primary" data-cli-auth="agy">登录授权</button>
+                <button class="btn btn-sm" data-cli-check="agy">检测状态</button>
+                <button class="btn btn-sm" data-cli-install="agy" id="btnInstallAgy">按需下载</button>
+                <button class="btn btn-sm" data-cli-uninstall="agy" id="btnUninstallAgy">卸载内置</button>
+              </div>
+            </div></div>
+          </div>
+
+          <!-- 2. CODEX CLI 折叠卡片 -->
+          <div class="card ai-card collapsed" data-ai-card="codex" id="aiCardCodex">
+            <button type="button" class="ai-card-header" data-ai-toggle="codex">
+              <div class="ai-card-title-wrap">
+                <span class="ai-card-title">Codex (ChatGPT)</span>
+              </div>
+              <div class="ai-card-right">
+                <span class="ai-card-summary" id="summaryCodex">账号授权 CLI</span>
+                <span class="ai-chevron">▸</span>
+              </div>
+            </button>
+            <div id="dlStripCodex" class="cli-dl-strip hidden">
+              <div class="cli-dl-row">
+                <span id="dlMsgCodex" class="cli-dl-msg">准备连接官方源...</span>
+                <button id="btnDlCancelCodex" class="btn btn-xs btn-danger" data-cli-cancel="codex">取消</button>
+                <button id="btnDlDismissCodex" class="btn btn-xs hidden" data-cli-dismiss="codex">关闭</button>
+              </div>
+              <div class="progress-track"><div id="dlBarCodex" class="progress-bar" style="width:0%"></div></div>
+            </div>
+            <div class="ai-card-collapse"><div class="ai-card-body">
+              <div class="form-row">
+                <label for="cfgCodexSource">调用来源</label>
+                <select id="cfgCodexSource" class="input"></select>
+              </div>
+              <div class="form-row hidden" id="rowCodexCustomPath">
+                <label for="cfgCodexPath">自定义路径</label>
+                <input id="cfgCodexPath" class="input" type="text" placeholder="填写 codex.exe 完整路径" />
+              </div>
+              <div class="form-row hidden" id="rowCodexModel">
+                <label for="cfgCodexModel">选择模型</label>
+                <div class="inline-row flex-1">
+                  <select id="cfgCodexModel" class="input flex-1"></select>
+                  <button id="btnRefreshCodex" class="btn btn-sm">刷新</button>
+                </div>
+              </div>
+              <div class="form-row hidden" id="rowCodexEffort">
+                <label for="cfgCodexEffort">思考深度</label>
+                <select id="cfgCodexEffort" class="input"></select>
+              </div>
+              <div id="statusCodex" class="status-text">未检测（点击“登录授权”将自动打开内置浏览器登录）</div>
+              <div class="btn-grid">
+                <button class="btn btn-sm btn-primary" data-cli-auth="codex">登录授权</button>
+                <button class="btn btn-sm" data-cli-check="codex">检测状态</button>
+                <button class="btn btn-sm" data-cli-install="codex" id="btnInstallCodex">按需下载</button>
+                <button class="btn btn-sm" data-cli-uninstall="codex" id="btnUninstallCodex">卸载内置</button>
+              </div>
+            </div></div>
+          </div>
+
+          <!-- 3. CLAUDE CLI 折叠卡片 -->
+          <div class="card ai-card collapsed" data-ai-card="claude" id="aiCardClaude">
+            <button type="button" class="ai-card-header" data-ai-toggle="claude">
+              <div class="ai-card-title-wrap">
+                <span class="ai-card-title">Claude Code (Claude)</span>
+              </div>
+              <div class="ai-card-right">
+                <span class="ai-card-summary" id="summaryClaude">账号授权 CLI</span>
+                <span class="ai-chevron">▸</span>
+              </div>
+            </button>
+            <div id="dlStripClaude" class="cli-dl-strip hidden">
+              <div class="cli-dl-row">
+                <span id="dlMsgClaude" class="cli-dl-msg">准备连接官方源...</span>
+                <button id="btnDlCancelClaude" class="btn btn-xs btn-danger" data-cli-cancel="claude">取消</button>
+                <button id="btnDlDismissClaude" class="btn btn-xs hidden" data-cli-dismiss="claude">关闭</button>
+              </div>
+              <div class="progress-track"><div id="dlBarClaude" class="progress-bar" style="width:0%"></div></div>
+            </div>
+            <div class="ai-card-collapse"><div class="ai-card-body">
+              <div class="form-row">
+                <label for="cfgClaudeSource">调用来源</label>
+                <select id="cfgClaudeSource" class="input"></select>
+              </div>
+              <div class="form-row hidden" id="rowClaudeCustomPath">
+                <label for="cfgClaudePath">自定义路径</label>
+                <input id="cfgClaudePath" class="input" type="text" placeholder="填写 claude.exe 完整路径" />
+              </div>
+              <div class="form-row hidden" id="rowClaudeModel">
+                <label for="cfgClaudeModel">选择模型</label>
+                <div class="inline-row flex-1">
+                  <select id="cfgClaudeModel" class="input flex-1"></select>
+                  <button type="button" id="btnRefreshClaude" class="btn btn-sm">刷新</button>
+                </div>
+              </div>
+              <div class="form-row hidden" id="rowClaudeEffort">
+                <label for="cfgClaudeEffort">思考深度</label>
+                <select id="cfgClaudeEffort" class="input"></select>
+              </div>
+              <div id="statusClaude" class="status-text">未检测（点击“登录授权”将自动打开内置浏览器登录）</div>
+              <div class="btn-grid">
+                <button class="btn btn-sm btn-primary" data-cli-auth="claude">登录授权</button>
+                <button class="btn btn-sm" data-cli-check="claude">检测状态</button>
+                <button class="btn btn-sm" data-cli-install="claude" id="btnInstallClaude">按需下载</button>
+                <button class="btn btn-sm" data-cli-uninstall="claude" id="btnUninstallClaude">卸载内置</button>
+              </div>
+            </div></div>
+          </div>
+
+          <div class="section-divider">API 接口直连</div>
+
+          <!-- 4. DeepSeek API 折叠卡片 -->
+          <div class="card ai-card collapsed" data-ai-card="deepseek" id="aiCardDeepseek">
+            <button type="button" class="ai-card-header" data-ai-toggle="deepseek">
+              <div class="ai-card-title-wrap">
+                <span class="ai-card-title">DeepSeek API</span>
+              </div>
+              <div class="ai-card-right">
+                <span class="ai-card-summary" id="summaryDeepseek">deepseek-chat</span>
+                <span class="ai-chevron">▸</span>
+              </div>
+            </button>
+            <div class="ai-card-collapse"><div class="ai-card-body">
+              <div class="form-row">
+                <label for="cfgDsKey">API Key</label>
+                <input id="cfgDsKey" class="input" type="text" autocomplete="off" placeholder="sk-...（输入后自动检测连接并拉取模型）" />
+              </div>
+              <div class="form-row">
+                <label for="cfgDsModel">模型版本</label>
+                <div class="inline-row flex-1">
+                  <select id="cfgDsModel" class="input flex-1"></select>
+                  <button type="button" id="btnRefreshDs" class="btn btn-sm">刷新</button>
+                </div>
+              </div>
+              <div class="form-row" id="rowDsEffort">
+                <label for="cfgDsEffort">思考深度</label>
+                <select id="cfgDsEffort" class="input"></select>
+              </div>
+              <div id="statusDeepseek" class="status-text">未检测（填写 API Key 后将自动检测连接并拉取可用语言模型）</div>
+              <div class="inline-row">
+                <button type="button" id="btnCheckDeepseek" class="btn btn-sm flex-1">检测连接并拉取模型</button>
+              </div>
+            </div></div>
+          </div>
+
+          <!-- 5. 千问 API 折叠卡片 -->
+          <div class="card ai-card collapsed" data-ai-card="qwen" id="aiCardQwen">
+            <button type="button" class="ai-card-header" data-ai-toggle="qwen">
+              <div class="ai-card-title-wrap">
+                <span class="ai-card-title">千问 API</span>
+              </div>
+              <div class="ai-card-right">
+                <span class="ai-card-summary" id="summaryQwen">qwen-plus</span>
+                <span class="ai-chevron">▸</span>
+              </div>
+            </button>
+            <div class="ai-card-collapse"><div class="ai-card-body">
+              <div class="form-row">
+                <label for="cfgQwenKey">API Key</label>
+                <input id="cfgQwenKey" class="input" type="text" autocomplete="off" placeholder="sk-...（阿里云百炼 API Key，输入后自动检测）" />
+              </div>
+              <div class="form-row">
+                <label for="cfgQwenModel">模型版本</label>
+                <div class="inline-row flex-1">
+                  <select id="cfgQwenModel" class="input flex-1"></select>
+                  <button type="button" id="btnRefreshQwen" class="btn btn-sm">刷新</button>
+                </div>
+              </div>
+              <div class="form-row" id="rowQwenEffort">
+                <label for="cfgQwenEffort">思考深度</label>
+                <select id="cfgQwenEffort" class="input"></select>
+              </div>
+              <div id="statusQwen" class="status-text">未检测（填写 API Key 后将自动检测连接并拉取可用语言模型）</div>
+              <div class="inline-row">
+                <button type="button" id="btnCheckQwen" class="btn btn-sm flex-1">检测连接并拉取模型</button>
+              </div>
+            </div></div>
+          </div>
+
+          <!-- 6. 智谱 API 折叠卡片 -->
+          <div class="card ai-card collapsed" data-ai-card="zhipu" id="aiCardZhipu">
+            <button type="button" class="ai-card-header" data-ai-toggle="zhipu">
+              <div class="ai-card-title-wrap">
+                <span class="ai-card-title">智谱 API</span>
+              </div>
+              <div class="ai-card-right">
+                <span class="ai-card-summary" id="summaryZhipu">glm-4.5-flash</span>
+                <span class="ai-chevron">▸</span>
+              </div>
+            </button>
+            <div class="ai-card-collapse"><div class="ai-card-body">
+              <div class="form-row">
+                <label for="cfgZhipuKey">API Key</label>
+                <input id="cfgZhipuKey" class="input" type="text" autocomplete="off" placeholder="填写智谱 BigModel API Key（输入后自动检测）" />
+              </div>
+              <div class="form-row">
+                <label for="cfgZhipuModel">模型版本</label>
+                <div class="inline-row flex-1">
+                  <select id="cfgZhipuModel" class="input flex-1"></select>
+                  <button type="button" id="btnRefreshZhipu" class="btn btn-sm">刷新</button>
+                </div>
+              </div>
+              <div class="form-row" id="rowZhipuEffort">
+                <label for="cfgZhipuEffort">思考深度</label>
+                <select id="cfgZhipuEffort" class="input"></select>
+              </div>
+              <div id="statusZhipu" class="status-text">未检测（填写 API Key 后将自动检测连接并拉取可用语言模型）</div>
+              <div class="inline-row">
+                <button type="button" id="btnCheckZhipu" class="btn btn-sm flex-1">检测连接并拉取模型</button>
+              </div>
+            </div></div>
+          </div>
+
+          <!-- 7. 豆包 API 折叠卡片 -->
+          <div class="card ai-card collapsed" data-ai-card="doubao" id="aiCardDoubao">
+            <button type="button" class="ai-card-header" data-ai-toggle="doubao">
+              <div class="ai-card-title-wrap">
+                <span class="ai-card-title">豆包 API</span>
+              </div>
+              <div class="ai-card-right">
+                <span class="ai-card-summary" id="summaryDoubao">doubao-seed-1-6-flash</span>
+                <span class="ai-chevron">▸</span>
+              </div>
+            </button>
+            <div class="ai-card-collapse"><div class="ai-card-body">
+              <div class="form-row">
+                <label for="cfgDoubaoKey">API Key</label>
+                <input id="cfgDoubaoKey" class="input" type="text" autocomplete="off" placeholder="填写火山方舟 API Key（输入后自动检测）" />
+              </div>
+              <div class="form-row">
+                <label for="cfgDoubaoModel">模型版本</label>
+                <div class="inline-row flex-1">
+                  <select id="cfgDoubaoModel" class="input flex-1"></select>
+                  <button type="button" id="btnRefreshDoubao" class="btn btn-sm">刷新</button>
+                </div>
+              </div>
+              <div class="form-row" id="rowDoubaoEffort">
+                <label for="cfgDoubaoEffort">思考深度</label>
+                <select id="cfgDoubaoEffort" class="input"></select>
+              </div>
+              <div id="statusDoubao" class="status-text">未检测（填写 API Key 后将自动检测连接并拉取可用语言模型）</div>
+              <div class="inline-row">
+                <button type="button" id="btnCheckDoubao" class="btn btn-sm flex-1">检测连接并拉取模型</button>
+              </div>
+            </div></div>
+          </div>
+
+          <!-- 8. Kimi API 折叠卡片 -->
+          <div class="card ai-card collapsed" data-ai-card="kimi" id="aiCardKimi">
+            <button type="button" class="ai-card-header" data-ai-toggle="kimi">
+              <div class="ai-card-title-wrap">
+                <span class="ai-card-title">Kimi API</span>
+              </div>
+              <div class="ai-card-right">
+                <span class="ai-card-summary" id="summaryKimi">kimi-k2.5</span>
+                <span class="ai-chevron">▸</span>
+              </div>
+            </button>
+            <div class="ai-card-collapse"><div class="ai-card-body">
+              <div class="form-row">
+                <label for="cfgKimiKey">API Key</label>
+                <input id="cfgKimiKey" class="input" type="text" autocomplete="off" placeholder="sk-...（Moonshot API Key，输入后自动检测）" />
+              </div>
+              <div class="form-row">
+                <label for="cfgKimiModel">模型版本</label>
+                <div class="inline-row flex-1">
+                  <select id="cfgKimiModel" class="input flex-1"></select>
+                  <button type="button" id="btnRefreshKimi" class="btn btn-sm">刷新</button>
+                </div>
+              </div>
+              <div class="form-row" id="rowKimiEffort">
+                <label for="cfgKimiEffort">思考深度</label>
+                <select id="cfgKimiEffort" class="input"></select>
+              </div>
+              <div id="statusKimi" class="status-text">未检测（填写 API Key 后将自动检测连接并拉取可用语言模型）</div>
+              <div class="inline-row">
+                <button type="button" id="btnCheckKimi" class="btn btn-sm flex-1">检测连接并拉取模型</button>
+              </div>
+            </div></div>
+          </div>
+
+          <!-- 9. 自定义 OpenAI 兼容 API 折叠卡片 -->
+          <div class="card ai-card collapsed" data-ai-card="custom" id="aiCardCustom">
+            <button type="button" class="ai-card-header" data-ai-toggle="custom">
+              <div class="ai-card-title-wrap">
+                <span class="ai-card-title">自定义 API（OpenAI 兼容）</span>
+              </div>
+              <div class="ai-card-right">
+                <span class="ai-card-summary" id="summaryCustom">未配置</span>
+                <span class="ai-chevron">▸</span>
+              </div>
+            </button>
+            <div class="ai-card-collapse"><div class="ai-card-body">
+              <div class="form-row">
+                <label for="cfgCustomBaseUrl">API 地址</label>
+                <input id="cfgCustomBaseUrl" class="input" type="text" placeholder="https://api.openai.com/v1" autocomplete="off" />
+              </div>
+              <div class="form-row">
+                <label for="cfgCustomKey">API Key</label>
+                <input id="cfgCustomKey" class="input" type="text" placeholder="sk-...（Bearer 鉴权）" autocomplete="off" />
+              </div>
+              <div class="form-row">
+                <label for="cfgCustomModel">模型名称</label>
+                <div class="inline-row flex-1">
+                  <input id="cfgCustomModel" class="input flex-1" type="text" list="customModelDatalist" placeholder="输入模型 ID 或点刷新" autocomplete="off" />
+                  <datalist id="customModelDatalist"></datalist>
+                  <button type="button" id="btnRefreshCustom" class="btn btn-sm">刷新</button>
+                </div>
+              </div>
+              <div class="form-row hidden" id="rowCustomEffort">
+                <label for="cfgCustomEffort">思考深度</label>
+                <select id="cfgCustomEffort" class="input"></select>
+              </div>
+              <label class="check-row">
+                <input id="cfgCustomVision" type="checkbox" checked />
+                <span>启用多模态识图（发送题目截图，适配字体混淆与公式题）</span>
+              </label>
+              <div id="statusCustom" class="status-text">未配置（遵循 OpenAI 兼容 API 开源规范，支持中转站、OpenRouter、Ollama 等）</div>
+              <div class="inline-row">
+                <button type="button" id="btnCheckCustom" class="btn btn-sm flex-1">检测连接并拉取模型</button>
+              </div>
+            </div></div>
+          </div>
         </div>
       </section>
     </main>

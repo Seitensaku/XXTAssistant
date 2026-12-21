@@ -590,7 +590,7 @@ def _resolve_gemini_rest_model(agy_model: str, api_key: str) -> str:
 
 def _gemini_rest_list_models(api_key: str, timeout: int = 15) -> list[tuple[str, str]]:
     url = f"{GEMINI_API_BASE}/models?key={urllib.parse.quote(api_key)}"
-    req = urllib.request.Request(url, headers={"User-Agent": "xxtcracked-Android/2.2"})
+    req = urllib.request.Request(url, headers={"User-Agent": "XxtAssistant-Android/2.2"})
     with urllib.request.urlopen(req, timeout=timeout) as resp:
         data = json.loads(resp.read().decode("utf-8", errors="replace"))
     items: list[tuple[str, str]] = []
@@ -654,7 +654,7 @@ def _gemini_rest_generate(
     req = urllib.request.Request(
         url,
         data=json.dumps(payload).encode("utf-8"),
-        headers={"Content-Type": "application/json", "User-Agent": "xxtcracked-Android/2.2"},
+        headers={"Content-Type": "application/json", "User-Agent": "XxtAssistant-Android/2.2"},
         method="POST",
     )
     try:
@@ -851,6 +851,17 @@ def install_android_cli_patch() -> None:
                 args.extend(["-p", prompt, "--output-format", "json"])
                 eff_for_timeout = agy_effort or embedded_effort
                 timeout_sec = 240 if eff_for_timeout in ("high", "xhigh", "max") else 180
+                # 优先复用后台常驻 agy stream-json 会话（消除安卓冷启动延迟）
+                try:
+                    return cm.agy_daemon.send_prompt(prompt, config, timeout=timeout_sec, should_stop=should_stop)
+                except RuntimeError as daemon_err:
+                    if "用户已中止" in str(daemon_err):
+                        raise
+                    event_bus.emit_log(f"[agy] 安卓常驻会话不可用，回退单次调用: {daemon_err}", level="warning")
+                    cm.agy_daemon.stop()
+                except Exception as daemon_err:
+                    event_bus.emit_log(f"[agy] 安卓常驻会话异常，回退单次调用: {daemon_err}", level="warning")
+                    cm.agy_daemon.stop()
                 IMG_DIR.mkdir(parents=True, exist_ok=True)
                 cmd = _wrap_android_cli_cmd("agy", bin_path, args)
                 raw = _android_run_cli_hidden(cmd, timeout=timeout_sec, should_stop=should_stop, cwd=str(IMG_DIR))
@@ -1737,7 +1748,7 @@ def install_android_cli_patch() -> None:
             # If the user pasted a localhost OAuth callback URL, deliver it directly to agy's local callback server too
             if clean_val.startswith(("http://localhost:", "http://127.0.0.1:")):
                 try:
-                    req = urllib.request.Request(clean_val, headers={"User-Agent": "xxtcracked-Android/2.2"})
+                    req = urllib.request.Request(clean_val, headers={"User-Agent": "XxtAssistant-Android/2.2"})
                     with urllib.request.urlopen(req, timeout=8) as resp:
                         resp.read(256)
                     event_bus.emit_log("[CLI授权] 已将回调链接直接转发至本地授权端口")
@@ -1852,9 +1863,14 @@ def install_android_cli_patch() -> None:
     cm.uninstall_portable_cli = _android_uninstall_portable_cli  # type: ignore[assignment]
     cm.cli_installer = AndroidLinuxArm64CLIInstaller()  # type: ignore[assignment]
     cm.cli_auth_manager = AndroidCLIAuthSessionManager()  # type: ignore[assignment]
+    cm.agy_daemon.configure_platform(
+        cmd_wrapper=lambda b, a: _wrap_android_cli_cmd("agy", b, a),
+        env_builder=_build_android_subprocess_env,
+        skip_predicate=lambda cfg: bool(_extract_direct_gemini_api_key(cfg)),
+    )
     cm._android_arm64_patched = True  # type: ignore[attr-defined]
 
-    # Patch core.ai_engine.fetch_available_models so agy models work with both glibc wrapper & Gemini REST API
+    # Patch core.ai_engine.fetch_available_models for agy (glibc wrapper / Gemini REST API) and Codex (online catalog)
     import core.ai_engine as ae
 
     orig_fetch_models = ae.fetch_available_models
@@ -1909,6 +1925,26 @@ def install_android_cli_patch() -> None:
                 raise RuntimeError("未解析到可用 agy 模型，请确认已登录 agy。")
             set_cached_agy_models(items)
             return items
+        if target_l == "codex":
+            def _android_run_codex_catalog(cmd: list[str], timeout_sec: int) -> str:
+                wrapped = _wrap_android_cli_cmd("codex", cmd[0], cmd[1:])
+                return _android_run_cli_hidden(
+                    wrapped,
+                    timeout=timeout_sec,
+                    cwd=str(IMG_DIR) if IMG_DIR.is_dir() else None,
+                )
+
+            return ae.fetch_codex_models_online(config, command_runner=_android_run_codex_catalog)
+        if target_l == "claude":
+            def _android_run_claude_catalog(cmd: list[str], timeout_sec: int) -> str:
+                wrapped = _wrap_android_cli_cmd("claude", cmd[0], cmd[1:])
+                return ae._run_claude_initialize_command(
+                    wrapped,
+                    timeout_sec=timeout_sec,
+                    env=_build_android_subprocess_env(),
+                )
+
+            return ae.fetch_claude_models_online(config, command_runner=_android_run_claude_catalog)
         return orig_fetch_models(target, config)
 
     ae.invoke_cli_prompt = _android_invoke_cli_prompt  # type: ignore[assignment]

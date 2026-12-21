@@ -22,5 +22,9 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "xxtcrackedAndroid"
+rootProject.name = "XxtAssistantAndroid"
 include(":app")
+include(":plugin-exam")
+include(":plugin-agy")
+include(":plugin-claude")
+include(":plugin-codex")

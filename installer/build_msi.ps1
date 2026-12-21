@@ -28,9 +28,10 @@ $WixUtilExt    = Join-Path $WixRoot 'ext\util\wixext5\WixToolset.Util.wixext.dll
 $CscExe        = 'C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe'
 
 # 1. 检查必要项目文件与编译工具
-foreach ($req in @(
+$LauncherCs  = Join-Path $ProjectRoot 'launcher\Launcher.cs'
+$LauncherExe = Join-Path $ProjectRoot 'xuexitong cracked.exe'
+$reqFiles = @(
     (Join-Path $ProjectRoot 'app.py'),
-    (Join-Path $ProjectRoot 'xuexitong cracked.exe'),
     $RuntimePy,
     $IconPath,
     $DialogBmpPath,
@@ -39,7 +40,11 @@ foreach ($req in @(
     $ManifestPath,
     $WxsPath,
     $CscExe
-)) {
+)
+if (-not (Test-Path $LauncherCs)) {
+    $reqFiles += $LauncherExe
+}
+foreach ($req in $reqFiles) {
     if (-not (Test-Path $req)) {
         throw "缺少必要文件或编译工具: $req`n请确认已先运行【一键构建独立环境.bat】！"
     }
@@ -62,7 +67,7 @@ if (-not ((Test-Path $WixDll) -and (Test-Path $WixUiExt) -and (Test-Path $WixUti
     )
     foreach ($p in $pkgs) {
         $url = "https://api.nuget.org/v3-flatcontainer/$($p.id)/$($p.ver)/$($p.id).$($p.ver).nupkg"
-        $tmp = Join-Path $env:TEMP "$($p.id).$($p.ver).zip"
+        $tmp = Join-Path $WixRoot "$($p.id).$($p.ver).zip"
         Write-Host "  - 下载 $($p.id) $($p.ver) ..."
         Invoke-WebRequest -Uri $url -OutFile $tmp
         if (Test-Path $p.dest) { Remove-Item $p.dest -Recurse -Force }
@@ -129,18 +134,39 @@ if ([string]::IsNullOrWhiteSpace($OutputPath)) {
 }
 
 # 5. 构建干净暂存目录与中间产物目录（位于 bat 所在目录下短路径 .msi_tmp，结束后自动清理）
-$workDir  = Join-Path $ProjectRoot '.msi_tmp'
+$workDir   = Join-Path $ProjectRoot '.msi_tmp'
 if (Test-Path $workDir) {
     Remove-Item $workDir -Recurse -Force
 }
-$stageDir = Join-Path $workDir 's'
-$tempMsi  = Join-Path $workDir 'payload.msi'
-$tempLogo = Join-Path $workDir 'logo.png'
-$tempVer  = Join-Path $workDir 'version.txt'
-$tempCode = Join-Path $workDir 'productcode.txt'
-New-Item -ItemType Directory -Path $stageDir -Force | Out-Null
+$stageDir  = Join-Path $workDir 's'
+$wixObjDir = Join-Path $workDir 'wix'
+$localTmp  = Join-Path $workDir 'tmp'
+$tempMsi   = Join-Path $workDir 'payload.msi'
+$tempLogo  = Join-Path $workDir 'logo.png'
+$tempVer   = Join-Path $workDir 'version.txt'
+$tempCode  = Join-Path $workDir 'productcode.txt'
+New-Item -ItemType Directory -Path $stageDir, $wixObjDir, $localTmp -Force | Out-Null
+
+$origTemp = $env:TEMP
+$origTmp  = $env:TMP
 
 try {
+    # 避免 wixnative.exe (FCICreate) 在系统 %TEMP% 下因权限/安全策略返回 0x80070005 拒绝访问
+    $env:TEMP = $localTmp
+    $env:TMP  = $localTmp
+
+    # 若 launcher\Launcher.cs 有更新，打包前自动重新编译启动器 xuexitong cracked.exe
+    if ((Test-Path $LauncherCs) -and (
+        -not (Test-Path $LauncherExe) -or
+        ((Get-Item $LauncherCs).LastWriteTimeUtc -gt (Get-Item $LauncherExe).LastWriteTimeUtc)
+    )) {
+        Write-Host "  - 检测到 launcher\Launcher.cs 已更新，正在重新编译 xuexitong cracked.exe..." -ForegroundColor Cyan
+        & $CscExe /nologo /target:winexe /optimize+ "/win32icon:$IconPath" /r:System.Windows.Forms.dll "/out:$LauncherExe" $LauncherCs
+        if ($LASTEXITCODE -ne 0) {
+            throw "重新编译 xuexitong cracked.exe 失败，退出码: $LASTEXITCODE"
+        }
+    }
+
     Write-Host "[3/5] 正在整理干净分发文件（排除 config.json、data 登录缓存、mobile 与 tools）..."
     $rootFiles = @(
         'xuexitong cracked.exe',
@@ -181,6 +207,7 @@ try {
         '-culture', 'zh-CN',
         '-loc', $WxlPath,
         '-pdbtype', 'none',
+        '-intermediatefolder', $wixObjDir,
         '-ext', $WixUiExt,
         '-ext', $WixUtilExt,
         '-d', "ProductVersion=$version",
@@ -263,6 +290,8 @@ v.Close()
     Write-Host "输出路径: $OutputPath ($mb MB)" -ForegroundColor Green
 }
 finally {
+    $env:TEMP = $origTemp
+    $env:TMP  = $origTmp
     if (Test-Path $workDir) {
         Remove-Item $workDir -Recurse -Force -ErrorAction SilentlyContinue
     }

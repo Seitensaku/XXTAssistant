@@ -1,0 +1,306 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+<link rel="stylesheet" href="./katex.min.css" />
+<style>
+  * {
+    box-sizing: border-box;
+    -webkit-tap-highlight-color: transparent;
+  }
+  html, body {
+    margin: 0;
+    padding: 0;
+    background: transparent;
+    color: #ECEFF4;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "PingFang SC", "Noto Sans CJK SC", sans-serif;
+    font-size: 13px;
+    line-height: 1.55;
+    word-wrap: break-word;
+    overflow-x: hidden;
+  }
+  #content {
+    padding: 2px 2px 6px 2px;
+  }
+  h1, h2, h3 {
+    margin: 8px 0 4px 0;
+    font-weight: 600;
+    color: #F8FAFC;
+    line-height: 1.35;
+  }
+  h1 { font-size: 15px; }
+  h2 { font-size: 14px; }
+  h3 { font-size: 13.5px; color: #CBD5E1; }
+  p {
+    margin: 4px 0;
+    overflow-x: auto;
+    overflow-y: hidden;
+    -webkit-overflow-scrolling: touch;
+  }
+  strong {
+    color: #FFFFFF;
+    font-weight: 600;
+  }
+  em {
+    color: #E2E8F0;
+  }
+  ul, ol {
+    margin: 4px 0;
+    padding-left: 18px;
+  }
+  li {
+    margin: 2px 0;
+    overflow-x: auto;
+    overflow-y: hidden;
+    -webkit-overflow-scrolling: touch;
+  }
+  blockquote {
+    margin: 5px 0;
+    padding: 4px 8px;
+    border-left: 2.5px solid rgba(255, 255, 255, 0.28);
+    background: rgba(255, 255, 255, 0.06);
+    border-radius: 0 6px 6px 0;
+    color: #CBD5E1;
+  }
+  code {
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 12px;
+    background: rgba(255, 255, 255, 0.12);
+    padding: 1px 4px;
+    border-radius: 4px;
+    color: #E2E8F0;
+  }
+  pre {
+    margin: 6px 0;
+    padding: 8px;
+    background: rgba(0, 0, 0, 0.35);
+    border: 1px solid rgba(255, 255, 255, 0.12);
+    border-radius: 8px;
+    overflow-x: auto;
+  }
+  pre code {
+    background: transparent;
+    padding: 0;
+  }
+  hr {
+    border: none;
+    border-top: 1px solid rgba(255, 255, 255, 0.14);
+    margin: 8px 0;
+  }
+  .katex {
+    font-size: 1.03em;
+    color: #F8FAFC;
+  }
+  .katex-display {
+    display: block;
+    width: 100%;
+    overflow-x: auto;
+    overflow-y: hidden;
+    text-align: left !important;
+    padding: 4px 4px 6px 4px;
+    margin: 6px 0;
+    -webkit-overflow-scrolling: touch;
+  }
+  .katex-display > .katex {
+    display: inline-block !important;
+    min-width: 100%;
+    text-align: center;
+    white-space: nowrap;
+    padding: 0 12px 0 4px;
+  }
+  .katex-display > .katex > .katex-html {
+    display: inline-block !important;
+    white-space: nowrap;
+  }
+  .katex-display::-webkit-scrollbar {
+    height: 3px;
+  }
+  .katex-display::-webkit-scrollbar-thumb {
+    background: rgba(255, 255, 255, 0.25);
+    border-radius: 2px;
+  }
+</style>
+</head>
+<body>
+<div id="content"></div>
+<script src="./katex.min.js"></script>
+<script src="./auto-render.min.js"></script>
+<script>
+(function () {
+  function escapeHtml(str) {
+    return str
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;");
+  }
+
+  function renderInline(text) {
+    var codeTokens = [];
+    var s = text.replace(/`([^`\n]+)`/g, function (_, code) {
+      var idx = codeTokens.length;
+      codeTokens.push("<code>" + escapeHtml(code) + "</code>");
+      return "@@KCODE" + idx + "@@";
+    });
+
+    s = escapeHtml(s);
+    s = s.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
+    s = s.replace(/(^|[^\*])\*([^*\n]+)\*(?!\*)/g, "$1<em>$2</em>");
+    s = s.replace(/@@KCODE(\d+)@@/g, function (_, i) {
+      return codeTokens[Number(i)] || "";
+    });
+    return s;
+  }
+
+  function markdownToHtml(raw) {
+    var src = String(raw || "").replace(/\r\n?/g, "\n");
+    var fenceTokens = [];
+    src = src.replace(/```[^\n]*\n([\s\S]*?)```/g, function (_, codeBody) {
+      var idx = fenceTokens.length;
+      fenceTokens.push("<pre><code>" + escapeHtml(codeBody.replace(/\n$/, "")) + "</code></pre>");
+      return "\n@@KFENCE" + idx + "@@\n";
+    });
+
+    // Protect LaTeX math spans before Markdown parsing so _, *, \ are untouched
+    var mathTokens = [];
+    function stashMath(match) {
+      var idx = mathTokens.length;
+      mathTokens.push(match);
+      return "@@KMATH" + idx + "@@";
+    }
+
+    src = src.replace(/\$\$[\s\S]*?\$\$/g, stashMath);
+    src = src.replace(/\\\[[\s\S]*?\\\]/g, stashMath);
+    src = src.replace(/\\\([\s\S]*?\\\)/g, stashMath);
+    src = src.replace(/(^|[^\\])\$(?!\$)(?!\s)(?:\\.|[^$\\\n])+?(?<!\s)\$/g, function (full, prefix) {
+      var mathPart = full.slice(prefix.length);
+      return prefix + stashMath(mathPart);
+    });
+
+    var lines = src.split("\n");
+    var htmlParts = [];
+    var paraBuf = [];
+    var listType = null;
+    var listItems = [];
+
+    function flushPara() {
+      if (paraBuf.length === 0) return;
+      htmlParts.push("<p>" + paraBuf.map(renderInline).join("<br>") + "</p>");
+      paraBuf = [];
+    }
+
+    function flushList() {
+      if (!listType || listItems.length === 0) {
+        listType = null;
+        listItems = [];
+        return;
+      }
+      var tag = listType;
+      htmlParts.push("<" + tag + ">" + listItems.map(function (it) {
+        return "<li>" + renderInline(it) + "</li>";
+      }).join("") + "</" + tag + ">");
+      listType = null;
+      listItems = [];
+    }
+
+    for (var i = 0; i < lines.length; i++) {
+      var line = lines[i];
+      var trimmed = line.trim();
+
+      if (!trimmed) {
+        flushPara();
+        flushList();
+        continue;
+      }
+
+      var fenceMatch = trimmed.match(/^@@KFENCE(\d+)@@$/);
+      if (fenceMatch) {
+        flushPara();
+        flushList();
+        htmlParts.push(fenceTokens[Number(fenceMatch[1])] || "");
+        continue;
+      }
+
+      if (/^(---|\*\*\*)$/.test(trimmed)) {
+        flushPara();
+        flushList();
+        htmlParts.push("<hr>");
+        continue;
+      }
+
+      var hMatch = trimmed.match(/^(#{1,3})\s+(.*)$/);
+      if (hMatch) {
+        flushPara();
+        flushList();
+        var level = hMatch[1].length;
+        htmlParts.push("<h" + level + ">" + renderInline(hMatch[2]) + "</h" + level + ">");
+        continue;
+      }
+
+      var bqMatch = trimmed.match(/^>\s?(.*)$/);
+      if (bqMatch) {
+        flushPara();
+        flushList();
+        htmlParts.push("<blockquote>" + renderInline(bqMatch[1]) + "</blockquote>");
+        continue;
+      }
+
+      var ulMatch = trimmed.match(/^[-*•]\s+(.*)$/);
+      if (ulMatch) {
+        flushPara();
+        if (listType && listType !== "ul") flushList();
+        listType = "ul";
+        listItems.push(ulMatch[1]);
+        continue;
+      }
+
+      var olMatch = trimmed.match(/^\d+[.)]\s+(.*)$/);
+      if (olMatch) {
+        flushPara();
+        if (listType && listType !== "ol") flushList();
+        listType = "ol";
+        listItems.push(olMatch[1]);
+        continue;
+      }
+
+      flushList();
+      paraBuf.push(trimmed);
+    }
+
+    flushPara();
+    flushList();
+
+    var html = htmlParts.join("\n");
+    html = html.replace(/@@KMATH(\d+)@@/g, function (_, idx) {
+      return escapeHtml(mathTokens[Number(idx)] || "");
+    });
+    return html;
+  }
+
+  window.renderMarkdown = function (mdText) {
+    var root = document.getElementById("content");
+    if (!root) return;
+    root.innerHTML = markdownToHtml(mdText);
+    if (typeof window.renderMathInElement === "function") {
+      try {
+        window.renderMathInElement(root, {
+          delimiters: [
+            { left: "$$", right: "$$", display: true },
+            { left: "\\[", right: "\\]", display: true },
+            { left: "$", right: "$", display: false },
+            { left: "\\(", right: "\\)", display: false }
+          ],
+          throwOnError: false,
+          strict: false
+        });
+      } catch (e) {
+        // Keep plain text fallback if KaTeX throws unexpectedly
+      }
+    }
+    window.scrollTo(0, 0);
+  };
+})();
+</script>
+</body>
+</html>

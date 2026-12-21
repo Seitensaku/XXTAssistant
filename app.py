@@ -15,6 +15,9 @@ import sys
 import webbrowser
 from pathlib import Path
 
+if os.name == "nt":
+    os.environ.setdefault("COMPLUS_LoadFromRemoteSources", "1")
+
 # Ensure neo/ root is on sys.path for embedded Python & mobile runners
 NEO_ROOT = Path(__file__).resolve().parent
 if str(NEO_ROOT) not in sys.path:
@@ -93,6 +96,20 @@ def main() -> int:
 
     try:
         launch_desktop_shell(bridge, controller, ui_url, on_close=server.stop)
+    except Exception as exc:
+        log.exception("Windows 桌面外壳启动失败")
+        try:
+            import ctypes
+
+            ctypes.windll.user32.MessageBoxW(
+                0,
+                f"启动失败：\n{exc}\n\n详细日志已写入 data/logs/app.log",
+                "超星学习通【破解版】 - 启动异常",
+                0x10,
+            )
+        except Exception:
+            pass
+        return 1
     finally:
         server.stop()
     return 0

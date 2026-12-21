@@ -6,27 +6,15 @@ import android.net.Uri
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
-import android.provider.Settings
-import androidx.core.content.FileProvider
-import com.chaquo.python.Python
 import com.xxtcracked.neo.BuildConfig
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.launch
 import org.json.JSONObject
 import java.io.File
-import java.io.FileOutputStream
-import java.net.HttpURLConnection
-import java.net.URL
-import java.util.concurrent.ConcurrentHashMap
 
 data class CliPluginSpec(
     val target: String,
@@ -53,44 +41,48 @@ data class CliPluginUiState(
 /**
  * Manages standalone headless Android CLI plugin APKs (agy / claude / codex).
  *
- * Why standalone plugin APKs?
- * Android 10-17 SELinux W^X strictly forbids executing downloaded binaries inside writable app
- * data directories (app_data_file -> Errno 13). Packaging each CLI as a lightweight headless
- * plugin APK lets Android PackageInstaller extract lib*.so into read-only executable
- * nativeLibraryDir while keeping the main xxtcracked APK slim (~25-35 MB).
+ * Pure mode (Option B): the main app holds zero nested APKs, zero local APK signers,
+ * and zero REQUEST_INSTALL_PACKAGES permission. Clicking download/install opens the
+ * configured GitHub Releases URL in the system browser so the user installs cleanly.
  */
 object CliPluginManager {
 
     private const val PREFS_NAME = "cli_plugin_prefs"
     private const val KEY_BASE_URL = "plugin_base_url"
 
+    // 固定指向自有域名 Cloudflare Pages 反代直链（自动同步 GitHub Releases 最新版）
+    const val DEFAULT_PLUGIN_RELEASE_BASE_URL = "https://xxt.reistone.top/download/files"
+    val DEFAULT_PLUGIN_URLS: Map<String, String> = mapOf(
+        "agy" to "",
+        "claude" to "",
+        "codex" to "",
+    )
+
     val specs: Map<String, CliPluginSpec> = linkedMapOf(
         "agy" to CliPluginSpec(
             target = "agy",
             displayName = "Antigravity (Gemini)",
-            packageName = "com.xxtcracked.mobile.plugin.agy",
-            apkFileName = "xxtcracked-Plugin-agy.apk",
+            packageName = "com.XxtAssistant.mobile.plugin.agy",
+            apkFileName = "XxtAssistant-Plugin-agy.apk",
             primaryBinary = "libagy_va39.so",
         ),
         "claude" to CliPluginSpec(
             target = "claude",
             displayName = "Claude Code (Claude)",
-            packageName = "com.xxtcracked.mobile.plugin.claude",
-            apkFileName = "xxtcracked-Plugin-claude.apk",
+            packageName = "com.XxtAssistant.mobile.plugin.claude",
+            apkFileName = "XxtAssistant-Plugin-claude.apk",
             primaryBinary = "libclaude.so",
         ),
         "codex" to CliPluginSpec(
             target = "codex",
             displayName = "Codex (ChatGPT)",
-            packageName = "com.xxtcracked.mobile.plugin.codex",
-            apkFileName = "xxtcracked-Plugin-codex.apk",
+            packageName = "com.XxtAssistant.mobile.plugin.codex",
+            apkFileName = "XxtAssistant-Plugin-codex.apk",
             primaryBinary = "libcodex.so",
         ),
     )
 
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val mainHandler = Handler(Looper.getMainLooper())
-    private val activeJobs = ConcurrentHashMap<String, Job>()
 
     private val _states = MutableStateFlow<Map<String, CliPluginUiState>>(
         specs.keys.associateWith { CliPluginUiState(target = it) },
@@ -102,9 +94,6 @@ object CliPluginManager {
 
     private val _toastEvents = MutableSharedFlow<String>(extraBufferCapacity = 8)
     val toastEvents: SharedFlow<String> = _toastEvents.asSharedFlow()
-
-    @Volatile
-    private var pendingInstallApk: File? = null
 
     fun dismissInstallDialog() {
         _installDialogTarget.value = null
@@ -125,6 +114,10 @@ object CliPluginManager {
         if (perTarget.isNotBlank()) return perTarget
         val savedBase = prefs.getString(KEY_BASE_URL, "")?.trim()?.trimEnd('/').orEmpty()
         if (savedBase.isNotBlank()) return "$savedBase/${spec.apkFileName}"
+        val defaultDirect = DEFAULT_PLUGIN_URLS[key]?.trim().orEmpty()
+        if (defaultDirect.isNotBlank()) return defaultDirect
+        val defaultBase = DEFAULT_PLUGIN_RELEASE_BASE_URL.trim().trimEnd('/')
+        if (defaultBase.isNotBlank()) return "$defaultBase/${spec.apkFileName}"
         val buildBase = BuildConfig.PLUGIN_BASE_URL.trim().trimEnd('/')
         if (buildBase.isNotBlank()) return "$buildBase/${spec.apkFileName}"
         return ""
@@ -138,7 +131,6 @@ object CliPluginManager {
             if (clean.endsWith(".apk", ignoreCase = true) || clean.contains(".apk?", ignoreCase = true)) {
                 putString("url_$key", clean)
             } else {
-                // Treat as a shared release base URL (works for all 3 plugins at once!)
                 putString(KEY_BASE_URL, clean.trimEnd('/'))
                 remove("url_$key")
             }
@@ -179,7 +171,6 @@ object CliPluginManager {
     fun refreshAll(context: Context): Map<String, CliPluginUiState> {
         val appCtx = context.applicationContext
         val pm = appCtx.packageManager
-        val prefs = appCtx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         val current = _states.value
         val updated = LinkedHashMap<String, CliPluginUiState>(specs.size)
         for ((key, spec) in specs) {
@@ -194,29 +185,18 @@ object CliPluginManager {
                 0L
             }
             val upgraded = installed && prev.versionCode > 0L && verCode > prev.versionCode
-            if (installed) {
-                if (upgraded) {
-                    val pendingVer = prefs.getString("pending_upstream_ver_$key", "")?.trim().orEmpty()
-                    if (pendingVer.isNotBlank()) {
-                        prefs.edit().putString("installed_upstream_ver_$key", pendingVer).remove("pending_upstream_ver_$key").apply()
-                    }
-                }
-                // Clean up temporary signed APK once system installation succeeded
-                runCatching {
-                    File(File(appCtx.cacheDir, "plugin_apks"), spec.apkFileName).delete()
-                }
-            }
             updated[key] = prev.copy(
                 installed = installed,
                 bundled = bundled,
                 versionName = ver,
                 versionCode = verCode,
+                downloading = false,
+                checkingUpdate = false,
                 updateAvailable = if (!installed || upgraded) false else prev.updateAvailable,
-                message = if (prev.downloading || prev.checkingUpdate) prev.message else when {
+                message = when {
                     !installed && bundled -> "已内置在主包"
                     !installed -> ""
                     upgraded -> "插件已更新至最新版本"
-                    prev.updateAvailable && prev.latestVersion.isNotBlank() -> "发现新版本 ${prev.latestVersion}"
                     else -> "插件已安装"
                 },
             )
@@ -249,409 +229,52 @@ object CliPluginManager {
     fun checkForPluginUpdate(context: Context, target: String) {
         val key = target.trim().lowercase()
         val spec = specs[key] ?: return
-        val appCtx = context.applicationContext
-        if (activeJobs[key]?.isActive == true) {
-            _toastEvents.tryEmit("该插件正在处理中，请稍候...")
-            return
-        }
-        val job = scope.launch {
-            try {
-                updateState(key) {
-                    it.copy(checkingUpdate = true, message = "正在检查 ${spec.displayName} 最新版本...")
-                }
-                val py = Python.getInstance()
-                val builderMod = py.getModule("android_plugin_builder")
-                val latestVer = builderMod.callAttr("get_latest_cli_version", key)?.toString()?.trim().orEmpty()
-                if (latestVer.isBlank()) {
-                    throw IllegalStateException("未能获取最新版本号")
-                }
-                val prefs = appCtx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-                val installedUpstream = getPluginAssetText(appCtx, key, "plugin_cli_version.txt").trim()
-                    .ifBlank { prefs.getString("installed_upstream_ver_$key", "")?.trim().orEmpty() }
-
-                val hasUpdate = installedUpstream.isBlank() || installedUpstream != latestVer
-                if (hasUpdate) {
-                    updateState(key) {
-                        it.copy(
-                            checkingUpdate = false,
-                            updateAvailable = true,
-                            latestVersion = latestVer,
-                            message = "发现新版本 $latestVer，请点击「更新插件」",
-                        )
-                    }
-                    _toastEvents.tryEmit("${spec.displayName} 发现新版本 $latestVer")
-                } else {
-                    updateState(key) {
-                        it.copy(
-                            checkingUpdate = false,
-                            updateAvailable = false,
-                            latestVersion = latestVer,
-                            message = "已是最新版本 ($latestVer)",
-                        )
-                    }
-                    _toastEvents.tryEmit("${spec.displayName} 已是最新版本 ($latestVer)")
-                }
-            } catch (e: Exception) {
-                val rawErr = (e.message ?: "检查更新失败").lineSequence().firstOrNull().orEmpty().take(80)
-                updateState(key) {
-                    it.copy(checkingUpdate = false, message = "检查更新失败：$rawErr")
-                }
-                _toastEvents.tryEmit("${spec.displayName} 检查更新失败：$rawErr")
-            } finally {
-                activeJobs.remove(key)
-            }
-        }
-        activeJobs[key] = job
-    }
-
-    private fun updateState(target: String, transform: (CliPluginUiState) -> CliPluginUiState) {
-        val key = target.trim().lowercase()
-        val cur = _states.value.toMutableMap()
-        val prev = cur[key] ?: CliPluginUiState(target = key)
-        cur[key] = transform(prev)
-        _states.value = cur
-    }
-
-    private class PythonProgressBridge(
-        private val onUpdate: (percent: Int, message: String) -> Unit,
-    ) {
-        @Suppress("unused")
-        fun onProgress(percent: Int, message: String) {
-            onUpdate(percent, message)
+        val resolvedUrl = getSavedUrlForTarget(context, key)
+        if (resolvedUrl.startsWith("http://", ignoreCase = true) ||
+            resolvedUrl.startsWith("https://", ignoreCase = true)
+        ) {
+            openDownloadInBrowser(context, key, resolvedUrl)
+        } else {
+            _toastEvents.tryEmit("尚未配置 ${spec.displayName} 插件 GitHub 更新地址")
+            openInstallDialog(key)
         }
     }
 
     fun requestDownloadOrInstall(context: Context, target: String) {
         val key = target.trim().lowercase()
-        if (!specs.containsKey(key)) return
-        if (activeJobs[key]?.isActive == true) {
-            _toastEvents.tryEmit("该插件正在下载打包中...")
-            return
-        }
+        val spec = specs[key] ?: return
         val resolvedUrl = getSavedUrlForTarget(context, key)
         if (resolvedUrl.startsWith("http://", ignoreCase = true) ||
             resolvedUrl.startsWith("https://", ignoreCase = true)
         ) {
-            startRemoteDownload(context, key, resolvedUrl)
+            openDownloadInBrowser(context, key, resolvedUrl)
         } else {
-            // Zero-server 1-tap flow: download official upstream ARM64 CLI -> pack & sign v2 APK locally -> launch Android installer!
-            startOnDeviceOfficialBuild(context, key)
+            _toastEvents.tryEmit("尚未配置 ${spec.displayName} 插件 GitHub 下载地址")
+            openInstallDialog(key)
         }
     }
 
-    fun startOnDeviceOfficialBuild(context: Context, target: String) {
+    fun openDownloadInBrowser(context: Context, target: String, urlStr: String) {
         val key = target.trim().lowercase()
         val spec = specs[key] ?: return
         val appCtx = context.applicationContext
-
-        activeJobs[key]?.cancel()
-        val job = scope.launch {
-            val stageDir = File(File(appCtx.cacheDir, "plugin_build"), key)
-            val apkDir = File(appCtx.cacheDir, "plugin_apks").apply { mkdirs() }
-            val signedApk = File(apkDir, spec.apkFileName)
-            try {
-                updateState(key) {
-                    it.copy(downloading = true, percent = 1, message = "正在连接官方下载源...")
-                }
-
-                val progressBridge = PythonProgressBridge { pct, msg ->
-                    updateState(key) {
-                        it.copy(
-                            downloading = true,
-                            percent = pct.coerceIn(0, 99),
-                            message = msg,
-                        )
-                    }
-                }
-
-                // 1. Download & extract official upstream Linux ARM64 binary (+ glibc/musl loader) via Python stdlib
-                val py = Python.getInstance()
-                val builderMod = py.getModule("android_plugin_builder")
-                builderMod.callAttr(
-                    "stage_cli_plugin_files",
-                    key,
-                    stageDir.absolutePath,
-                    progressBridge,
-                )
-
-                // 2. Compute strictly higher versionCode when updating an already-installed plugin
-                val installedPkg = runCatching {
-                    appCtx.packageManager.getPackageInfo(spec.packageName, 0)
-                }.getOrNull()
-                val installedCode = if (installedPkg != null) {
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                        installedPkg.longVersionCode
-                    } else {
-                        @Suppress("DEPRECATION")
-                        installedPkg.versionCode.toLong()
-                    }
-                } else {
-                    0L
-                }
-                val nextVersionCode = if (installedCode > 0L) (installedCode + 1L).toInt() else 1
-                val stagedUpstreamVer = runCatching {
-                    File(stageDir, "assets/plugin_cli_version.txt").takeIf { it.isFile }?.readText()?.trim().orEmpty()
-                }.getOrDefault("")
-                if (stagedUpstreamVer.isNotBlank()) {
-                    appCtx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-                        .edit()
-                        .putString("pending_upstream_ver_$key", stagedUpstreamVer)
-                        .apply()
-                }
-
-                // 3. Pack into aapt2 headless plugin APK template (with bumped versionCode) & sign v2/v3 on-device
-                AndroidApkPluginPacker.packAndSignPluginApk(
-                    context = appCtx,
-                    target = key,
-                    stageDir = stageDir,
-                    outSignedApk = signedApk,
-                    targetVersionCode = nextVersionCode,
-                ) { pct, msg ->
-                    updateState(key) {
-                        it.copy(
-                            downloading = true,
-                            percent = pct.coerceIn(0, 99),
-                            message = msg,
-                        )
-                    }
-                }
-
-                // 3. Free temporary staging files immediately before launching Android PackageInstaller
-                runCatching { stageDir.deleteRecursively() }
-
-                updateState(key) {
-                    it.copy(downloading = false, percent = 100, message = "打包完成，正在拉起系统安装器...")
-                }
-                launchApkInstaller(appCtx, signedApk)
-            } catch (e: Exception) {
-                runCatching { stageDir.deleteRecursively() }
-                val rawErr = (e.message ?: "下载或打包失败").lineSequence().firstOrNull().orEmpty()
-                val friendly = if (rawErr.contains("URLError", ignoreCase = true) ||
-                    rawErr.contains("timed out", ignoreCase = true) ||
-                    rawErr.contains("Connection", ignoreCase = true)
-                ) {
-                    "连接官方源失败，请检查网络或代理后重试"
-                } else {
-                    rawErr.take(100)
-                }
-                updateState(key) {
-                    it.copy(downloading = false, percent = 0, message = "失败：$friendly")
-                }
-                _toastEvents.tryEmit("${spec.displayName} 插件构建失败：$friendly")
-            } finally {
-                activeJobs.remove(key)
-            }
-        }
-        activeJobs[key] = job
-    }
-
-    fun startRemoteDownload(context: Context, target: String, urlStr: String) {
-        val key = target.trim().lowercase()
-        val spec = specs[key] ?: return
-        val appCtx = context.applicationContext
-
-        activeJobs[key]?.cancel()
-        val job = scope.launch {
-            updateState(key) {
-                it.copy(downloading = true, percent = 0, message = "正在连接插件下载源...")
-            }
-            val dir = File(appCtx.cacheDir, "plugin_apks").apply { mkdirs() }
-            val tmpFile = File(dir, "plugin_${key}.apk.part")
-            val outFile = File(dir, spec.apkFileName)
-            try {
-                var currentUrl = urlStr
-                var redirects = 0
-                lateinit var conn: HttpURLConnection
-                while (true) {
-                    conn = (URL(currentUrl).openConnection() as HttpURLConnection).apply {
-                        connectTimeout = 20_000
-                        readTimeout = 60_000
-                        instanceFollowRedirects = false
-                        setRequestProperty("User-Agent", "xxtcracked-Android/2.2")
-                    }
-                    val code = conn.responseCode
-                    if (code in 300..399) {
-                        val loc = conn.getHeaderField("Location")
-                        conn.disconnect()
-                        if (loc.isNullOrBlank() || redirects >= 6) {
-                            throw IllegalStateException("重定向失败 (HTTP $code)")
-                        }
-                        currentUrl = URL(URL(currentUrl), loc).toString()
-                        redirects++
-                        continue
-                    }
-                    if (code !in 200..299) {
-                        conn.disconnect()
-                        throw IllegalStateException("下载失败 (HTTP $code)")
-                    }
-                    break
-                }
-
-                val totalBytes = conn.contentLengthLong
-                var downloaded = 0L
-                var lastEmitMs = 0L
-                conn.inputStream.use { input ->
-                    FileOutputStream(tmpFile).use { output ->
-                        val buf = ByteArray(64 * 1024)
-                        while (true) {
-                            val n = input.read(buf)
-                            if (n <= 0) break
-                            output.write(buf, 0, n)
-                            downloaded += n
-                            val now = System.currentTimeMillis()
-                            if (now - lastEmitMs >= 180L || (totalBytes > 0 && downloaded >= totalBytes)) {
-                                lastEmitMs = now
-                                val dlMb = downloaded / (1024.0 * 1024.0)
-                                if (totalBytes > 0) {
-                                    val totMb = totalBytes / (1024.0 * 1024.0)
-                                    val pct = ((downloaded * 100L) / totalBytes).toInt().coerceIn(0, 99)
-                                    updateState(key) {
-                                        it.copy(
-                                            downloading = true,
-                                            percent = pct,
-                                            message = "下载中 %.1f / %.1f MB (%d%%)".format(dlMb, totMb, pct),
-                                        )
-                                    }
-                                } else {
-                                    updateState(key) {
-                                        it.copy(
-                                            downloading = true,
-                                            percent = -1,
-                                            message = "已下载 %.1f MB...".format(dlMb),
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-                conn.disconnect()
-
-                // Verify APK (ZIP) magic header PK\x03\x04
-                val header = ByteArray(4)
-                tmpFile.inputStream().use { it.read(header) }
-                if (tmpFile.length() < 64 * 1024 ||
-                    header[0] != 0x50.toByte() || header[1] != 0x4B.toByte()
-                ) {
-                    tmpFile.delete()
-                    throw IllegalStateException("下载文件不是有效的 APK 安装包，请检查下载地址")
-                }
-
-                if (outFile.exists()) outFile.delete()
-                if (!tmpFile.renameTo(outFile)) {
-                    tmpFile.copyTo(outFile, overwrite = true)
-                    tmpFile.delete()
-                }
-
-                updateState(key) {
-                    it.copy(downloading = false, percent = 100, message = "下载完成，正在拉起系统安装器...")
-                }
-                launchApkInstaller(appCtx, outFile)
-            } catch (e: Exception) {
-                tmpFile.delete()
-                val errMsg = e.message ?: "下载失败"
-                updateState(key) {
-                    it.copy(downloading = false, percent = 0, message = "下载失败：$errMsg")
-                }
-                _toastEvents.tryEmit("${spec.displayName} 插件下载失败：$errMsg")
-                // Offer local APK picker / URL editor as instant fallback
-                openInstallDialog(key)
-            } finally {
-                activeJobs.remove(key)
-            }
-        }
-        activeJobs[key] = job
-    }
-
-    fun installFromLocalUri(context: Context, target: String, uri: Uri) {
-        val key = target.trim().lowercase()
-        val spec = specs[key] ?: return
-        val appCtx = context.applicationContext
-        dismissInstallDialog()
-        scope.launch {
-            updateState(key) {
-                it.copy(downloading = true, percent = -1, message = "正在读取本地 APK 安装包...")
-            }
-            val dir = File(appCtx.cacheDir, "plugin_apks").apply { mkdirs() }
-            val outFile = File(dir, spec.apkFileName)
-            try {
-                appCtx.contentResolver.openInputStream(uri)?.use { input ->
-                    FileOutputStream(outFile).use { output ->
-                        input.copyTo(output, bufferSize = 64 * 1024)
-                    }
-                } ?: throw IllegalStateException("无法读取所选 APK 文件")
-
-                val header = ByteArray(4)
-                outFile.inputStream().use { it.read(header) }
-                if (outFile.length() < 32 * 1024 ||
-                    header[0] != 0x50.toByte() || header[1] != 0x4B.toByte()
-                ) {
-                    outFile.delete()
-                    throw IllegalStateException("所选文件不是有效的 APK 安装包")
-                }
-                updateState(key) {
-                    it.copy(downloading = false, percent = 100, message = "正在拉起系统安装器...")
-                }
-                launchApkInstaller(appCtx, outFile)
-            } catch (e: Exception) {
-                val errMsg = e.message ?: "安装失败"
-                updateState(key) {
-                    it.copy(downloading = false, percent = 0, message = "安装失败：$errMsg")
-                }
-                _toastEvents.tryEmit(errMsg)
-            }
-        }
-    }
-
-    fun launchApkInstaller(context: Context, apkFile: File) {
-        val appCtx = context.applicationContext
-        mainHandler.post {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
-                !appCtx.packageManager.canRequestPackageInstalls()
-            ) {
-                pendingInstallApk = apkFile
-                _toastEvents.tryEmit("请先授予「安装未知应用」权限，返回后将自动继续安装插件")
-                runCatching {
-                    val permIntent = Intent(
-                        Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
-                        Uri.parse("package:${appCtx.packageName}"),
-                    ).apply {
-                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                    }
-                    appCtx.startActivity(permIntent)
-                }
-                return@post
-            }
-            pendingInstallApk = null
-            runCatching {
-                val apkUri = FileProvider.getUriForFile(
-                    appCtx,
-                    "${appCtx.packageName}.fileprovider",
-                    apkFile,
-                )
-                val installIntent = Intent(Intent.ACTION_VIEW).apply {
-                    setDataAndType(apkUri, "application/vnd.android.package-archive")
-                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                }
-                appCtx.startActivity(installIntent)
-            }.onFailure { err ->
-                _toastEvents.tryEmit("无法拉起系统安装器：${err.message}")
-            }
-        }
-    }
-
-    fun resumePendingInstallIfAllowed(context: Context) {
-        val apk = pendingInstallApk ?: return
-        if (!apk.isFile) {
-            pendingInstallApk = null
+        val cleanUrl = urlStr.trim()
+        if (!cleanUrl.startsWith("http://", ignoreCase = true) &&
+            !cleanUrl.startsWith("https://", ignoreCase = true)
+        ) {
+            _toastEvents.tryEmit("插件下载地址无效：$cleanUrl")
             return
         }
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O ||
-            context.applicationContext.packageManager.canRequestPackageInstalls()
-        ) {
-            pendingInstallApk = null
-            launchApkInstaller(context, apk)
+        mainHandler.post {
+            runCatching {
+                val intent = Intent(Intent.ACTION_VIEW, Uri.parse(cleanUrl)).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                appCtx.startActivity(intent)
+                _toastEvents.tryEmit("已在浏览器打开 ${spec.displayName} 插件下载页，下载完成后请点击安装")
+            }.onFailure { err ->
+                _toastEvents.tryEmit("无法打开系统浏览器：${err.message}")
+            }
         }
     }
 

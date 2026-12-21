@@ -832,6 +832,7 @@ def launch_desktop_shell(
                 pass
 
     lib_dir = _add_webview2_dll_path()
+    os.environ.setdefault("COMPLUS_LoadFromRemoteSources", "1")
 
     import clr  # type: ignore
 
