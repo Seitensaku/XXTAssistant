@@ -709,7 +709,7 @@ def probe_api_model_thinking_profile(
     if step1_has_reasoning:
         code2, body2 = _raw_probe_chat(chat_url, api_key, {**base_payload, **disable_extra}, timeout_sec=timeout_sec)
         if code2 == 200 and not _response_has_reasoning_content(body2):
-            prof = _profile_toggle("none", param_mode=toggle_mode, probed=True, source="probe")
+            prof = _profile_toggle("enabled", param_mode=toggle_mode, probed=True, source="probe")
             save_cached_api_thinking_profile(t, chat_url, mid, prof)
             return prof
         if code2 in (400, 422) or (code2 == 200 and _response_has_reasoning_content(body2)):
@@ -729,7 +729,7 @@ def probe_api_model_thinking_profile(
                     prof = _profile_fixed_on("固定开启思考", param_mode="fixed_on", probed=True, source="probe")
                     save_cached_api_thinking_profile(t, chat_url, mid, prof)
                     return prof
-            prof = _profile_toggle("none", param_mode=toggle_mode, probed=True, source="probe")
+            prof = _profile_toggle("enabled", param_mode=toggle_mode, probed=True, source="probe")
             save_cached_api_thinking_profile(t, chat_url, mid, prof)
             return prof
         prof = _profile_none(probed=True, source="probe")
@@ -765,7 +765,7 @@ def get_api_model_thinking_profile(
         if "reasoner" in m:
             return _profile_fixed_on()
         if m == "deepseek-chat" or m.startswith(("deepseek-v3", "deepseek-v4", "deepseek-flash")):
-            return _profile_toggle("none")
+            return _profile_toggle("enabled")
         return _profile_none()
 
     if t == "qwen":
@@ -774,14 +774,14 @@ def get_api_model_thinking_profile(
         if "-instruct" in m:
             return _profile_none()
         if m.startswith(("qwen3", "qwen-plus", "qwen-flash", "qwen-turbo")):
-            return _profile_toggle("none")
+            return _profile_toggle("enabled")
         return _profile_none()
 
     if t == "zhipu":
         if m.startswith("glm-z1") or "-thinking" in m:
             return _profile_fixed_on()
         if m.startswith(("glm-4.5", "glm-4.6", "glm-4.7", "glm-5")):
-            return _profile_toggle("none")
+            return _profile_toggle("enabled")
         return _profile_none()
 
     if t == "doubao":
@@ -801,7 +801,7 @@ def get_api_model_thinking_profile(
         if "thinking" in m:
             return _profile_fixed_on()
         if m.startswith("kimi-k2.5"):
-            return _profile_toggle("none")
+            return _profile_toggle("enabled")
         return _profile_none()
 
     # custom (OpenAI-compatible)
@@ -822,7 +822,7 @@ def get_api_model_thinking_profile(
         or re.search(r"(?:^|/)kimi-k2\.5", m)
         or (re.search(r"(?:^|/)qwen3", m) and "-instruct" not in m)
     ):
-        return _profile_toggle("none")
+        return _profile_toggle("enabled")
     return _profile_none()
 
 
@@ -1025,6 +1025,10 @@ def _call_openai_api(
         get_cached_api_thinking_profile(target, chat_url, model)
         or get_api_model_thinking_profile(target, model)
     )
+    if not effort and thinking_profile.get("configurable"):
+        # 未显式设置思考深度时，采用模型 profile 的默认档位（默认开启思考），与界面默认值保持一致；
+        # 用户显式选择「关闭思考」(none / off) 时原样尊重，不走此回退。
+        effort = str(thinking_profile.get("default") or "").strip().lower()
     allow_vision = bool(config.get("custom_vision", True)) if target == "custom" else True
     has_images = allow_vision and any(q.get("image_b64") or q.get("image") for q in questions)
 
@@ -2204,8 +2208,17 @@ def pick_preferred_deepseek_model(models: list[str], current_model: str = "", pr
     return pick_preferred_api_model("deepseek", models, current_model, prefer_flash=prefer_flash)
 
 
-def check_api_provider_status(target: str, config: dict[str, Any], timeout_sec: int = 10) -> dict[str, Any]:
-    """Verify connectivity and fetch available models for any OpenAI-compatible API provider."""
+def check_api_provider_status(
+    target: str,
+    config: dict[str, Any],
+    timeout_sec: int = 10,
+    force_refresh: bool = False,
+) -> dict[str, Any]:
+    """Verify connectivity and fetch available models for any OpenAI-compatible API provider.
+
+    The model list is always requested live from the provider; ``force_refresh`` additionally
+    bypasses the cached thinking-depth probe so the returned profile is freshly detected.
+    """
     target = (target or "deepseek").strip().lower()
     if target not in OPENAI_API_SPECS:
         return {
@@ -2278,6 +2291,7 @@ def check_api_provider_status(target: str, config: dict[str, Any], timeout_sec: 
                 target,
                 active_model,
                 config,
+                force_refresh=bool(force_refresh),
                 timeout_sec=min(timeout_sec, 10),
             )
             if isinstance(probed, dict):

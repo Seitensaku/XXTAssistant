@@ -81,7 +81,7 @@ const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)");
 
 // Reuse the actual engine lists, including the group that is currently hidden.
 const track = document.querySelector(".model-track");
-document.querySelectorAll(".engines b").forEach(name => {
+document.querySelectorAll(".engines a").forEach(name => {
   const item = document.createElement("div");
   item.textContent = name.textContent;
   track.append(item);

@@ -7,7 +7,6 @@ import android.net.Uri
 import android.os.Bundle
 import android.os.SystemClock
 import com.xxtcracked.neo.BuildConfig
-import com.xxtcracked.neo.service.StudyLiveUpdateService
 
 /**
  * Exported ContentProvider IPC bridge for the standalone Exam Plugin (:plugin-exam).
@@ -40,7 +39,6 @@ class ExamHostBridgeProvider : ContentProvider() {
             ?: return errorBundle("宿主应用上下文尚未就绪")
 
         PythonBackendManager.ensureStarted(appCtx)
-        StudyLiveUpdateService.postUpdate(appCtx)
 
         val deadlineMs = SystemClock.elapsedRealtime() + HANDSHAKE_WAIT_TIMEOUT_MS
         var handshake = PythonBackendManager.getExamBridgeHandshake()

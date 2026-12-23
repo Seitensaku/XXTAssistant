@@ -394,18 +394,14 @@ object AppUpdateChecker {
 
     fun openUpdateItemDownload(context: Context, item: UpdateSummaryItem) {
         val appCtx = context.applicationContext
-        val url = item.downloadUrl.trim().ifBlank { MAIN_APP_DOWNLOAD_URL }
-        mainHandler.post {
-            runCatching {
-                val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
-                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                }
-                appCtx.startActivity(intent)
-                emitWebToast("已在浏览器打开 ${item.displayName} 下载页，下载完成后请点击安装")
-            }.onFailure { err ->
-                emitWebToast("无法打开系统浏览器：${err.message}")
-            }
-        }
+        val current = _updateDialogState.value
+        val remaining = current.items.filterNot { it.id == item.id }
+        _updateDialogState.value = current.copy(
+            items = remaining,
+            visible = if (remaining.isEmpty()) false else current.visible,
+        )
+        AppUpdateDownloadManager.enqueueDownload(appCtx, item)
+        emitWebToast("开始下载 ${item.displayName}，可在设置页底部查看进度")
     }
 
     fun openMainAppDownload(context: Context) {

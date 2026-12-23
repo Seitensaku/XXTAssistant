@@ -783,7 +783,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "custom_base_url": "",
     "custom_api_key": "",
     "custom_model": "",
-    "custom_reasoning_effort": "none",
+    "custom_reasoning_effort": "medium",
     "custom_vision": True,
     # 账号授权型 CLI 调用接口（不内置二进制，支持手动切换系统已安装/软件内置/自定义路径）
     "agy_source": "auto",

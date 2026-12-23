@@ -968,7 +968,12 @@ class NeoAppServer:
                                     cfg["custom_base_url"] = str(body["base_url"]).strip()
                                 if "custom_base_url" in body and body["custom_base_url"] is not None:
                                     cfg["custom_base_url"] = str(body["custom_base_url"]).strip()
-                            res = check_api_provider_status(target, cfg, timeout_sec=10)
+                            res = check_api_provider_status(
+                                target,
+                                cfg,
+                                timeout_sec=10,
+                                force_refresh=bool(body.get("force_refresh", False)),
+                            )
                         else:
                             res = check_deepseek_status(cfg, timeout_sec=10)
                         self._send_json({"ok": True, "target": target, "status": res})

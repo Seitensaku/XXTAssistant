@@ -26,6 +26,49 @@ object Material3WebInjector {
         return "${(argb shr 16) and 0xFF}, ${(argb shr 8) and 0xFF}, ${argb and 0xFF}"
     }
 
+    fun buildDocumentStartHideWindowsJs(): String {
+        val earlyCss = """
+            #appearanceCard, #wallpaperCard, #aiSettingsSubViewHead,
+            .app-header, .tab-bar, .url-bar, .desktop-only,
+            #mobileNavCard,
+            #rowAgyCustomPath, #rowClaudeCustomPath, #rowCodexCustomPath,
+            #btnInstallAgy, #btnUninstallAgy,
+            #btnInstallClaude, #btnUninstallClaude,
+            #btnInstallCodex, #btnUninstallCodex,
+            [data-cli-install], [data-cli-uninstall],
+            #dlStripAgy, #dlStripClaude, #dlStripCodex,
+            .settings-cmd-note {
+              display: none !important;
+            }
+        """.trimIndent()
+        return """
+            (function(){
+              try {
+                var css = ${JSONObject.quote(earlyCss)};
+                function mount() {
+                  try {
+                    var root = document.head || document.documentElement;
+                    if (!root) return false;
+                    var st = document.getElementById('m3-early-hide-win');
+                    if (!st) {
+                      st = document.createElement('style');
+                      st.id = 'm3-early-hide-win';
+                      root.appendChild(st);
+                    }
+                    st.textContent = css;
+                    return true;
+                  } catch (_) {
+                    return false;
+                  }
+                }
+                if (!mount()) {
+                  document.addEventListener('DOMContentLoaded', mount, { once: true });
+                }
+              } catch (_) {}
+            })();
+        """.trimIndent()
+    }
+
     fun buildExpressiveSkinJs(
         colorScheme: ColorScheme,
         isDark: Boolean,
@@ -207,14 +250,16 @@ object Material3WebInjector {
               background: rgba(var(--primary-rgb), 0.08) !important;
             }
             .ai-card-body {
-              padding: 12px 16px 16px !important;
+              padding: 0 16px !important;
+            }
+            .ai-card-body::before {
+              height: 12px !important;
+            }
+            .ai-card-body::after {
+              height: 16px !important;
             }
             .ai-card:not(.collapsed) .ai-card-body {
               pointer-events: auto !important;
-            }
-            .ai-card.collapsed .ai-card-body {
-              padding-top: 0 !important;
-              padding-bottom: 0 !important;
             }
             input, textarea {
               -webkit-user-select: text !important;
@@ -496,6 +541,222 @@ object Material3WebInjector {
               line-height: 1.4 !important;
               word-break: break-word !important;
             }
+            /* Android-only: in-app update download records below settings footer buttons */
+            #androidUpdateDownloadsBox {
+              display: flex;
+              flex-direction: column;
+              gap: 10px;
+              margin-top: 12px;
+              padding: 14px;
+              border-radius: 24px;
+              background: ${colorScheme.surfaceContainer.hex()} !important;
+              color: ${colorScheme.onSurface.hex()} !important;
+              box-sizing: border-box;
+            }
+            #androidUpdateDownloadsBox.android-update-downloads-hidden {
+              display: none !important;
+            }
+            .android-update-dl-titlebar {
+              display: flex;
+              align-items: center;
+              justify-content: space-between;
+              gap: 10px;
+              min-width: 0;
+            }
+            .android-update-dl-title {
+              flex: 1 1 auto;
+              min-width: 0;
+              font-size: calc(15px * var(--m3-fs, 1));
+              font-weight: 600;
+              color: ${colorScheme.onSurface.hex()};
+              line-height: 1.35;
+            }
+            .android-update-dl-speed {
+              flex: 0 0 auto;
+              display: none;
+              font-size: calc(12.5px * var(--m3-fs, 1));
+              font-weight: 600;
+              color: ${colorScheme.primary.hex()};
+              white-space: nowrap;
+            }
+            .android-update-dl-speed.is-active {
+              display: inline-block;
+            }
+            .android-update-dl-item {
+              display: flex;
+              align-items: center;
+              gap: 10px;
+              padding: 10px 12px;
+              border-radius: 18px;
+              background: ${colorScheme.surfaceContainerHigh.hex()} !important;
+              box-sizing: border-box;
+            }
+            .android-update-dl-main {
+              flex: 1 1 auto;
+              min-width: 0;
+            }
+            .android-update-dl-head {
+              display: flex;
+              align-items: center;
+              justify-content: space-between;
+              gap: 8px;
+            }
+            .android-update-dl-name-wrap {
+              display: flex;
+              align-items: baseline;
+              gap: 6px;
+              flex: 1 1 auto;
+              min-width: 0;
+            }
+            .android-update-dl-name {
+              font-size: calc(14px * var(--m3-fs, 1));
+              font-weight: 600;
+              color: ${colorScheme.onSurface.hex()};
+              overflow: hidden;
+              text-overflow: ellipsis;
+              white-space: nowrap;
+            }
+            .android-update-dl-version {
+              flex: 0 0 auto;
+              font-size: calc(12.5px * var(--m3-fs, 1));
+              color: ${colorScheme.onSurfaceVariant.hex()};
+              white-space: nowrap;
+            }
+            .android-update-dl-pct {
+              flex: 0 0 auto;
+              font-size: calc(12.5px * var(--m3-fs, 1));
+              color: ${colorScheme.onSurfaceVariant.hex()};
+              white-space: nowrap;
+            }
+            .android-update-dl-track {
+              height: 7px;
+              margin-top: 7px;
+              border-radius: 999px;
+              background: ${colorScheme.surfaceContainerHighest.hex()};
+              overflow: hidden;
+            }
+            .android-update-dl-bar {
+              height: 100%;
+              border-radius: 999px;
+              background: ${colorScheme.primary.hex()};
+              transition: width 220ms cubic-bezier(0.2, 0.0, 0.0, 1.0);
+            }
+            .android-update-dl-bar.is-failed {
+              background: ${colorScheme.error.hex()};
+            }
+            .android-update-dl-bar.is-paused {
+              background: ${colorScheme.outline.hex()};
+              opacity: 0.6;
+            }
+            .android-update-dl-error {
+              margin-top: 5px;
+              font-size: calc(12px * var(--m3-fs, 1));
+              line-height: 1.4;
+              color: ${colorScheme.error.hex()};
+              word-break: break-word;
+            }
+            .android-update-dl-actions {
+              flex: 0 0 auto;
+              display: flex;
+              align-items: center;
+              gap: 6px;
+            }
+            #androidUpdateDownloadsBox .android-update-dl-btn {
+              flex: 0 0 auto;
+              min-width: 0;
+              min-height: 36px !important;
+              padding: 5px 11px !important;
+              font-size: calc(13px * var(--m3-fs, 1)) !important;
+              white-space: nowrap;
+            }
+            #androidUpdateDownloadsBox .android-update-dl-btn-delete {
+              background: transparent !important;
+              color: ${colorScheme.error.hex()} !important;
+              border: 1px solid ${colorScheme.outlineVariant.hex()} !important;
+            }
+            @keyframes androidDlOverlayEnter {
+              from { opacity: 0; }
+              to { opacity: 1; }
+            }
+            .android-update-dl-confirm-overlay {
+              position: fixed;
+              top: 0;
+              right: 0;
+              bottom: 0;
+              left: 0;
+              z-index: 9999;
+              display: flex;
+              align-items: center;
+              justify-content: center;
+              padding: 24px;
+              background: rgba(0, 0, 0, 0.42);
+              backdrop-filter: blur(10px);
+              -webkit-backdrop-filter: blur(10px);
+              box-sizing: border-box;
+              animation: androidDlOverlayEnter var(--dur-fast, 167ms) var(--ease-decelerate, cubic-bezier(0.05, 0.7, 0.1, 1.0)) both;
+            }
+            .android-update-dl-confirm-overlay.modal-closing {
+              opacity: 0;
+              pointer-events: none;
+              animation: none;
+              transition: opacity var(--dur-fast, 167ms) var(--ease-accelerate, cubic-bezier(0.3, 0.0, 0.8, 0.15));
+            }
+            .android-update-dl-confirm-card {
+              width: 100%;
+              max-width: 340px;
+              display: flex;
+              flex-direction: column;
+              gap: 10px;
+              padding: 20px 18px 16px;
+              border-radius: 24px;
+              background: ${colorScheme.surfaceContainerHigh.hex()} !important;
+              color: ${colorScheme.onSurface.hex()} !important;
+              box-shadow: 0 16px 40px rgba(0, 0, 0, 0.28);
+              box-sizing: border-box;
+              animation: win11DialogEnter var(--dur-normal, 250ms) var(--ease-decelerate, cubic-bezier(0.05, 0.7, 0.1, 1.0)) both;
+            }
+            .android-update-dl-confirm-overlay.modal-closing .android-update-dl-confirm-card {
+              animation: win11DialogExit var(--dur-fast, 167ms) var(--ease-accelerate, cubic-bezier(0.3, 0.0, 0.8, 0.15)) both;
+            }
+            @media (prefers-reduced-motion: reduce) {
+              .android-update-dl-confirm-overlay,
+              .android-update-dl-confirm-overlay .android-update-dl-confirm-card {
+                animation: none !important;
+                transition: none !important;
+              }
+            }
+            html.reduce-motion .android-update-dl-confirm-overlay,
+            html.reduce-motion .android-update-dl-confirm-overlay .android-update-dl-confirm-card,
+            :root[data-motion="reduced"] .android-update-dl-confirm-overlay,
+            :root[data-motion="reduced"] .android-update-dl-confirm-overlay .android-update-dl-confirm-card {
+              animation: none !important;
+              transition: none !important;
+            }
+            .android-update-dl-confirm-title {
+              font-size: calc(17px * var(--m3-fs, 1));
+              font-weight: 600;
+              line-height: 1.35;
+              color: ${colorScheme.onSurface.hex()};
+            }
+            .android-update-dl-confirm-desc {
+              font-size: calc(14px * var(--m3-fs, 1));
+              line-height: 1.5;
+              color: ${colorScheme.onSurfaceVariant.hex()};
+              word-break: break-word;
+            }
+            .android-update-dl-confirm-actions {
+              display: flex;
+              justify-content: flex-end;
+              gap: 8px;
+              margin-top: 6px;
+            }
+            #__neo_android_dl_confirm_overlay .android-update-dl-confirm-btn {
+              flex: 0 0 auto;
+              min-width: 82px;
+              min-height: 40px !important;
+              padding: 6px 14px !important;
+              font-size: calc(14px * var(--m3-fs, 1)) !important;
+            }
             .btn-primary {
               background: ${colorScheme.primary.hex()} !important;
               color: ${colorScheme.onPrimary.hex()} !important;
@@ -617,6 +878,11 @@ object Material3WebInjector {
             html.legacy-no-flex-gap .modal-body > * + * {
               margin-top: 10px !important;
             }
+            html.legacy-no-flex-gap .ai-card-body::before,
+            html.legacy-no-flex-gap .ai-card-body::after {
+              margin-top: 0 !important;
+              margin-bottom: 0 !important;
+            }
             html.legacy-no-flex-gap .form-row > * + *,
             html.legacy-no-flex-gap .inline-row > * + *,
             html.legacy-no-flex-gap .btn-row > * + *,
@@ -646,7 +912,13 @@ object Material3WebInjector {
                 padding: 12px 14px !important;
               }
               .ai-card-body {
-                padding: 10px 14px 14px !important;
+                padding: 0 14px !important;
+              }
+              .ai-card-body::before {
+                height: 10px !important;
+              }
+              .ai-card-body::after {
+                height: 14px !important;
               }
               .form-row > label {
                 min-width: calc(70px * var(--m3-fs, 1)) !important;
@@ -661,6 +933,18 @@ object Material3WebInjector {
               .ob-footer .btn {
                 padding-left: 12px !important;
                 padding-right: 12px !important;
+              }
+              .android-update-dl-item {
+                gap: 8px !important;
+                padding: 9px 10px !important;
+              }
+              .android-update-dl-actions {
+                gap: 4px !important;
+              }
+              #androidUpdateDownloadsBox .android-update-dl-btn {
+                min-height: 34px !important;
+                padding: 5px 9px !important;
+                font-size: calc(12.5px * var(--m3-fs, 1)) !important;
               }
             }
         """.trimIndent()
@@ -684,13 +968,14 @@ object Material3WebInjector {
                     document.documentElement.classList.toggle('legacy-no-flex-gap', !_hasFlexGap);
                   }
                 } catch(_) {}
-                var st = document.getElementById('__neo_android_m3_skin');
+                var st = document.getElementById('m3-expressive-skin');
                 if (!st) {
                   st = document.createElement('style');
-                  st.id = '__neo_android_m3_skin';
-                  document.head.appendChild(st);
+                  st.id = 'm3-expressive-skin';
+                  (document.head || document.documentElement).appendChild(st);
                 }
                 st.textContent = ${JSONObject.quote(css)};
+                window.__neoM3SkinInjected = true;
 
                 // Android-only enhancement: inject manual OAuth authorization code input + smart paste/auto-submit into #authFlowBox
                 // (uses existing POST /api/cli/auth/stdin without touching shared web/index.html)
@@ -1134,6 +1419,303 @@ object Material3WebInjector {
                   });
                   footerRow.appendChild(dbgBtn);
                 }
+
+                // Android-only: lightweight confirm overlay for deleting a download record
+                var androidDlConfirmCloseTimer = null;
+                function isAndroidDlConfirmMotionReduced() {
+                  try {
+                    if (document.documentElement && document.documentElement.dataset && document.documentElement.dataset.motion === 'reduced') return true;
+                    if (document.documentElement && document.documentElement.classList && document.documentElement.classList.contains('reduce-motion')) return true;
+                    return !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+                  } catch (_) {
+                    return false;
+                  }
+                }
+                function cancelAndroidDlConfirmCloseTimer() {
+                  if (androidDlConfirmCloseTimer !== null) {
+                    clearTimeout(androidDlConfirmCloseTimer);
+                    androidDlConfirmCloseTimer = null;
+                  }
+                }
+                function removeAndroidUpdateDlConfirmImmediate() {
+                  cancelAndroidDlConfirmCloseTimer();
+                  var ov = document.getElementById('__neo_android_dl_confirm_overlay');
+                  if (ov && ov.parentNode) ov.parentNode.removeChild(ov);
+                }
+                function closeAndroidUpdateDlConfirm(immediate) {
+                  if (immediate) {
+                    removeAndroidUpdateDlConfirmImmediate();
+                    return;
+                  }
+                  var ov = document.getElementById('__neo_android_dl_confirm_overlay');
+                  if (!ov) return;
+                  if (ov.classList.contains('modal-closing')) return;
+                  if (isAndroidDlConfirmMotionReduced()) {
+                    removeAndroidUpdateDlConfirmImmediate();
+                    return;
+                  }
+                  cancelAndroidDlConfirmCloseTimer();
+                  ov.classList.add('modal-closing');
+                  androidDlConfirmCloseTimer = setTimeout(function() {
+                    androidDlConfirmCloseTimer = null;
+                    var cur = document.getElementById('__neo_android_dl_confirm_overlay');
+                    if (cur === ov) {
+                      ov.classList.remove('modal-closing');
+                      if (ov.parentNode) ov.parentNode.removeChild(ov);
+                    }
+                  }, 175);
+                }
+                function openAndroidUpdateDlConfirm(id, label, active) {
+                  removeAndroidUpdateDlConfirmImmediate();
+                  var overlay = document.createElement('div');
+                  overlay.id = '__neo_android_dl_confirm_overlay';
+                  overlay.className = 'android-update-dl-confirm-overlay';
+                  overlay.addEventListener('click', function(ev) {
+                    if (ev.target === overlay) closeAndroidUpdateDlConfirm();
+                  });
+                  var card = document.createElement('div');
+                  card.className = 'android-update-dl-confirm-card';
+                  card.addEventListener('click', function(ev) {
+                    if (ev.stopPropagation) ev.stopPropagation();
+                  });
+                  var titleEl = document.createElement('div');
+                  titleEl.className = 'android-update-dl-confirm-title';
+                  titleEl.textContent = '删除下载记录';
+                  var descEl = document.createElement('div');
+                  descEl.className = 'android-update-dl-confirm-desc';
+                  descEl.textContent = active
+                    ? '确定取消并删除「' + label + '」吗？'
+                    : '确定删除「' + label + '」吗？';
+                  var actionsEl = document.createElement('div');
+                  actionsEl.className = 'android-update-dl-confirm-actions';
+                  var cancelEl = document.createElement('button');
+                  cancelEl.type = 'button';
+                  cancelEl.className = 'btn btn-sm android-update-dl-confirm-btn';
+                  cancelEl.textContent = '取消';
+                  cancelEl.addEventListener('click', function() {
+                    closeAndroidUpdateDlConfirm();
+                  });
+                  var confirmEl = document.createElement('button');
+                  confirmEl.type = 'button';
+                  confirmEl.className = 'btn btn-sm btn-danger android-update-dl-confirm-btn';
+                  confirmEl.textContent = '确认删除';
+                  confirmEl.addEventListener('click', function() {
+                    closeAndroidUpdateDlConfirm();
+                    try {
+                      if (window.AndroidAppUpdateBridge && window.AndroidAppUpdateBridge.deleteDownloadedUpdate) {
+                        window.AndroidAppUpdateBridge.deleteDownloadedUpdate(id);
+                      }
+                    } catch (_) {}
+                  });
+                  actionsEl.appendChild(cancelEl);
+                  actionsEl.appendChild(confirmEl);
+                  card.appendChild(titleEl);
+                  card.appendChild(descEl);
+                  card.appendChild(actionsEl);
+                  overlay.appendChild(card);
+                  document.body.appendChild(overlay);
+                }
+                function formatAndroidUpdateDlSpeed(bytesPerSec) {
+                  var n = Number(bytesPerSec || 0);
+                  if (!isFinite(n) || n < 0) n = 0;
+                  if (n >= 1048576) {
+                    var mb = (n / 1048576).toFixed(2);
+                    if (mb.charAt(mb.length - 1) === '0') mb = mb.substring(0, mb.length - 1);
+                    if (mb.charAt(mb.length - 1) === '.') mb = mb.substring(0, mb.length - 1);
+                    return mb + ' MB/s';
+                  }
+                  if (n >= 1024) {
+                    return Math.round(n / 1024) + ' KB/s';
+                  }
+                  return Math.round(n) + ' B/s';
+                }
+
+                // Android-only: render in-app update download records right below the 4 settings footer buttons
+                window.__neoAndroidRefreshUpdateDownloads = function(rawJson) {
+                  try {
+                    var parsed = typeof rawJson === 'string' ? (rawJson.trim() ? JSON.parse(rawJson) : []) : rawJson;
+                    var list = Array.isArray(parsed) ? parsed : [];
+                    var validItems = [];
+                    list.forEach(function(rec) {
+                      if (rec && typeof rec === 'object') validItems.push(rec);
+                    });
+                    var settingsFooter = document.querySelector('#tab-settings .settings-footer-row');
+                    if (!settingsFooter || !settingsFooter.parentNode) return;
+                    var box = document.getElementById('androidUpdateDownloadsBox');
+                    if (!box) {
+                      box = document.createElement('div');
+                      box.id = 'androidUpdateDownloadsBox';
+                    }
+                    if (settingsFooter.nextSibling !== box) {
+                      settingsFooter.parentNode.insertBefore(box, settingsFooter.nextSibling);
+                    }
+                    while (box.firstChild) {
+                      box.removeChild(box.firstChild);
+                    }
+                    if (!validItems.length) {
+                      closeAndroidUpdateDlConfirm();
+                      box.classList.add('android-update-downloads-hidden');
+                      box.style.display = 'none';
+                      return;
+                    }
+                    box.classList.remove('android-update-downloads-hidden');
+                    box.style.display = 'flex';
+
+                    var hasDownloading = false;
+                    var totalSpeed = 0;
+                    validItems.forEach(function(rec) {
+                      var st = String(rec.status || '').toUpperCase();
+                      if (st === 'DOWNLOADING') {
+                        hasDownloading = true;
+                        var sp = Number(rec.speedBytesPerSec || 0);
+                        if (isFinite(sp) && sp > 0) totalSpeed += sp;
+                      }
+                    });
+
+                    var titleBar = document.createElement('div');
+                    titleBar.className = 'android-update-dl-titlebar';
+                    var titleEl = document.createElement('div');
+                    titleEl.className = 'android-update-dl-title';
+                    titleEl.textContent = '下载历史';
+                    var speedEl = document.createElement('div');
+                    speedEl.className = 'android-update-dl-speed' + (hasDownloading ? ' is-active' : '');
+                    speedEl.textContent = hasDownloading ? formatAndroidUpdateDlSpeed(totalSpeed) : '';
+                    titleBar.appendChild(titleEl);
+                    titleBar.appendChild(speedEl);
+                    box.appendChild(titleBar);
+
+                    validItems.forEach(function(rec) {
+                      var id = String(rec.id || '');
+                      var name = String(rec.displayName || rec.id || '更新');
+                      var version = String(rec.version || '');
+                      if (version && version.charAt(0) !== 'v' && version.charAt(0) !== 'V') {
+                        version = 'v' + version;
+                      }
+                      var status = String(rec.status || '').toUpperCase();
+                      var pct = Number(rec.progress || 0);
+                      if (!isFinite(pct)) pct = 0;
+                      pct = Math.max(0, Math.min(100, Math.round(pct)));
+
+                      var item = document.createElement('div');
+                      item.className = 'android-update-dl-item';
+
+                      var mainCol = document.createElement('div');
+                      mainCol.className = 'android-update-dl-main';
+
+                      var head = document.createElement('div');
+                      head.className = 'android-update-dl-head';
+
+                      var nameWrap = document.createElement('div');
+                      nameWrap.className = 'android-update-dl-name-wrap';
+
+                      var nameEl = document.createElement('span');
+                      nameEl.className = 'android-update-dl-name';
+                      nameEl.textContent = name;
+                      nameWrap.appendChild(nameEl);
+
+                      if (version) {
+                        var verEl = document.createElement('span');
+                        verEl.className = 'android-update-dl-version';
+                        verEl.textContent = version;
+                        nameWrap.appendChild(verEl);
+                      }
+                      head.appendChild(nameWrap);
+
+                      var pctEl = document.createElement('span');
+                      pctEl.className = 'android-update-dl-pct';
+                      if (status === 'COMPLETED') {
+                        pctEl.textContent = '已完成 100%';
+                      } else if (status === 'FAILED') {
+                        pctEl.textContent = '失败';
+                      } else if (status === 'PAUSED') {
+                        pctEl.textContent = '已暂停 ' + pct + '%';
+                      } else {
+                        pctEl.textContent = pct + '%';
+                      }
+                      head.appendChild(pctEl);
+                      mainCol.appendChild(head);
+
+                      var track = document.createElement('div');
+                      track.className = 'android-update-dl-track';
+                      var bar = document.createElement('div');
+                      bar.className = 'android-update-dl-bar' +
+                        (status === 'FAILED' ? ' is-failed' : '') +
+                        (status === 'PAUSED' ? ' is-paused' : '');
+                      bar.style.width = (status === 'COMPLETED' ? 100 : pct) + '%';
+                      track.appendChild(bar);
+                      mainCol.appendChild(track);
+
+                      if (status === 'FAILED' && rec.error) {
+                        var errEl = document.createElement('div');
+                        errEl.className = 'android-update-dl-error';
+                        errEl.textContent = String(rec.error);
+                        mainCol.appendChild(errEl);
+                      }
+                      item.appendChild(mainCol);
+
+                      var actions = document.createElement('div');
+                      actions.className = 'android-update-dl-actions';
+
+                      var primaryBtn = document.createElement('button');
+                      primaryBtn.type = 'button';
+                      primaryBtn.className = 'btn btn-xs android-update-dl-btn';
+                      if (status === 'DOWNLOADING') {
+                        primaryBtn.textContent = '暂停';
+                        primaryBtn.addEventListener('click', function() {
+                          try {
+                            if (window.AndroidAppUpdateBridge && window.AndroidAppUpdateBridge.pauseDownloadedUpdate) {
+                              window.AndroidAppUpdateBridge.pauseDownloadedUpdate(id);
+                            }
+                          } catch (_) {}
+                        });
+                      } else if (status === 'PAUSED') {
+                        primaryBtn.className = 'btn btn-xs btn-primary android-update-dl-btn';
+                        primaryBtn.textContent = '继续';
+                        primaryBtn.addEventListener('click', function() {
+                          try {
+                            if (window.AndroidAppUpdateBridge && window.AndroidAppUpdateBridge.resumeDownloadedUpdate) {
+                              window.AndroidAppUpdateBridge.resumeDownloadedUpdate(id);
+                            }
+                          } catch (_) {}
+                        });
+                      } else if (status === 'COMPLETED') {
+                        primaryBtn.className = 'btn btn-xs btn-primary android-update-dl-btn';
+                        primaryBtn.textContent = '安装';
+                        primaryBtn.addEventListener('click', function() {
+                          try {
+                            if (window.AndroidAppUpdateBridge && window.AndroidAppUpdateBridge.installDownloadedUpdate) {
+                              window.AndroidAppUpdateBridge.installDownloadedUpdate(id);
+                            }
+                          } catch (_) {}
+                        });
+                      } else {
+                        primaryBtn.textContent = '重试';
+                        primaryBtn.addEventListener('click', function() {
+                          try {
+                            if (window.AndroidAppUpdateBridge && window.AndroidAppUpdateBridge.retryDownloadedUpdate) {
+                              window.AndroidAppUpdateBridge.retryDownloadedUpdate(id);
+                            }
+                          } catch (_) {}
+                        });
+                      }
+                      actions.appendChild(primaryBtn);
+
+                      var deleteBtn = document.createElement('button');
+                      deleteBtn.type = 'button';
+                      deleteBtn.className = 'btn btn-xs android-update-dl-btn android-update-dl-btn-delete';
+                      deleteBtn.textContent = '删除';
+                      deleteBtn.addEventListener('click', function() {
+                        var fullLabel = name + (version ? ' ' + version : '');
+                        var active = status === 'DOWNLOADING' || status === 'PAUSED';
+                        openAndroidUpdateDlConfirm(id, fullLabel, active);
+                      });
+                      actions.appendChild(deleteBtn);
+
+                      item.appendChild(actions);
+                      box.appendChild(item);
+                    });
+                  } catch (_) {}
+                };
 
                 // Android-only: ensure desktop CLI source rows stay hidden & clear sticky focus on collapsible cards
                 ['cfgAgySource', 'cfgClaudeSource', 'cfgCodexSource'].forEach(function(id) {

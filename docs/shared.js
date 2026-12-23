@@ -9,10 +9,68 @@
     preference = ["light", "dark"].includes(value) ? value : "auto";
     document.documentElement.dataset.theme = preference === "auto"
       ? (system.matches ? "dark" : "light") : preference;
-    if (picker) {
-      picker.value = preference;
-      picker.title = `外观：${picker.selectedOptions[0].textContent}`;
-    }
+    if (picker) picker.sync(preference);
+  }
+
+  // Custom menu replacing the native <select>; mirrors a menu button for keyboard users.
+  function bindPicker() {
+    const root = document.querySelector(".theme");
+    const trigger = root && root.querySelector(".theme-button");
+    const menu = root && root.querySelector(".theme-menu");
+    if (!trigger || !menu) return;
+    const items = [...menu.querySelectorAll("[role=menuitemradio]")];
+    let open = false;
+
+    picker = {
+      setOpen(next, moveFocus = false) {
+        open = next;
+        menu.classList.toggle("open", open);
+        trigger.setAttribute("aria-expanded", String(open));
+        if (!moveFocus) return;
+        if (open) {
+          (items.find(item => item.getAttribute("aria-checked") === "true") || items[0]).focus();
+        } else {
+          trigger.focus();
+        }
+      },
+      sync(value) {
+        items.forEach(item => item.setAttribute("aria-checked", String(item.dataset.value === value)));
+        const current = items.find(item => item.dataset.value === value);
+        trigger.title = `外观：${current ? current.textContent.trim() : "跟随系统"}`;
+      }
+    };
+
+    trigger.addEventListener("click", event => picker.setOpen(!open, event.detail === 0));
+    items.forEach(item => item.addEventListener("click", () => {
+      apply(item.dataset.value);
+      try { localStorage.setItem(key, preference); } catch {}
+      picker.setOpen(false, true);
+    }));
+    document.addEventListener("click", event => {
+      if (open && !root.contains(event.target)) picker.setOpen(false);
+    });
+    root.addEventListener("keydown", event => {
+      const index = items.indexOf(document.activeElement);
+      if (event.key === "Escape") {
+        if (open) picker.setOpen(false, true);
+      } else if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+        event.preventDefault();
+        if (!open) {
+          picker.setOpen(true, true);
+          return;
+        }
+        const step = event.key === "ArrowDown" ? 1 : -1;
+        const next = index < 0 ? items.findIndex(item => item.getAttribute("aria-checked") === "true")
+          : (index + step + items.length) % items.length;
+        items[next < 0 ? (step > 0 ? 0 : items.length - 1) : next].focus();
+      } else if (event.key === "Home" || event.key === "End") {
+        if (index < 0) return;
+        event.preventDefault();
+        (event.key === "Home" ? items[0] : items[items.length - 1]).focus();
+      } else if (event.key === "Tab") {
+        picker.setOpen(false);
+      }
+    });
   }
 
   try { preference = localStorage.getItem(key); } catch {}
@@ -22,12 +80,8 @@
     if (event.key === key || event.key === null) apply(event.newValue);
   });
   document.addEventListener("DOMContentLoaded", () => {
-    picker = document.querySelector(".theme select");
+    bindPicker();
     apply(preference);
-    picker.addEventListener("change", () => {
-      apply(picker.value);
-      try { localStorage.setItem(key, preference); } catch {}
-    });
   });
 })();
 

@@ -21,18 +21,23 @@ class XxtCrackedApp : Application() {
     override fun onCreate() {
         super.onCreate()
         installCrashLogger()
-        com.xxtcracked.neo.runtime.DebugLogExporter.initRealtimeDiagLog(this)
-        dumpHistoricalExitReasons()
-        com.xxtcracked.neo.runtime.DebugLogExporter.recordAppEvent("App", "XxtAssistant App.onCreate started")
-        runCatching {
-            if (!Python.isStarted()) {
-                Python.start(AndroidPlatform(this))
-            }
-        }.onFailure { err ->
-            writeCrashFile("Python.start", err)
-        }
         runCatching { createLiveUpdateChannel() }
             .onFailure { err -> writeCrashFile("createLiveUpdateChannel", err) }
+        // Keep Application.onCreate() non-blocking: move disk log init and exit-reason trace dump
+        // off the main thread, and let PythonBackendManager start Chaquopy on Dispatchers.IO.
+        Thread(
+            {
+                runCatching {
+                    com.xxtcracked.neo.runtime.DebugLogExporter.initRealtimeDiagLog(this)
+                    dumpHistoricalExitReasons()
+                    com.xxtcracked.neo.runtime.DebugLogExporter.recordAppEvent(
+                        "App",
+                        "XxtAssistant App.onCreate background init done",
+                    )
+                }
+            },
+            "xxt-app-init",
+        ).start()
     }
 
     private fun dumpHistoricalExitReasons() {

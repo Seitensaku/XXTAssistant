@@ -28,6 +28,7 @@ import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
+import com.xxtcracked.neo.BuildConfig
 import com.xxtcracked.neo.runtime.DebugLogExporter
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -197,6 +198,7 @@ class ChaoxingWebViewController(
             return existing
         }
 
+        if (BuildConfig.DEBUG) { runCatching { WebView.setWebContentsDebuggingEnabled(true) } }
         val wv = KeepAliveWebView(mutableContext).apply {
             layoutParams = ViewGroup.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,

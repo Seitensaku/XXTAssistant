@@ -931,7 +931,7 @@
               </div>
             </div>
 
-            <div class="ob-feature-card ob-feature-highlight" style="--ob-delay: 860ms;">
+            <div class="ob-feature-card" style="--ob-delay: 860ms;">
               <div class="ob-feature-badge">02</div>
               <div class="ob-feature-body">
                 <div class="ob-feature-title">接入 DeepSeek、ChatGPT 等主流大模型</div>
@@ -982,7 +982,10 @@
             </div>
             <div class="form-row">
               <label for="obAccRemark">备注（可选）</label>
-              <input id="obAccRemark" class="input" type="text" autocomplete="off" placeholder="如：本人 / 大号" />
+              <div class="ob-remark-row flex-1">
+                <input id="obAccRemark" class="input" type="text" autocomplete="off" placeholder="如：本人 / 大号" />
+                <button type="button" id="btnObSaveAccInline" class="btn btn-primary btn-sm ob-remark-save-btn">保存并继续</button>
+              </div>
             </div>
           </div>
 

@@ -49,7 +49,7 @@ a { color: inherit; text-decoration: none }
 button,select { font: inherit; cursor: pointer; color: inherit }
 button { appearance: none; background: none; border: 0; padding: 0 }
 button,a,select { touch-action: manipulation; -webkit-tap-highlight-color: transparent }
-:focus-visible,.theme:focus-within { outline: 2px solid var(--text); outline-offset: 4px }
+:focus-visible { outline: 2px solid var(--text); outline-offset: 4px }
 svg { display: block; width: 1.3em; height: 1.3em; stroke: currentColor; fill: none; stroke-width: 1.75; stroke-linecap: round; stroke-linejoin: round; flex-shrink: 0 }
 .container { width: min(1160px,88%); margin-inline: auto }
 .topbar {
@@ -66,10 +66,40 @@ nav a,.git,footer a { transition: opacity .2s }
 nav a:hover,.git:hover,footer a:hover { opacity: .62 }
 .tools { gap: 22px }
 .git { gap: 7px; font-weight: 500 }
-.git svg,.theme svg { width: 20px; height: 20px }
+.git svg,.theme-button svg { width: 20px; height: 20px }
 .theme { position: relative; border-radius: 50%; justify-content: center; width: 32px; height: 32px }
-.theme:hover { background: var(--tray) }
-.theme select { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0 }
+.theme-button {
+  display: grid; place-items: center; width: 100%; height: 100%; border-radius: 50%;
+  transition: background-color .2s;
+}
+.theme-button:hover { background: var(--tray) }
+/* Custom appearance menu; anchored to the trigger's right edge so it never leaves the viewport. */
+.theme-menu {
+  position: absolute; top: calc(100% + 8px); right: 0; z-index: 1; display: grid; gap: 2px;
+  min-width: 176px; padding: 6px; background: var(--glass); border: 1px solid var(--line);
+  border-radius: var(--radius-control); box-shadow: var(--shadow);
+  -webkit-backdrop-filter: saturate(160%) blur(22px); backdrop-filter: saturate(160%) blur(22px);
+  opacity: 0; visibility: hidden; transform: translateY(-6px) scale(.96); transform-origin: top right;
+  transition: opacity .16s, transform .3s var(--ease), visibility .3s;
+}
+.theme-menu.open {
+  opacity: 1; visibility: visible; transform: none;
+  transition: opacity .22s, transform .3s var(--ease), visibility 0s;
+}
+.theme-menu button {
+  display: grid; grid-template-columns: 18px 1fr 18px; align-items: center; gap: 10px;
+  width: 100%; min-height: 40px; padding: 8px 10px; border-radius: 11px;
+  font-size: 14px; font-weight: 500; text-align: left; white-space: nowrap; transition: background-color .15s;
+}
+.theme-menu button svg { width: 18px; height: 18px }
+.theme-menu button:hover,.theme-menu button:focus-visible,.theme-menu button[aria-checked=true] { background: var(--tray) }
+.theme-menu button:focus-visible { outline-offset: 2px }
+.theme-menu button[aria-checked=true] { font-weight: 600 }
+.theme-check { opacity: 0; transition: opacity .15s }
+.theme-menu button[aria-checked=true] .theme-check { opacity: 1 }
+@media (pointer: coarse) {
+  .theme-menu button { min-height: 44px }
+}
 #menu,.menu-git { display: none }
 .pill,.link { display: inline-flex; gap: 9px; font-weight: 500; justify-content: center; white-space: nowrap; line-height: 1.25 }
 .pill { background: var(--text); color: var(--bg); border-radius: 99px; min-height: 48px; padding: 0 28px; transition: background-color .2s,transform .2s }
@@ -257,7 +287,16 @@ article p { margin-bottom: 30px }
 .centered .actions { justify-content: center; margin: 32px 0 0 }
 #engines .segments { margin: 34px auto }
 .engines { display: flex; gap: 14px; flex-wrap: wrap; justify-content: center }
-.engines b { padding: 16px 24px; background: var(--soft); border-radius: 18px; font-size: 18px }
+.engines a {
+  padding: 16px 24px; background: var(--soft); border-radius: 18px; font-size: 18px; font-weight: 700;
+  transition: background-color .25s, box-shadow .25s, transform .35s var(--ease);
+}
+@media (hover: hover) {
+  .engines a:hover {
+    background: var(--tray); box-shadow: inset 0 0 0 1px var(--line); transform: translateY(-2px);
+  }
+}
+.engines a:active { background: var(--tray); box-shadow: inset 0 0 0 1px var(--line); transform: scale(.97) }
 .engine-panels { min-height: 132px }
 .engine-panels [hidden] { display: none }
 .engine-panels>div:not([hidden]) { animation: enter .3s ease-out }
@@ -352,11 +391,11 @@ footer p:first-of-type { border-top: 1px solid var(--line); padding-top: 24px; m
   .bar .identity { min-height: 44px }
   .tools { gap: 2px; margin-right: -9px }
   .tools .git,.theme,#menu { display: grid; place-items: center; width: 44px; height: 44px }
-  .theme select { font-size: 16px }
   #menu svg,.tools .git svg { width: 21px; height: 21px }
   #menu:active { transform: none }
   #menu:active svg { transform: scale(.94) }
-  .theme svg { width: 23px; height: 23px }
+  .theme-button svg { width: 23px; height: 23px }
+  .theme-menu { min-width: 184px }
   .pill.small { position: relative; padding: 0 15px; min-height: 34px; font-size: 14px }
   .pill.small::before { content: ""; position: absolute; inset: -5px 0 }
   .link { min-height: 44px }
@@ -409,7 +448,7 @@ footer p:first-of-type { border-top: 1px solid var(--line); padding-top: 24px; m
   .models { min-height: 210px }
   .engine-panels { min-height: 265px }
   .engines { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 10px; max-width: 430px; margin-inline: auto }
-  .engines b { display: grid; place-items: center; font-size: clamp(13px,3.8vw,16px); padding: 8px 4px; min-height: 50px; border-radius: 15px }
+  .engines a { display: grid; place-items: center; font-size: clamp(13px,3.8vw,16px); padding: 8px 4px; min-height: 50px; border-radius: 15px }
   #cli .engines { grid-template-columns: 1fr }
   .platforms h3 { font-size: clamp(19px,5.6vw,22px); gap: 9px }
   .platforms .pill { width: 100%; min-height: 46px; font-size: 15px; padding-inline: 12px }
@@ -450,7 +489,6 @@ footer p:first-of-type { border-top: 1px solid var(--line); padding-top: 24px; m
 @media (pointer: coarse) and (min-width: 740px) {
   .tools { gap: 6px }
   .tools .git,.theme { min-width: 44px; height: 44px; justify-content: center }
-  .theme select { font-size: 16px }
   .bar .identity,nav a,.pill.small { min-height: 44px }
   nav a { display: flex; align-items: center }
   .live { min-height: 44px; margin-block: -11px }
@@ -458,7 +496,8 @@ footer p:first-of-type { border-top: 1px solid var(--line); padding-top: 24px; m
 /* Continuous corners for surfaces. Retain circular ends on pills and progress bars. */
 @supports (corner-shape: squircle) {
   :is(article,.platforms aside,.segments,.segments button,.identity img,
-    .display,.window,.wall,.phone,.glass,.toast,.course i,.engines b,.crop,.crop>div,
+    .display,.window,.wall,.phone,.glass,.toast,.course i,.engines a,.crop,.crop>div,
+    .theme-menu,.theme-menu button,
     .tiles svg,.kinds svg,.notice,.hero-card,.toggle-btn,.card,.file-item,.file-ver,
     .btn:not(.btn-hero),.btn-upcoming,.quiz,.quiz li,.island,.island-screen,.wheel,.sign-alert),
   .segments::before,.wheel::before { corner-shape: superellipse(1.55) }

@@ -2,6 +2,8 @@ package com.xxtcracked.neo.ui.screens.study_v2
 
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
@@ -9,9 +11,13 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
@@ -26,6 +32,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -75,17 +82,36 @@ import androidx.compose.material3.pulltorefresh.pullToRefresh
 import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.drawscope.clipRect
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.graphics.painter.Painter
+import androidx.compose.ui.graphics.vector.rememberVectorPainter
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.xxtcracked.neo.ui.theme.NeoMotion
 import com.xxtcracked.neo.webview.ChaoxingBrowserMode
@@ -97,6 +123,14 @@ import kotlinx.coroutines.withContext
 fun StudyHomeDashboard(
     state: StudyV2StateHolder,
     onGoToAccountSettings: () -> Unit = {},
+    boundsRegistry: CourseBoundsRegistry? = null,
+    measureCardKeyState: State<String?>? = null,
+    hiddenCourseKeyState: State<String?>? = null,
+    collapseTargetKeyState: State<String?>? = null,
+    splitCourseKeyState: State<String?>? = null,
+    detailProgressProvider: (() -> Float)? = null,
+    coursesListState: LazyListState = rememberLazyListState(),
+    onPendingReturnScrollTargetChange: (String, Pair<Int, Int>?) -> Unit = { _, _ -> },
     modifier: Modifier = Modifier,
 ) {
     LaunchedEffect(state.homeSubTab) {
@@ -108,9 +142,21 @@ fun StudyHomeDashboard(
     }
 
     var selectedMessage by remember { mutableStateOf<StudyInboxMessage?>(null) }
+    val splitOffsetPx = with(LocalDensity.current) { 140.dp.toPx() }
+    val topSplitModifier = if (detailProgressProvider != null && splitCourseKeyState != null) {
+        Modifier.graphicsLayer {
+            compositingStrategy = CompositingStrategy.ModulateAlpha
+            val active = splitCourseKeyState.value != null
+            val t = if (active) detailProgressProvider().coerceIn(0f, 1f) else 0f
+            translationY = -splitOffsetPx * t
+            alpha = (1f - t * 1.85f).coerceIn(0f, 1f)
+        }
+    } else {
+        Modifier
+    }
 
     Column(modifier = modifier.fillMaxSize()) {
-        // Segmented top selector: 课程 / 作业 / 收件箱
+        // Segmented top selector: 课程 / 作业 / 收件箱 (part of upper curtain -> slides UP together)
         val todoHwCount = remember(state.homeworks) {
             state.homeworks.count { it.statusGroup == 0 || it.statusGroup == 1 }
         }
@@ -121,6 +167,7 @@ fun StudyHomeDashboard(
         SingleChoiceSegmentedButtonRow(
             modifier = Modifier
                 .fillMaxWidth()
+                .then(topSplitModifier)
                 .padding(horizontal = 16.dp, vertical = 10.dp),
         ) {
             StudyHomeSubTab.entries.forEachIndexed { idx, tab ->
@@ -213,7 +260,17 @@ fun StudyHomeDashboard(
                         modifier = Modifier.fillMaxSize(),
                     ) { currentSubTab ->
                         when (currentSubTab) {
-                            StudyHomeSubTab.COURSES -> CoursesTabContent(state = state)
+                            StudyHomeSubTab.COURSES -> CoursesTabContent(
+                                state = state,
+                                boundsRegistry = boundsRegistry,
+                                measureCardKeyState = measureCardKeyState,
+                                hiddenCourseKeyState = hiddenCourseKeyState,
+                                collapseTargetKeyState = collapseTargetKeyState,
+                                splitCourseKeyState = splitCourseKeyState,
+                                detailProgressProvider = detailProgressProvider,
+                                coursesListState = coursesListState,
+                                onPendingReturnScrollTargetChange = onPendingReturnScrollTargetChange,
+                            )
                             StudyHomeSubTab.HOMEWORK -> HomeworksTabContent(state = state)
                             StudyHomeSubTab.INBOX -> InboxTabContent(
                                 state = state,
@@ -308,12 +365,55 @@ fun StudyHomeDashboard(
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun CoursesTabContent(state: StudyV2StateHolder) {
+private fun CoursesTabContent(
+    state: StudyV2StateHolder,
+    boundsRegistry: CourseBoundsRegistry? = null,
+    measureCardKeyState: State<String?>? = null,
+    hiddenCourseKeyState: State<String?>? = null,
+    collapseTargetKeyState: State<String?>? = null,
+    splitCourseKeyState: State<String?>? = null,
+    detailProgressProvider: (() -> Float)? = null,
+    coursesListState: LazyListState = rememberLazyListState(),
+    onPendingReturnScrollTargetChange: (String, Pair<Int, Int>?) -> Unit = { _, _ -> },
+) {
     val displayed = remember(state.courses, state.searchQuery, state.sortMode, state.openHistory) {
         state.displayedCourses()
     }
-    val onOpenCourse: (StudyCourse) -> Unit = remember(state) {
-        { course -> state.openCourse(course) }
+    val density = LocalDensity.current
+    val onOpenCourse: (StudyCourse) -> Unit = remember(
+        state,
+        coursesListState,
+        density,
+        onPendingReturnScrollTargetChange,
+    ) {
+        { course ->
+            val target: Pair<Int, Int>? = if (state.sortMode == CourseSortMode.RECENT_OPEN) {
+                0 to 0
+            } else {
+                val layoutInfo = coursesListState.layoutInfo
+                val itemInfo = layoutInfo.visibleItemsInfo.firstOrNull { it.key == course.key }
+                if (itemInfo == null) {
+                    null
+                } else {
+                    val visibleTop = 0
+                    val bottomMarginPx = with(density) { 12.dp.roundToPx() }
+                    val visibleBottom = layoutInfo.viewportEndOffset - bottomMarginPx
+                    if (itemInfo.offset < visibleTop) {
+                        itemInfo.index to 0
+                    } else if (itemInfo.offset + itemInfo.size > visibleBottom) {
+                        val deltaDown = (itemInfo.offset + itemInfo.size) - visibleBottom
+                        val anchor = layoutInfo.visibleItemsInfo.firstOrNull {
+                            it.offset + it.size > deltaDown
+                        } ?: itemInfo
+                        anchor.index to (deltaDown - anchor.offset).coerceAtLeast(0)
+                    } else {
+                        null
+                    }
+                }
+            }
+            onPendingReturnScrollTargetChange(course.key, target)
+            state.openCourse(course)
+        }
     }
     var scrollToTopTrigger by remember { mutableStateOf(0) }
     var wasCoursesLoading by remember { mutableStateOf(false) }
@@ -334,149 +434,62 @@ private fun CoursesTabContent(state: StudyV2StateHolder) {
         wasCoursesLoading = state.coursesLoading
     }
 
-    Column(modifier = Modifier.fillMaxSize()) {
-        // Search box
-        OutlinedTextField(
-            value = state.searchQuery,
-            onValueChange = { state.searchQuery = it },
-            placeholder = { Text("搜索课程名、老师或拼音...") },
-            leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
-            trailingIcon = {
-                AnimatedVisibility(
-                    visible = state.searchQuery.isNotEmpty(),
-                    enter = fadeIn(NeoMotion.emphasizedEnterTween(160)) + scaleIn(initialScale = 0.8f, animationSpec = NeoMotion.fastSpatialSpring()),
-                    exit = fadeOut(NeoMotion.emphasizedExitTween(120)) + scaleOut(targetScale = 0.8f, animationSpec = NeoMotion.fastSpatialSpring()),
-                ) {
-                    IconButton(onClick = { state.searchQuery = "" }) {
-                        Icon(Icons.Rounded.Close, contentDescription = "清空搜索")
-                    }
-                }
-            },
-            singleLine = true,
-            shape = RoundedCornerShape(16.dp),
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp),
-        )
-
-        // Sort chips (scrollable on small screens) + pinned right-aligned progress counter
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Row(
-                modifier = Modifier
-                    .weight(1f)
-                    .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                CourseSortMode.entries.forEach { mode ->
-                    FilterChip(
-                        selected = state.sortMode == mode,
-                        onClick = {
-                            if (state.sortMode == mode) {
-                                scrollToTopTrigger++
-                            } else {
-                                state.sortMode = mode
-                            }
-                        },
-                        label = { Text(mode.label, maxLines = 1, softWrap = false) },
-                    )
-                }
-            }
-            if (state.progressLoading && state.progressTotalCount > 0) {
-                Text(
-                    text = "${state.progressDoneCount}/${state.progressTotalCount}",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.primary,
-                    maxLines = 1,
-                    softWrap = false,
-                    modifier = Modifier.padding(start = 8.dp),
-                )
-            }
+    val upperSplitOffsetPx = with(density) { 140.dp.toPx() }
+    val lowerSplitOffsetPx = with(density) { 160.dp.toPx() }
+    val upperHeaderSplitModifier = if (detailProgressProvider != null && splitCourseKeyState != null) {
+        Modifier.graphicsLayer {
+            compositingStrategy = CompositingStrategy.ModulateAlpha
+            val active = splitCourseKeyState.value != null
+            val t = if (active) detailProgressProvider().coerceIn(0f, 1f) else 0f
+            translationY = -upperSplitOffsetPx * t
+            alpha = (1f - t * 1.85f).coerceIn(0f, 1f)
         }
-
-        AnimatedVisibility(
-            visible = state.progressLoading && state.courses.isNotEmpty(),
-            enter = expandVertically(animationSpec = NeoMotion.sizeSpring()) + fadeIn(NeoMotion.emphasizedEnterTween(180)),
-            exit = shrinkVertically(animationSpec = NeoMotion.sizeSpring()) + fadeOut(NeoMotion.emphasizedExitTween(140)),
-        ) {
-            val rawStreamFraction = if (state.progressTotalCount > 0) {
-                (state.progressDoneCount.toFloat() / state.progressTotalCount.toFloat()).coerceIn(0f, 1f)
-            } else {
-                0f
-            }
-            val animatedStreamFraction by animateFloatAsState(
-                targetValue = rawStreamFraction,
-                animationSpec = NeoMotion.defaultSpatialSpring(),
-                label = "coursesStreamProgress",
-            )
-            if (rawStreamFraction > 0f) {
-                LinearProgressIndicator(
-                    progress = { animatedStreamFraction },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(2.dp),
-                )
-            } else {
-                LinearProgressIndicator(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(2.dp),
-                )
-            }
+    } else {
+        Modifier
+    }
+    var headerHeightPx by remember { mutableIntStateOf(-1) }
+    val headerHeightDp = if (headerHeightPx > 0) {
+        with(density) { headerHeightPx.toDp() }
+    } else {
+        120.dp
+    }
+    val effectiveHeaderHeightPx = if (headerHeightPx > 0) headerHeightPx.toFloat() else with(density) { 120.dp.toPx() }
+    val listHeaderClipModifier = Modifier.drawWithContent {
+        val active = splitCourseKeyState?.value != null
+        val t = if (active && detailProgressProvider != null) detailProgressProvider().coerceIn(0f, 1f) else 0f
+        val clipTop = (effectiveHeaderHeightPx - upperSplitOffsetPx * t).coerceAtLeast(0f)
+        clipRect(top = clipTop) {
+            this@drawWithContent.drawContent()
         }
+    }
+    val showInitialCoursesCenterLoader = state.coursesLoading && state.courses.isEmpty() && !state.coursesLoadedOnce
+    val coursesStage = when {
+        !state.initialCacheReady && state.courses.isEmpty() -> -1
+        showInitialCoursesCenterLoader -> 0
+        state.coursesError != null && state.courses.isEmpty() -> 1
+        displayed.isEmpty() -> 2
+        else -> 3
+    }
 
-        AnimatedVisibility(
-            visible = state.rateLimited,
-            enter = expandVertically(animationSpec = NeoMotion.sizeSpring()) + fadeIn(NeoMotion.emphasizedEnterTween(200)),
-            exit = shrinkVertically(animationSpec = NeoMotion.sizeSpring()) + fadeOut(NeoMotion.emphasizedExitTween(140)),
-        ) {
-            Surface(
-                color = MaterialTheme.colorScheme.errorContainer,
-                contentColor = MaterialTheme.colorScheme.onErrorContainer,
-                shape = RoundedCornerShape(14.dp),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 6.dp),
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Icon(Icons.Rounded.WarningAmber, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Text(
-                        text = "触发学习通频率保护（9010），已自动暂停后台抓取。请在网页完成验证后下拉刷新。",
-                        style = MaterialTheme.typography.labelMedium,
-                        modifier = Modifier.weight(1f),
-                    )
-                }
-            }
-        }
-
-        val showInitialCoursesCenterLoader = state.coursesLoading && state.courses.isEmpty() && !state.coursesLoadedOnce
-        val coursesStage = when {
-            showInitialCoursesCenterLoader -> 0
-            state.coursesError != null && state.courses.isEmpty() -> 1
-            displayed.isEmpty() -> 2
-            else -> 3
-        }
+    // Use a full-height Box so LazyColumn spans all the way from below the segmented bar to the
+    // fixed Bottom NavigationBar. During the 3-part split transition:
+    // - Upper cards glide UP smoothly through the vacated header area (clipped exactly at the sliding header's bottom)
+    // - Clicked card frame stays in place and fades cleanly while shared elements fly
+    // - Lower cards glide DOWN cleanly behind the fixed Bottom NavigationBar (0 bottom clip seam)
+    Box(modifier = Modifier.fillMaxSize()) {
         StudyPullToRefreshBox(
             isRefreshing = state.coursesLoading && !showInitialCoursesCenterLoader,
             enabled = state.isCoursesPullRefreshEnabled,
             onRefresh = { state.refreshCourses(forceProgress = true, userInitiated = true) },
-            modifier = Modifier
-                .weight(1f)
-                .fillMaxWidth(),
+            indicatorTopPadding = headerHeightDp,
+            modifier = Modifier.fillMaxSize(),
         ) {
             AnimatedContent(
                 targetState = coursesStage to state.sortMode,
                 transitionSpec = {
-                    if (targetState.second != initialState.second) {
+                    if (initialState.first == -1 && targetState.first == 3) {
+                        EnterTransition.None togetherWith ExitTransition.None
+                    } else if (targetState.second != initialState.second) {
                         NeoMotion.lateralTabSwitch(
                             movingRight = targetState.second.ordinal > initialState.second.ordinal,
                         )
@@ -485,57 +498,137 @@ private fun CoursesTabContent(state: StudyV2StateHolder) {
                     }
                 },
                 label = "coursesSortAndStageTransition",
-                modifier = Modifier.fillMaxSize(),
+                modifier = Modifier
+                    .fillMaxSize()
+                    .then(listHeaderClipModifier),
             ) { (stage, activeSortMode) ->
                 val sortItems = remember(state.courses, state.searchQuery, activeSortMode, state.openHistory) {
                     state.displayedCourses(activeSortMode)
                 }
                 when (stage) {
+                    -1 -> {
+                        Box(modifier = Modifier.fillMaxSize())
+                    }
                     0 -> {
-                        LoadingCenter("正在抓取「我学的课」（体验新版）...")
+                        Box(modifier = Modifier.fillMaxSize().padding(top = headerHeightDp)) {
+                            LoadingCenter("正在抓取「我学的课」（体验新版）...")
+                        }
                     }
                     1 -> {
-                        ErrorRetryCard(
-                            message = state.coursesError.orEmpty(),
-                            onOpenWeb = { state.openLoginPage() },
-                        )
+                        Box(modifier = Modifier.fillMaxSize().padding(top = headerHeightDp)) {
+                            ErrorRetryCard(
+                                message = state.coursesError.orEmpty(),
+                                onOpenWeb = { state.openLoginPage() },
+                            )
+                        }
                     }
                     2 -> {
-                        EmptyCenter(
-                            title = if (state.searchQuery.isNotBlank()) "未找到匹配的课程" else "暂无进行中的课程",
-                            subtitle = if (state.searchQuery.isNotBlank()) {
-                                "尝试更换关键词，或清空搜索框"
-                            } else {
-                                "仅展示「我学的课」且未结束的课程；下拉可刷新当前页"
-                            },
-                        )
+                        Box(modifier = Modifier.fillMaxSize().padding(top = headerHeightDp)) {
+                            EmptyCenter(
+                                title = if (state.searchQuery.isNotBlank()) "未找到匹配的课程" else "暂无进行中的课程",
+                                subtitle = if (state.searchQuery.isNotBlank()) {
+                                    "尝试更换关键词，或清空搜索框"
+                                } else {
+                                    "仅展示「我学的课」且未结束的课程；下拉可刷新当前页"
+                                },
+                            )
+                        }
                     }
                     else -> {
-                        val listState = rememberLazyListState()
                         var lastHandledScrollTrigger by remember { mutableStateOf(scrollToTopTrigger) }
                         LaunchedEffect(scrollToTopTrigger) {
                             if (scrollToTopTrigger > lastHandledScrollTrigger) {
                                 lastHandledScrollTrigger = scrollToTopTrigger
-                                if (listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 0) {
-                                    listState.animateScrollToItem(0)
+                                if (coursesListState.firstVisibleItemIndex > 0 || coursesListState.firstVisibleItemScrollOffset > 0) {
+                                    coursesListState.animateScrollToItem(0)
                                 }
                             }
                         }
+                        val cardPalette = rememberCourseCardPalette()
+                        // Compute active split index ONCE per list (not inside each item!) and read it
+                        // strictly inside graphicsLayer so toggling splitCourseKeyState triggers 0 card recompositions.
+                        val splitActiveIndexState = remember(sortItems, splitCourseKeyState) {
+                            derivedStateOf {
+                                val key = splitCourseKeyState?.value ?: return@derivedStateOf -1
+                                sortItems.indexOfFirst { it.key == key }
+                            }
+                        }
                         LazyColumn(
-                            state = listState,
-                            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 96.dp),
+                            state = coursesListState,
+                            contentPadding = PaddingValues(
+                                start = 16.dp,
+                                end = 16.dp,
+                                top = headerHeightDp + 4.dp,
+                                bottom = 96.dp,
+                            ),
                             verticalArrangement = Arrangement.spacedBy(12.dp),
                             modifier = Modifier.fillMaxSize(),
                         ) {
-                            items(
+                            itemsIndexed(
                                 items = sortItems,
-                                key = { it.key },
-                                contentType = { "course_card" },
-                            ) { course ->
+                                key = { _, item -> item.key },
+                                contentType = { _, item ->
+                                    when {
+                                        item.totalTasks > 0 && item.metaText.isNotBlank() -> 0
+                                        item.totalTasks > 0 -> 1
+                                        item.metaText.isNotBlank() -> 2
+                                        else -> 3
+                                    }
+                                },
+                            ) { index, course ->
+                                val isHidden = hiddenCourseKeyState?.value == course.key
+                                val shouldMeasure = measureCardKeyState?.value == course.key
+                                val cardSplitModifier = remember(
+                                    index,
+                                    course.key,
+                                    detailProgressProvider,
+                                    collapseTargetKeyState,
+                                    splitCourseKeyState,
+                                    splitActiveIndexState,
+                                    upperSplitOffsetPx,
+                                    lowerSplitOffsetPx,
+                                ) {
+                                    if (detailProgressProvider != null && (splitCourseKeyState != null || collapseTargetKeyState != null)) {
+                                        Modifier.graphicsLayer {
+                                            compositingStrategy = CompositingStrategy.ModulateAlpha
+                                            // Hide the entire target card cleanly while the Detail container collapses onto it
+                                            if (collapseTargetKeyState?.value == course.key) {
+                                                alpha = 0f
+                                                return@graphicsLayer
+                                            }
+                                            val activeIndex = splitActiveIndexState.value
+                                            if (activeIndex < 0) return@graphicsLayer
+                                            val t = detailProgressProvider().coerceIn(0f, 1f)
+                                            if (t <= 0.0001f) return@graphicsLayer
+                                            when {
+                                                // Upper cards: slide UP 1:1 locked with SearchBox & SortChips!
+                                                index < activeIndex -> {
+                                                    translationY = -upperSplitOffsetPx * t
+                                                    alpha = (1f - t * 1.85f).coerceIn(0f, 1f)
+                                                }
+                                                // Clicked middle card: stay in place while card frame fades cleanly
+                                                index == activeIndex -> {
+                                                    alpha = (1f - t * 2.0f).coerceIn(0f, 1f)
+                                                }
+                                                // Lower cards: slide DOWN cleanly behind fixed Bottom NavigationBar!
+                                                else -> {
+                                                    translationY = lowerSplitOffsetPx * t
+                                                    alpha = (1f - t * 1.85f).coerceIn(0f, 1f)
+                                                }
+                                            }
+                                        }
+                                    } else {
+                                        Modifier
+                                    }
+                                }
                                 CourseProgressCard(
                                     course = course,
                                     progressLoading = state.progressLoading && !course.progressLoaded,
+                                    palette = cardPalette,
                                     onClick = remember(course, onOpenCourse) { { onOpenCourse(course) } },
+                                    measureBoundsRegistry = if (shouldMeasure) boundsRegistry else null,
+                                    hideSharedElements = isHidden,
+                                    modifier = cardSplitModifier,
                                 )
                             }
                         }
@@ -543,6 +636,191 @@ private fun CoursesTabContent(state: StudyV2StateHolder) {
                 }
             }
         }
+
+        // Pinned SearchBox + SortChips overlay (opaque surface during scroll; slides UP 1:1 with upper cards during split)
+        val headerBlockInteraction = remember { MutableInteractionSource() }
+        Column(
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .fillMaxWidth()
+                .onSizeChanged { size ->
+                    if (size.height > 0 && size.height != headerHeightPx) {
+                        headerHeightPx = size.height
+                    }
+                }
+                .then(upperHeaderSplitModifier)
+                .background(MaterialTheme.colorScheme.surface)
+                .clickable(
+                    interactionSource = headerBlockInteraction,
+                    indication = null,
+                    onClick = {},
+                ),
+        ) {
+            // Search box
+            OutlinedTextField(
+                value = state.searchQuery,
+                onValueChange = { state.searchQuery = it },
+                placeholder = { Text("搜索课程名、老师或拼音...") },
+                leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
+                trailingIcon = {
+                    AnimatedVisibility(
+                        visible = state.searchQuery.isNotEmpty(),
+                        enter = fadeIn(NeoMotion.emphasizedEnterTween(160)) + scaleIn(initialScale = 0.8f, animationSpec = NeoMotion.fastSpatialSpring()),
+                        exit = fadeOut(NeoMotion.emphasizedExitTween(120)) + scaleOut(targetScale = 0.8f, animationSpec = NeoMotion.fastSpatialSpring()),
+                    ) {
+                        IconButton(onClick = { state.searchQuery = "" }) {
+                            Icon(Icons.Rounded.Close, contentDescription = "清空搜索")
+                        }
+                    }
+                },
+                singleLine = true,
+                shape = RoundedCornerShape(16.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp),
+            )
+
+            // Sort chips (scrollable on small screens) + pinned right-aligned progress counter
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Row(
+                    modifier = Modifier
+                        .weight(1f)
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    CourseSortMode.entries.forEach { mode ->
+                        FilterChip(
+                            selected = state.sortMode == mode,
+                            onClick = {
+                                if (state.sortMode == mode) {
+                                    scrollToTopTrigger++
+                                } else {
+                                    state.sortMode = mode
+                                }
+                            },
+                            label = { Text(mode.label, maxLines = 1, softWrap = false) },
+                        )
+                    }
+                }
+                if (state.progressLoading && state.progressTotalCount > 0) {
+                    Text(
+                        text = "${state.progressDoneCount}/${state.progressTotalCount}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.primary,
+                        maxLines = 1,
+                        softWrap = false,
+                        modifier = Modifier.padding(start = 8.dp),
+                    )
+                }
+            }
+
+            AnimatedVisibility(
+                visible = state.progressLoading && state.courses.isNotEmpty(),
+                enter = expandVertically(animationSpec = NeoMotion.sizeSpring()) + fadeIn(NeoMotion.emphasizedEnterTween(180)),
+                exit = shrinkVertically(animationSpec = NeoMotion.sizeSpring()) + fadeOut(NeoMotion.emphasizedExitTween(140)),
+            ) {
+                val rawStreamFraction = if (state.progressTotalCount > 0) {
+                    (state.progressDoneCount.toFloat() / state.progressTotalCount.toFloat()).coerceIn(0f, 1f)
+                } else {
+                    0f
+                }
+                val animatedStreamFraction by animateFloatAsState(
+                    targetValue = rawStreamFraction,
+                    animationSpec = NeoMotion.defaultSpatialSpring(),
+                    label = "coursesStreamProgress",
+                )
+                if (rawStreamFraction > 0f) {
+                    LinearProgressIndicator(
+                        progress = { animatedStreamFraction },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(2.dp),
+                    )
+                } else {
+                    LinearProgressIndicator(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(2.dp),
+                    )
+                }
+            }
+
+            AnimatedVisibility(
+                visible = state.rateLimited,
+                enter = expandVertically(animationSpec = NeoMotion.sizeSpring()) + fadeIn(NeoMotion.emphasizedEnterTween(200)),
+                exit = shrinkVertically(animationSpec = NeoMotion.sizeSpring()) + fadeOut(NeoMotion.emphasizedExitTween(140)),
+            ) {
+                Surface(
+                    color = MaterialTheme.colorScheme.errorContainer,
+                    contentColor = MaterialTheme.colorScheme.onErrorContainer,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 6.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Icon(Icons.Rounded.WarningAmber, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Text(
+                            text = "触发学习通频率保护（9010），已自动暂停后台抓取。请在网页完成验证后下拉刷新。",
+                            style = MaterialTheme.typography.labelMedium,
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+private val CourseCardShape = RoundedCornerShape(20.dp)
+private val CourseCoverCardShape = RoundedCornerShape(14.dp)
+
+@Immutable
+private data class CourseCardPalette(
+    val cardBg: Color,
+    val cardBorderColor: Color,
+    val primary: Color,
+    val tertiary: Color,
+    val secondaryContainer: Color,
+    val onSurfaceVariant: Color,
+    val onSurfaceVariantMuted: Color,
+    val titleStyle: TextStyle,
+    val bodySmallStyle: TextStyle,
+    val labelMediumStyle: TextStyle,
+    val labelSmallStyle: TextStyle,
+    val personPainter: Painter,
+)
+
+@Composable
+private fun rememberCourseCardPalette(): CourseCardPalette {
+    val cs = MaterialTheme.colorScheme
+    val ty = MaterialTheme.typography
+    val personPainter = rememberVectorPainter(Icons.Rounded.Person)
+    return remember(cs, ty, personPainter) {
+        CourseCardPalette(
+            cardBg = cs.surfaceContainerLow,
+            cardBorderColor = cs.outlineVariant.copy(alpha = 0.45f),
+            primary = cs.primary,
+            tertiary = cs.tertiary,
+            secondaryContainer = cs.secondaryContainer,
+            onSurfaceVariant = cs.onSurfaceVariant,
+            onSurfaceVariantMuted = cs.onSurfaceVariant.copy(alpha = 0.8f),
+            titleStyle = ty.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+            bodySmallStyle = ty.bodySmall,
+            labelMediumStyle = ty.labelMedium,
+            labelSmallStyle = ty.labelSmall,
+            personPainter = personPainter,
+        )
     }
 }
 
@@ -550,55 +828,77 @@ private fun CoursesTabContent(state: StudyV2StateHolder) {
 private fun CourseProgressCard(
     course: StudyCourse,
     progressLoading: Boolean,
+    palette: CourseCardPalette,
     onClick: () -> Unit,
+    measureBoundsRegistry: CourseBoundsRegistry? = null,
+    hideSharedElements: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
-    val cardBorder = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
-    Card(
-        onClick = onClick,
-        shape = RoundedCornerShape(20.dp),
-        colors = CardDefaults.cardColors(
-            containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
-        ),
-        border = cardBorder,
-        modifier = modifier.fillMaxWidth(),
-    ) {
-        Column(modifier = Modifier.padding(14.dp)) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                CourseCoverThumbnail(
-                    coverUrl = course.coverUrl,
-                    courseTitle = course.name,
-                    modifier = Modifier
-                        .width(104.dp)
-                        .height(68.dp)
-                        .clip(RoundedCornerShape(14.dp)),
-                )
+    // Flattened minimal node tree: 0 extra RenderNodes, 0 Spacers, and 0 onGloballyPositioned nodes
+    // during 120Hz scrolling. Only the 1 active card attaches onGloballyPositioned for 1 frame right
+    // before transition so landing coordinates are sub-pixel exact (handling 1-line & 2-line titles).
+    val hideElementModifier = if (hideSharedElements) {
+        Modifier.graphicsLayer { alpha = 0f }
+    } else {
+        Modifier
+    }
 
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = course.name,
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    Spacer(Modifier.height(4.dp))
-                    Row(verticalAlignment = Alignment.CenterVertically) {
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .recordCoordsInto(measureBoundsRegistry) { measureBoundsRegistry?.activeCardBounds?.cardCoords = it }
+            .clip(CourseCardShape)
+            .background(palette.cardBg)
+            .border(0.5.dp, palette.cardBorderColor, CourseCardShape)
+            .clickable(onClick = onClick)
+            .padding(14.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            CourseCoverThumbnail(
+                coverUrl = course.coverUrl,
+                courseTitle = course.name,
+                modifier = Modifier
+                    .recordCoordsInto(measureBoundsRegistry) { measureBoundsRegistry?.activeCardBounds?.coverCoords = it }
+                    .then(hideElementModifier)
+                    .width(104.dp)
+                    .height(68.dp)
+                    .clip(CourseCoverCardShape),
+            )
+
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = course.name,
+                    style = palette.titleStyle,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier
+                        .recordCoordsInto(measureBoundsRegistry) { measureBoundsRegistry?.activeCardBounds?.titleCoords = it }
+                        .then(hideElementModifier),
+                )
+                Column(
+                    modifier = Modifier
+                        .padding(top = 4.dp)
+                        .recordCoordsInto(measureBoundsRegistry) { measureBoundsRegistry?.activeCardBounds?.metaCoords = it }
+                        .then(hideElementModifier),
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
                         Icon(
-                            imageVector = Icons.Rounded.Person,
+                            painter = palette.personPainter,
                             contentDescription = null,
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            tint = palette.onSurfaceVariant,
                             modifier = Modifier.size(14.dp),
                         )
-                        Spacer(Modifier.width(4.dp))
                         Text(
                             text = course.teacher.ifBlank { "未标注教师" },
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            style = palette.bodySmallStyle,
+                            color = palette.onSurfaceVariant,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
@@ -606,76 +906,82 @@ private fun CourseProgressCard(
                     if (course.metaText.isNotBlank()) {
                         Text(
                             text = course.metaText,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f),
+                            style = palette.labelSmallStyle,
+                            color = palette.onSurfaceVariantMuted,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
                     }
                 }
             }
+        }
 
-            Spacer(Modifier.height(10.dp))
-
-            // 体验新版任务点进度（已完成 / 未完成）
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                when {
-                    progressLoading -> {
-                        Text(
-                            text = "正在获取任务点进度...",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                    course.totalTasks > 0 -> {
-                        Text(
-                            text = "已完成 ${course.completedTasks} · 未完成 ${course.unfinishedTasks}",
-                            style = MaterialTheme.typography.labelMedium,
-                            fontWeight = FontWeight.Medium,
-                            color = if (course.unfinishedTasks > 0) {
-                                MaterialTheme.colorScheme.primary
-                            } else {
-                                MaterialTheme.colorScheme.tertiary
-                            },
-                        )
-                        val pct = (course.progressFraction * 100).toInt()
-                        Text(
-                            text = "$pct% (${course.completedTasks}/${course.totalTasks})",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                    course.progressLoaded -> {
-                        Text(
-                            text = "暂无未完成任务点",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                    else -> {
-                        Text(
-                            text = "点击查看章节任务点",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
+        // 体验新版任务点进度（已完成 / 未完成）
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(top = 10.dp)
+                .recordCoordsInto(measureBoundsRegistry) {
+                    measureBoundsRegistry?.activeCardBounds?.progressRowCoords =
+                        if (course.totalTasks > 0 && !progressLoading) it else null
+                }
+                .then(if (hideSharedElements && course.totalTasks > 0 && !progressLoading) hideElementModifier else Modifier),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            when {
+                progressLoading -> {
+                    Text(
+                        text = "正在获取任务点进度...",
+                        style = palette.labelMediumStyle,
+                        color = palette.onSurfaceVariant,
+                    )
+                }
+                course.totalTasks > 0 -> {
+                    Text(
+                        text = "已完成 ${course.completedTasks} · 未完成 ${course.unfinishedTasks}",
+                        style = palette.labelMediumStyle,
+                        fontWeight = FontWeight.Medium,
+                        color = if (course.unfinishedTasks > 0) palette.primary else palette.tertiary,
+                    )
+                    val pct = (course.progressFraction * 100).toInt()
+                    Text(
+                        text = "$pct% (${course.completedTasks}/${course.totalTasks})",
+                        style = palette.labelSmallStyle,
+                        color = palette.onSurfaceVariant,
+                    )
+                }
+                course.progressLoaded -> {
+                    Text(
+                        text = "暂无未完成任务点",
+                        style = palette.labelMediumStyle,
+                        color = palette.onSurfaceVariant,
+                    )
+                }
+                else -> {
+                    Text(
+                        text = "点击查看章节任务点",
+                        style = palette.labelMediumStyle,
+                        color = palette.onSurfaceVariant,
+                    )
                 }
             }
+        }
 
-            if (course.totalTasks > 0) {
-                Spacer(Modifier.height(6.dp))
-                LinearProgressIndicator(
-                    progress = { course.progressFraction },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(6.dp)
-                        .clip(RoundedCornerShape(999.dp)),
-                )
-            }
+        if (course.totalTasks > 0) {
+            FastLinearProgressBar(
+                progress = course.progressFraction,
+                color = palette.primary,
+                trackColor = palette.secondaryContainer,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 6.dp)
+                    .recordCoordsInto(measureBoundsRegistry) { measureBoundsRegistry?.activeCardBounds?.progressBarCoords = it }
+                    .then(hideElementModifier)
+                    .height(6.dp),
+            )
+        } else {
+            measureBoundsRegistry?.activeCardBounds?.progressBarCoords = null
         }
     }
 }
@@ -708,8 +1014,8 @@ private fun HomeworksTabContent(state: StudyV2StateHolder) {
             HomeworkFilter.COMPLETED to completed,
         )
     }
-    val onOpenHomework: (StudyHomework) -> Unit = remember(state) {
-        { hw ->
+    val onOpenHomework: (StudyHomework, Rect?) -> Unit = remember(state) {
+        { hw, srcRect ->
             state.openWebPage(
                 title = hw.title,
                 subtitle = hw.courseName.ifBlank { hw.statusLabel },
@@ -717,6 +1023,7 @@ private fun HomeworksTabContent(state: StudyV2StateHolder) {
                 browserMode = ChaoxingBrowserMode.MOBILE_PHONE,
                 fromCourse = null,
                 isHomework = true,
+                sourceRectInWindow = srcRect,
             )
         }
     }
@@ -775,7 +1082,9 @@ private fun HomeworksTabContent(state: StudyV2StateHolder) {
             AnimatedContent(
                 targetState = homeworksStage to state.homeworkFilter,
                 transitionSpec = {
-                    if (targetState.second != initialState.second) {
+                    if (initialState.first == -1 && targetState.first == 3) {
+                        EnterTransition.None togetherWith ExitTransition.None
+                    } else if (targetState.second != initialState.second) {
                         NeoMotion.lateralTabSwitch(
                             movingRight = targetState.second.ordinal > initialState.second.ordinal,
                         )
@@ -790,6 +1099,9 @@ private fun HomeworksTabContent(state: StudyV2StateHolder) {
                     state.displayedHomeworks(activeFilter)
                 }
                 when (stage) {
+                    -1 -> {
+                        Box(modifier = Modifier.fillMaxSize())
+                    }
                     0 -> {
                         LoadingCenter("正在汇总所有课程的「我的作业」...")
                     }
@@ -842,10 +1154,14 @@ private fun HomeworksTabContent(state: StudyV2StateHolder) {
                                 items = filterItems,
                                 key = { idx, hw -> "${hw.courseId}|${hw.classId}|${hw.id}|$idx" },
                                 contentType = { _, _ -> "homework_card" },
-                            ) { _, hw ->
+                            ) { idx, hw ->
+                                var hwCoords by remember(hw.id, idx) { mutableStateOf<LayoutCoordinates?>(null) }
                                 HomeworkCard(
                                     homework = hw,
-                                    onClick = remember(hw, onOpenHomework) { { onOpenHomework(hw) } },
+                                    modifier = Modifier.onGloballyPositioned { hwCoords = it },
+                                    onClick = {
+                                        onOpenHomework(hw, hwCoords?.takeIf { it.isAttached }?.boundsInWindow())
+                                    },
                                 )
                             }
                         }
@@ -1300,23 +1616,38 @@ internal fun StudyPullToRefreshBox(
     onRefresh: () -> Unit,
     enabled: Boolean,
     modifier: Modifier = Modifier,
+    indicatorTopPadding: Dp = 0.dp,
     state: PullToRefreshState = rememberPullToRefreshState(),
     contentAlignment: Alignment = Alignment.TopStart,
     content: @Composable BoxScope.() -> Unit,
 ) {
+    // Show the floating PullToRefresh indicator ONLY when the user actively pulled down to refresh,
+    // never during silent background syncs (prevents a stray dark spinner circle from dropping onto cards).
+    var userPulledRefresh by remember { mutableStateOf(false) }
+    LaunchedEffect(isRefreshing) {
+        if (!isRefreshing) {
+            userPulledRefresh = false
+        }
+    }
+    val showPullIndicator = isRefreshing && userPulledRefresh
     Box(
         modifier = modifier.pullToRefresh(
             state = state,
-            isRefreshing = isRefreshing,
+            isRefreshing = showPullIndicator,
             enabled = enabled,
-            onRefresh = onRefresh,
+            onRefresh = {
+                userPulledRefresh = true
+                onRefresh()
+            },
         ),
         contentAlignment = contentAlignment,
     ) {
         content()
         PullToRefreshDefaults.Indicator(
-            modifier = Modifier.align(Alignment.TopCenter),
-            isRefreshing = isRefreshing,
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .padding(top = indicatorTopPadding),
+            isRefreshing = showPullIndicator,
             state = state,
         )
     }

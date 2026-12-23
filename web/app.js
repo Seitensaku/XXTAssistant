@@ -604,7 +604,7 @@ function getClientApiModelThinkingProfile(target, modelId) {
     efforts: [],
     default: "",
   });
-  const toggle = (def = "none") => ({
+  const toggle = (def = "enabled") => ({
     supported: true,
     configurable: true,
     fixed_label: "",
@@ -614,19 +614,25 @@ function getClientApiModelThinkingProfile(target, modelId) {
     ],
     default: def,
   });
+  // 多档位模型的默认档位：默认开启思考，绝不落在「关闭思考」(none / off) 上
+  const pickDefaultLevel = (levels, def) => {
+    const clean = (Array.isArray(levels) ? levels : []).filter((lv) => lv && lv !== "none" && lv !== "off");
+    if (clean.includes(def)) return def;
+    return clean[0] || (Array.isArray(levels) && levels[0] ? levels[0] : "");
+  };
   const multi = (levels, def = "medium") => ({
     supported: true,
     configurable: levels.length >= 2,
     fixed_label: "",
     efforts: levels.map((lv) => ({ value: lv, label: EFFORT_DISPLAY_LABELS[lv] || lv })),
-    default: levels.includes(def) ? def : (levels[0] || ""),
+    default: pickDefaultLevel(levels, def),
   });
   const none = () => ({ supported: false, configurable: false, fixed_label: "", efforts: [], default: "" });
 
   if (t === "deepseek") {
     if (m.includes("reasoner")) return fixedOn();
     if (m === "deepseek-chat" || m.startsWith("deepseek-v3") || m.startsWith("deepseek-v4") || m.startsWith("deepseek-flash")) {
-      return toggle("none");
+      return toggle("enabled");
     }
     return none();
   }
@@ -634,14 +640,14 @@ function getClientApiModelThinkingProfile(target, modelId) {
     if (m.startsWith("qwq") || m.includes("-thinking") || m.endsWith("thinking")) return fixedOn();
     if (m.includes("-instruct")) return none();
     if (m.startsWith("qwen3") || m.startsWith("qwen-plus") || m.startsWith("qwen-flash") || m.startsWith("qwen-turbo")) {
-      return toggle("none");
+      return toggle("enabled");
     }
     return none();
   }
   if (t === "zhipu") {
     if (m.startsWith("glm-z1") || m.includes("-thinking")) return fixedOn();
     if (m.startsWith("glm-4.5") || m.startsWith("glm-4.6") || m.startsWith("glm-4.7") || m.startsWith("glm-5")) {
-      return toggle("none");
+      return toggle("enabled");
     }
     return none();
   }
@@ -660,7 +666,7 @@ function getClientApiModelThinkingProfile(target, modelId) {
   }
   if (t === "kimi") {
     if (m.includes("thinking")) return fixedOn();
-    if (m.startsWith("kimi-k2.5")) return toggle("none");
+    if (m.startsWith("kimi-k2.5")) return toggle("enabled");
     return none();
   }
   if (/^(?:openai\/)?(?:o1|o3|o4-mini)(?:$|[-_])/.test(m)) return multi(["low", "medium", "high"], "medium");
@@ -674,7 +680,7 @@ function getClientApiModelThinkingProfile(target, modelId) {
     /(?:^|\/)kimi-k2\.5/.test(m) ||
     (/(?:^|\/)qwen3/.test(m) && !m.includes("-instruct"))
   ) {
-    return toggle("none");
+    return toggle("enabled");
   }
   return none();
 }
@@ -717,7 +723,82 @@ function formatEffortDisplay(effort, fixedLabel = "") {
   return EFFORT_DISPLAY_LABELS[ef] || state.presets?.agy_effort_labels?.[ef] || ef;
 }
 
+let _aiSettingsSavedScrollTop = 0;
+let _aiSubViewBackState = { active: false, progress: 0, edge: 0, rafId: 0 };
+
+function _isAndroidAiSubViewHost() {
+  return Boolean(
+    window.AndroidSubViewBridge || window.AndroidAppUpdateBridge || window.AndroidDebugLogBridge,
+  );
+}
+
+function _ensureAiSubViewScrim() {
+  let scrim = document.getElementById("aiSubViewBackScrim");
+  if (!scrim) {
+    scrim = document.createElement("div");
+    scrim.id = "aiSubViewBackScrim";
+    scrim.style.cssText =
+      "position:fixed;inset:0;z-index:58;background:#000;opacity:0;pointer-events:none;will-change:opacity;";
+    document.body.appendChild(scrim);
+  }
+  return scrim;
+}
+
+function _removeAiSubViewScrim() {
+  const scrim = document.getElementById("aiSubViewBackScrim");
+  if (scrim) scrim.remove();
+  const veil = document.getElementById("aiSubViewColorVeil");
+  if (veil) veil.remove();
+}
+
+function _resetAiSubViewInlineStyles(sub) {
+  if (!sub) return;
+  sub.style.position = "";
+  sub.style.inset = "";
+  sub.style.zIndex = "";
+  sub.style.overflow = "";
+  sub.style.padding = "";
+  sub.style.background = "";
+  sub.style.borderRadius = "";
+  sub.style.border = "";
+  sub.style.boxSizing = "";
+  sub.style.transform = "";
+  sub.style.transformOrigin = "";
+  sub.style.clipPath = "";
+  sub.style.opacity = "";
+  sub.style.transition = "";
+  sub.style.pointerEvents = "";
+  sub.style.willChange = "";
+}
+
+// Evaluate cubic-bezier(0.20, 0.20, 0.45, 1.0) (linear start slope 1.0 + gentle cushioned landing tail)
+function _evalSoftLinearEaseOut(x) {
+  const t = Math.max(0, Math.min(1, x));
+  let u = t;
+  for (let i = 0; i < 4; i++) {
+    const inv = 1 - u;
+    const bx = 3 * inv * inv * u * 0.20 + 3 * inv * u * u * 0.45 + u * u * u;
+    const dbx = 3 * inv * inv * 0.20 + 6 * inv * u * (0.45 - 0.20) + 3 * u * u * (1 - 0.45);
+    if (Math.abs(dbx) < 1e-5) break;
+    u = Math.max(0, Math.min(1, u - (bx - t) / dbx));
+  }
+  const inv = 1 - u;
+  return 3 * inv * inv * u * 0.20 + 3 * inv * u * u * 1.0 + u * u * u;
+}
+
 function openAiSettingsSubView() {
+  if (_aiSubViewBackState.rafId) {
+    cancelAnimationFrame(_aiSubViewBackState.rafId);
+    _aiSubViewBackState.rafId = 0;
+  }
+  _aiSubViewBackState.active = false;
+  _aiSubViewBackState.progress = 0;
+  _removeAiSubViewScrim();
+
+  const tc = document.querySelector(".tab-content");
+  if (tc) _aiSettingsSavedScrollTop = tc.scrollTop || 0;
+
+  const isAndroid = _isAndroidAiSubViewHost();
   const main = $("settingsMainView");
   const sub = $("aiSettingsSubView");
   if (main) {
@@ -725,38 +806,264 @@ function openAiSettingsSubView() {
     main.classList.add("hidden");
   }
   if (sub) {
+    _resetAiSubViewInlineStyles(sub);
     sub.classList.remove("hidden", "subview-anim-enter");
-    void sub.offsetWidth;
-    sub.classList.add("subview-anim-enter");
+    if (isAndroid) {
+      void sub.offsetWidth;
+      sub.classList.add("subview-anim-enter");
+    }
   }
   document.querySelectorAll("#aiSettingsSubView .ai-card").forEach((c) => c.classList.add("collapsed"));
-  const tc = document.querySelector(".tab-content");
   if (tc) tc.scrollTop = 0;
   try {
     window.AndroidSubViewBridge?.setAiSettingsOpen?.(true);
   } catch (_) {}
 }
 
+function _applyAiSubViewPredictivePreview(progress, edge) {
+  if (!_isAndroidAiSubViewHost()) return;
+  const main = $("settingsMainView");
+  const sub = $("aiSettingsSubView");
+  if (!sub || sub.classList.contains("hidden")) return;
+  if (_aiSubViewBackState.rafId) {
+    cancelAnimationFrame(_aiSubViewBackState.rafId);
+    _aiSubViewBackState.rafId = 0;
+  }
+  const p = Math.max(0, Math.min(1, Number(progress) || 0));
+  const e = Number(edge) || 0;
+  if (!_aiSubViewBackState.active && p > 0.001) {
+    _aiSubViewBackState.active = true;
+    if (main) {
+      main.classList.remove("hidden", "subview-anim-back");
+    }
+    const tc = document.querySelector(".tab-content");
+    if (tc) tc.scrollTop = _aiSettingsSavedScrollTop;
+    const bgColor = getComputedStyle(document.body).backgroundColor || "#121216";
+    sub.classList.remove("subview-anim-enter");
+    sub.style.position = "fixed";
+    sub.style.inset = "0";
+    sub.style.zIndex = "60";
+    sub.style.overflow = "hidden";
+    sub.style.padding = "12px 14px";
+    sub.style.boxSizing = "border-box";
+    sub.style.background = bgColor;
+    sub.style.transformOrigin = "50% 50%";
+    sub.style.transition = "none";
+    sub.style.willChange = "transform, clip-path, opacity";
+  }
+  _aiSubViewBackState.progress = p;
+  _aiSubViewBackState.edge = e;
+  if (!_aiSubViewBackState.active) return;
+
+  const easedP = 1 - (1 - p) * (1 - p);
+  const s = 1 - 0.13 * easedP;
+  const dir = e === 0 ? 1 : -1;
+  const shiftX = dir * 26 * easedP;
+  sub.style.transform = `translate3d(${shiftX.toFixed(2)}px, 0px, 0px) scale(${s.toFixed(4)})`;
+  sub.style.borderRadius = `${(24 * Math.min(1, easedP * 1.4)).toFixed(1)}px`;
+  sub.style.border = `1px solid rgba(255, 255, 255, ${(0.16 * easedP).toFixed(3)})`;
+  const scrim = _ensureAiSubViewScrim();
+  scrim.style.opacity = (0.28 * (1 - 0.5 * easedP)).toFixed(3);
+}
+
+function _cancelAiSubViewPredictiveBack() {
+  if (!_isAndroidAiSubViewHost()) return;
+  const main = $("settingsMainView");
+  const sub = $("aiSettingsSubView");
+  if (!_aiSubViewBackState.active || !sub) return;
+  _aiSubViewBackState.active = false;
+  _aiSubViewBackState.progress = 0;
+  sub.style.transition = "transform 220ms cubic-bezier(0.22, 1, 0.36, 1), border-radius 220ms ease-out";
+  sub.style.transform = "translate3d(0px, 0px, 0px) scale(1)";
+  sub.style.borderRadius = "0px";
+  sub.style.border = "1px solid transparent";
+  const scrim = document.getElementById("aiSubViewBackScrim");
+  if (scrim) {
+    scrim.style.transition = "opacity 200ms ease-out";
+    scrim.style.opacity = "0";
+  }
+  window.setTimeout(() => {
+    if (_aiSubViewBackState.active || _aiSubViewBackState.rafId) return;
+    _removeAiSubViewScrim();
+    _resetAiSubViewInlineStyles(sub);
+    if (main && !sub.classList.contains("hidden")) {
+      main.classList.add("hidden");
+    }
+  }, 230);
+}
+
 function closeAiSettingsSubView(animate = true) {
   const main = $("settingsMainView");
   const sub = $("aiSettingsSubView");
   const wasOpen = Boolean(sub && !sub.classList.contains("hidden"));
-  if (sub) {
-    sub.classList.remove("subview-anim-enter");
-    sub.classList.add("hidden");
+  if (_aiSubViewBackState.rafId) {
+    cancelAnimationFrame(_aiSubViewBackState.rafId);
+    _aiSubViewBackState.rafId = 0;
   }
-  if (main) {
-    main.classList.remove("hidden", "subview-anim-back");
-    if (wasOpen && animate) {
-      void main.offsetWidth;
-      main.classList.add("subview-anim-back");
-    }
-  }
+
   try {
     window.AndroidSubViewBridge?.setAiSettingsOpen?.(false);
   } catch (_) {}
+
+  if (!wasOpen || !animate || !_isAndroidAiSubViewHost() || !sub || !main) {
+    _aiSubViewBackState.active = false;
+    _aiSubViewBackState.progress = 0;
+    _removeAiSubViewScrim();
+    _resetAiSubViewInlineStyles(sub);
+    if (sub) {
+      sub.classList.remove("subview-anim-enter");
+      sub.classList.add("hidden");
+    }
+    if (main) {
+      main.classList.remove("hidden", "subview-anim-back");
+    }
+    const tcRestore = document.querySelector(".tab-content");
+    if (wasOpen && tcRestore) tcRestore.scrollTop = _aiSettingsSavedScrollTop;
+    return;
+  }
+
+  // Reveal Settings underneath so we can measure the exact target "AI 引擎设置" entry card rect
+  const vw = window.innerWidth || 360;
+  const vh = window.innerHeight || 780;
+  const fromPredictive = _aiSubViewBackState.active && _aiSubViewBackState.progress > 0.001;
+  const pAtRelease = _aiSubViewBackState.progress;
+  const edgeAtRelease = _aiSubViewBackState.edge;
+  _aiSubViewBackState.active = false;
+  _aiSubViewBackState.progress = 0;
+
+  main.classList.remove("hidden", "subview-anim-back");
+  const tc = document.querySelector(".tab-content");
+  if (tc) tc.scrollTop = _aiSettingsSavedScrollTop;
+
+  const entryCard = $("aiCardSettingsEntry");
+  const targetRectRaw = entryCard ? entryCard.getBoundingClientRect() : null;
+  const hasVisibleTarget = Boolean(
+    targetRectRaw &&
+      targetRectRaw.width > 40 &&
+      targetRectRaw.height > 20 &&
+      targetRectRaw.bottom > 0 &&
+      targetRectRaw.top < vh,
+  );
+
+  // Compute exact starting container rect (either shrunken preview card or fullscreen)
+  let fromRect;
+  let fromCorner = 0;
+  let fromScrim = 0.24;
+  if (fromPredictive) {
+    const easedP = 1 - (1 - pAtRelease) * (1 - pAtRelease);
+    const s = 1 - 0.13 * easedP;
+    const dir = edgeAtRelease === 0 ? 1 : -1;
+    const shiftX = dir * 26 * easedP;
+    const sw = vw * s;
+    const sh = vh * s;
+    const left = (vw - sw) * 0.5 + shiftX;
+    const top = (vh - sh) * 0.5;
+    fromRect = { left, top, right: left + sw, bottom: top + sh, width: sw, height: sh };
+    fromCorner = 24;
+    fromScrim = 0.28 * (1 - 0.5 * easedP);
+  } else {
+    fromRect = { left: 0, top: 0, right: vw, bottom: vh, width: vw, height: vh };
+    fromCorner = 0;
+    fromScrim = 0.24;
+  }
+
+  const toRect = hasVisibleTarget
+    ? {
+        left: targetRectRaw.left,
+        top: targetRectRaw.top,
+        right: targetRectRaw.right,
+        bottom: targetRectRaw.bottom,
+        width: targetRectRaw.width,
+        height: targetRectRaw.height,
+      }
+    : {
+        left: vw * 0.06,
+        top: vh * 0.08,
+        right: vw * 0.94,
+        bottom: vh * 0.34,
+        width: vw * 0.88,
+        height: vh * 0.26,
+      };
+
+  const bgColor = getComputedStyle(document.body).backgroundColor || "#121216";
+  const targetCardBg =
+    (entryCard && getComputedStyle(entryCard).backgroundColor) || bgColor;
+  sub.classList.remove("subview-anim-enter");
+  sub.style.position = "fixed";
+  sub.style.inset = "0";
+  sub.style.zIndex = "60";
+  sub.style.overflow = "hidden";
+  sub.style.padding = "12px 14px";
+  sub.style.boxSizing = "border-box";
+  sub.style.background = bgColor;
+  sub.style.transformOrigin = "0 0";
+  sub.style.transition = "none";
+  sub.style.pointerEvents = "none";
+  sub.style.borderRadius = "0px";
+  sub.style.border = "none";
+  sub.style.willChange = "transform, clip-path, opacity";
+
+  // Uniform color veil matching the exact "AI 引擎设置" entry card fill color so the collapsing
+  // subview smoothly morphs into the target card color before dissolving (zero brightness flash!)
+  let veil = document.getElementById("aiSubViewColorVeil");
+  if (!veil) {
+    veil = document.createElement("div");
+    veil.id = "aiSubViewColorVeil";
+    sub.appendChild(veil);
+  }
+  veil.style.cssText =
+    `position:absolute;inset:0;z-index:99;pointer-events:none;background:${targetCardBg};opacity:0;will-change:opacity;`;
+
+  const scrim = _ensureAiSubViewScrim();
+  scrim.style.transition = "none";
+  scrim.style.opacity = fromScrim.toFixed(3);
+
+  const durationMs = 300;
+  const startTime = performance.now();
+  const lerpVal = (a, b, t) => a + (b - a) * t;
+
+  const step = (now) => {
+    const raw = Math.min(1, Math.max(0, (now - startTime) / durationMs));
+    // Nearly-linear main travel + gentle cushioned landing tail matching native collapse
+    const u = _evalSoftLinearEaseOut(raw);
+    const cornerU = Math.min(1, u * 1.4);
+
+    const curLeft = lerpVal(fromRect.left, toRect.left, u);
+    const curTop = lerpVal(fromRect.top, toRect.top, u);
+    const curRight = lerpVal(fromRect.right, toRect.right, u);
+    const curBottom = lerpVal(fromRect.bottom, toRect.bottom, u);
+    const curW = Math.max(1, curRight - curLeft);
+    const curH = Math.max(1, curBottom - curTop);
+    const curCorner = lerpVal(fromCorner, 18, cornerU);
+
+    // CSS clip-path operates in local pre-transform coords: with transform-origin: 0 0,
+    // scale(s = curW / vw) + translate3d(curLeft, curTop) maps local [0..vw, 0..curH/s]
+    // to exact screen rect [curLeft..curRight, curTop..curBottom]!
+    const s = Math.max(0.1, curW / vw);
+    const localBottomClip = Math.max(0, vh - curH / s);
+    const localCorner = curCorner / s;
+    sub.style.clipPath = `inset(0px 0px ${localBottomClip.toFixed(1)}px 0px round ${localCorner.toFixed(1)}px)`;
+    sub.style.transform = `translate3d(${curLeft.toFixed(1)}px, ${curTop.toFixed(1)}px, 0px) scale(${s.toFixed(4)})`;
+    // Uniform color mask washes 0 -> 1 over 0..0.50, holds 100% opaque 0.50..0.58, then dissolves smoothly into entryCard
+    const veilAlpha = raw < 0.50 ? raw / 0.50 : 1;
+    veil.style.opacity = veilAlpha.toFixed(3);
+    sub.style.opacity = (raw < 0.58 ? 1 : Math.max(0, 1 - (raw - 0.58) / 0.42)).toFixed(3);
+    scrim.style.opacity = (fromScrim * (1 - u)).toFixed(3);
+
+    if (raw < 1) {
+      _aiSubViewBackState.rafId = requestAnimationFrame(step);
+    } else {
+      _aiSubViewBackState.rafId = 0;
+      _removeAiSubViewScrim();
+      _resetAiSubViewInlineStyles(sub);
+      sub.classList.add("hidden");
+    }
+  };
+  _aiSubViewBackState.rafId = requestAnimationFrame(step);
 }
 window.__neoCloseAiSettingsSubView = () => closeAiSettingsSubView(true);
+window.__neoSetAiSubViewBackProgress = (p, edge) => _applyAiSubViewPredictivePreview(p, edge);
+window.__neoCancelAiSubViewBack = () => _cancelAiSubViewPredictiveBack();
 window.__neoIsAiSettingsSubViewOpen = () => !$("aiSettingsSubView")?.classList.contains("hidden");
 
 function syncCliModelVisibility(target) {
@@ -2102,6 +2409,8 @@ async function checkApiProviderStatus(target, { preferFlash = false, silent = fa
         api_key: key,
         base_url: baseUrl || undefined,
         model: ($(spec.modelEl)?.value || "").trim() || state.config[spec.modelField] || "",
+        // 始终要求后端强制刷新：检测 / 刷新按钮都应拉取最新模型列表与思考深度
+        force_refresh: true,
       },
       ac.signal
     );
@@ -2137,9 +2446,11 @@ async function checkApiProviderStatus(target, { preferFlash = false, silent = fa
       } else {
         refreshAvailableProviderSelects({ syncConfig: true });
       }
-      if (!state.apiModelProfiles?.[target]?.[nextModel]?.probed || !silent) {
-        probeApiModelThinkingProfile(target, nextModel, { forceRefresh: !silent }).catch(() => {});
-      }
+      // 拉取到新模型后：强制刷新当前模型的思考深度 profile，并同步主界面「当前活跃模型」卡片与下拉框
+      probeApiModelThinkingProfile(target, nextModel, { forceRefresh: true }).catch(() => {});
+      syncActiveAiSelectCard();
+      enhanceFluentSelects();
+      updateEngineDetail();
       if (!silent) showToast(msg);
       return st;
     }
@@ -2508,6 +2819,7 @@ function bindEvents() {
       }
       if (willOpen && AI_ENGINE_CARD_KEYS.has(cardKey)) {
         document.querySelectorAll(".ai-card[data-ai-card]").forEach((other) => {
+          if (other.classList.contains("collapsed")) return;
           if (other !== card && AI_ENGINE_CARD_KEYS.has(other.dataset.aiCard || "")) {
             other.classList.add("collapsed");
             const otherBtn = other.querySelector("[data-ai-toggle]");
@@ -2981,9 +3293,16 @@ function bindEvents() {
   $("btnRefreshCodex").onclick = () => refreshCliModels("codex", { silent: false });
   $("btnRefreshClaude")?.addEventListener("click", () => refreshCliModels("claude", { silent: false }));
 
-  // CLI check buttons (with 10s lock)
+  // CLI check buttons (with 10s lock). 检测通过后同步刷新该 CLI 的可用模型列表并更新下拉框。
   document.querySelectorAll("[data-cli-check]").forEach((btn) => {
-    btn.onclick = () => checkCliStatus(btn.dataset.cliCheck);
+    btn.onclick = async () => {
+      const target = btn.dataset.cliCheck;
+      const st = await checkCliStatus(target);
+      // checkCliStatus 内部已对「尚未加载过模型」的情况触发过一次刷新，这里只补齐已加载过的情况，避免并发重复拉取
+      if (st && st.ok && state.cliModelsLoaded[target]) {
+        refreshCliModels(target, { silent: true }).catch(() => {});
+      }
+    };
   });
 
   // CLI inline download inside each AI's own card (no popup modal!)
@@ -5576,6 +5895,9 @@ async function handleOnboardingNext() {
     }
 
     if (btnNext) btnNext.disabled = true;
+    // 行内「保存并继续」与底部按钮共用同一流程，一并锁定防止并发双击重复提交
+    const btnInlineSave = $("btnObSaveAccInline");
+    if (btnInlineSave) btnInlineSave.disabled = true;
     try {
       if (u && p) {
         const res = await api("/api/accounts/save", "POST", { username: u, password: p, remark: r });
@@ -5590,6 +5912,7 @@ async function handleOnboardingNext() {
       showToast(e.message);
     } finally {
       if (btnNext) btnNext.disabled = false;
+      if (btnInlineSave) btnInlineSave.disabled = false;
     }
     return;
   }
@@ -5695,6 +6018,8 @@ function bindOnboardingEvents() {
     showOnboardingStage(2, "forward");
   });
   $("btnObNext")?.addEventListener("click", handleOnboardingNext);
+  // 步骤 1 备注行右侧「保存并继续」：直接复用底部按钮的保存账号并进入下一步逻辑
+  $("btnObSaveAccInline")?.addEventListener("click", handleOnboardingNext);
   $("btnObFinish")?.addEventListener("click", finishOnboarding);
 
   $("btnObOpenMap")?.addEventListener("click", async () => {

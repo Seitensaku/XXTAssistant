@@ -1740,6 +1740,27 @@ class PipelineController:
 
     def _submit_exam_or_quiz(self, mode_code: str, fid: str | None, card_index: int | None) -> tuple[bool, str]:
         """Click submit button + confirmation modal; stop cleanly if CAPTCHA appears."""
+        if mode_code != "chapter":
+            try:
+                pre_raw = self.bridge.eval_js(
+                    build_chapter_quiz_confirm_js(card_index=card_index),
+                    frame_id=None,
+                )
+                pre_res = parse_js_json(pre_raw)
+                if isinstance(pre_res, dict) and pre_res.get("need_captcha"):
+                    event_bus.emit_log(
+                        f"[需要人工] {pre_res.get('message', '页面弹出验证码，请人工完成验证并提交')}",
+                        level="warning",
+                    )
+                    self._stop_requested = True
+                    return False, "需要人工验证码"
+                if isinstance(pre_res, dict) and pre_res.get("confirmed"):
+                    pre_msg = pre_res.get("message", "已确认提交")
+                    event_bus.emit_log(f"  [确认] {pre_msg}")
+                    return True, pre_msg or "已提交"
+            except Exception:
+                pass
+
         sub_js = build_chapter_quiz_submit_js(card_index=card_index) if mode_code == "chapter" else build_exam_submit_js()
         raw_sub = self.bridge.eval_js(sub_js, frame_id=fid if mode_code == "chapter" else None)
         sub_res = parse_js_json(raw_sub)
@@ -1749,14 +1770,17 @@ class PipelineController:
 
         event_bus.emit_log(f"  [提交] {sub_res.get('message', '已点击提交')}")
         confirm_msg = ""
-        for _attempt in range(2):
-            if not self._sleep_cancelable(0.6):
+        last_diag = ""
+        for _attempt in range(4):
+            if not self._sleep_cancelable(0.5):
                 return False, "已取消提交"
             raw_cfm = self.bridge.eval_js(
                 build_chapter_quiz_confirm_js(card_index=card_index),
                 frame_id=fid if mode_code == "chapter" else None,
             )
             cfm_res = parse_js_json(raw_cfm)
+            if isinstance(cfm_res, dict):
+                last_diag = cfm_res.get("diag") or ""
             if isinstance(cfm_res, dict) and cfm_res.get("need_captcha"):
                 event_bus.emit_log(
                     f"[需要人工] {cfm_res.get('message', '页面弹出验证码，请人工完成验证并提交')}",
@@ -1770,6 +1794,8 @@ class PipelineController:
                 break
         if not confirm_msg:
             event_bus.emit_log("  [确认] 未出现二次弹窗或已直接提交")
+            if last_diag:
+                event_bus.emit_log(f"  [确认诊断] {last_diag}")
         return True, confirm_msg or "已提交"
 
     def _verify_exam_submitted(self, url_before: str) -> tuple[bool, str, bool]:

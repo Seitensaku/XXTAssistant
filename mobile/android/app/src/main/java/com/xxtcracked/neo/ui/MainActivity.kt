@@ -42,9 +42,11 @@ import com.xxtcracked.neo.BuildConfig
 import com.xxtcracked.neo.runtime.AndroidCameraPermissionHelper
 import com.xxtcracked.neo.runtime.AndroidCameraQrManager
 import com.xxtcracked.neo.runtime.AndroidScreenShareManager
+import com.xxtcracked.neo.runtime.AppUpdateDownloadManager
 import com.xxtcracked.neo.runtime.CliPluginManager
 import com.xxtcracked.neo.runtime.ExamPluginLauncher
 import com.xxtcracked.neo.runtime.PythonBackendManager
+import com.xxtcracked.neo.service.StudyLiveUpdateService
 import com.xxtcracked.neo.ui.screens.XxtCrackedScreen
 import com.xxtcracked.neo.ui.theme.XxtCrackedExpressiveTheme
 import com.xxtcracked.neo.webview.GpsBridge
@@ -127,10 +129,9 @@ class MainActivity : ComponentActivity() {
     @OptIn(ExperimentalMaterial3WindowSizeClassApi::class)
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        StudyLiveUpdateService.markUserSessionActive(true)
+        AppUpdateDownloadManager.cleanupIncompleteOnStartup(applicationContext)
         enableEdgeToEdge()
-        if (BuildConfig.DEBUG) {
-            WebView.setWebContentsDebuggingEnabled(true)
-        }
 
         PythonBackendManager.ensureStarted(this)
         PythonBackendManager.chaoxingController?.attachActivityContext(this)
@@ -260,8 +261,17 @@ class MainActivity : ComponentActivity() {
         return super.dispatchTouchEvent(ev)
     }
 
+    override fun onStart() {
+        super.onStart()
+        StudyLiveUpdateService.markUserSessionActive(true)
+        if (!PythonBackendManager.uiUrl.value.isNullOrBlank()) {
+            StudyLiveUpdateService.postUpdate(applicationContext)
+        }
+    }
+
     override fun onResume() {
         super.onResume()
+        AppUpdateDownloadManager.resumePendingInstallIfPermitted(this)
         refreshLiveUpdatePromoEligibility()
         PythonBackendManager.chaoxingController?.keepAliveInBackground()
     }

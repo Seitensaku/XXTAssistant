@@ -17,6 +17,7 @@ import androidx.annotation.RequiresApi
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import com.xxtcracked.neo.R
+import com.xxtcracked.neo.runtime.AppUpdateDownloadManager
 import com.xxtcracked.neo.runtime.PythonBackendManager
 import com.xxtcracked.neo.ui.MainActivity
 
@@ -36,6 +37,13 @@ class StudyLiveUpdateService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (intent?.action != ACTION_SHUTDOWN && !userSessionActive) {
+            runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }
+            runCatching { getSystemService(NotificationManager::class.java)?.cancel(NOTIFICATION_ID) }
+            isInForeground = false
+            stopSelf()
+            return START_NOT_STICKY
+        }
         when (intent?.action) {
             ACTION_TOGGLE_PAUSE -> {
                 PythonBackendManager.togglePauseCurrentTask()
@@ -65,9 +73,13 @@ class StudyLiveUpdateService : Service() {
             }
 
             ACTION_SHUTDOWN -> {
+                markUserSessionActive(false)
                 PythonBackendManager.stopCurrentTask()
+                PythonBackendManager.stopAgyDaemon()
+                PythonBackendManager.chaoxingController?.setBackgroundKeepAlive(false)
                 releaseWakeLock()
-                stopForeground(STOP_FOREGROUND_REMOVE)
+                runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }
+                runCatching { getSystemService(NotificationManager::class.java)?.cancel(NOTIFICATION_ID) }
                 isInForeground = false
                 stopSelf()
                 return START_NOT_STICKY
@@ -95,8 +107,11 @@ class StudyLiveUpdateService : Service() {
 
     override fun onTaskRemoved(rootIntent: Intent?) {
         // When the user swipes/clears the app from Recents, stop tasks, agy daemon, and dismiss the Live Update notification cleanly
+        markUserSessionActive(false)
+        AppUpdateDownloadManager.cancelAllOnTaskRemoved(applicationContext)
         PythonBackendManager.stopCurrentTask()
         PythonBackendManager.stopAgyDaemon()
+        PythonBackendManager.chaoxingController?.setBackgroundKeepAlive(false)
         releaseWakeLock()
         runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }
         runCatching { getSystemService(NotificationManager::class.java)?.cancel(NOTIFICATION_ID) }
@@ -399,7 +414,17 @@ class StudyLiveUpdateService : Service() {
         @Volatile
         var lastPromotableCharacteristics: Boolean? = null
 
+        @Volatile
+        private var userSessionActive: Boolean = false
+
+        fun markUserSessionActive(active: Boolean) {
+            userSessionActive = active
+        }
+
+        fun isUserSessionActive(): Boolean = userSessionActive
+
         fun postUpdate(context: Context, stateJson: String = "") {
+            if (!userSessionActive) return
             val intent = Intent(context, StudyLiveUpdateService::class.java).apply {
                 action = ACTION_UPDATE
                 if (stateJson.isNotBlank()) {

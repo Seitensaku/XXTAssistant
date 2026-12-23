@@ -1,18 +1,17 @@
 package com.xxtcracked.neo.ui.screens
 
 import androidx.activity.compose.BackHandler
-import androidx.compose.animation.AnimatedContent
+import androidx.activity.compose.PredictiveBackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.Crossfade
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.expandHorizontally
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.shrinkHorizontally
-import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
@@ -43,6 +42,8 @@ import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Smartphone
 import androidx.compose.material.icons.rounded.ZoomIn
 import androidx.compose.material.icons.rounded.ZoomOut
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -58,9 +59,11 @@ import androidx.compose.material3.NavigationRail
 import androidx.compose.material3.NavigationRailItem
 import androidx.compose.material3.PermanentDrawerSheet
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.VerticalDivider
 import androidx.compose.material3.windowsizeclass.WindowSizeClass
@@ -68,8 +71,11 @@ import androidx.compose.material3.windowsizeclass.WindowWidthSizeClass
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -94,6 +100,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.xxtcracked.neo.R
 import com.xxtcracked.neo.runtime.AndroidCameraQrManager
@@ -119,9 +126,11 @@ import com.xxtcracked.neo.ui.theme.LocalAndroidUiStyle
 import com.xxtcracked.neo.ui.theme.Material3WebInjector
 import com.xxtcracked.neo.ui.theme.NeoMotion
 import com.xxtcracked.neo.webview.ChaoxingBrowserMode
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlin.math.abs
 
 /**
  * Adaptive Material 3 shell:
@@ -140,8 +149,6 @@ fun XxtCrackedScreen(
 ) {
     val context = LocalContext.current
     val uiUrl by PythonBackendManager.uiUrl.collectAsState()
-    val currentUrl by PythonBackendManager.currentUrl.collectAsState()
-    val liveState by PythonBackendManager.liveState.collectAsState()
     val showBingMap by PythonBackendManager.showBingMapPicker.collectAsState()
     val oauthUrl by PythonBackendManager.oauthUrl.collectAsState()
     val initError by PythonBackendManager.initError.collectAsState()
@@ -160,8 +167,10 @@ fun XxtCrackedScreen(
     val snackbarHostState = remember { SnackbarHostState() }
 
     LaunchedEffect(Unit) {
-        CliPluginManager.refreshAll(context)
-        ExamPluginLauncher.refresh(context)
+        withContext(Dispatchers.IO) {
+            CliPluginManager.refreshAll(context)
+            ExamPluginLauncher.refresh(context)
+        }
         CliPluginManager.toastEvents.collect { msg ->
             snackbarHostState.showSnackbar(msg)
         }
@@ -169,13 +178,20 @@ fun XxtCrackedScreen(
 
     LaunchedEffect(Unit) {
         PythonBackendManager.windowFocusEvents.collect {
-            ExamPluginLauncher.refresh(context)
+            withContext(Dispatchers.IO) {
+                ExamPluginLauncher.refresh(context)
+            }
         }
     }
 
     val studyV2State = rememberStudyV2StateHolder()
-    val imeBottomPx = WindowInsets.ime.getBottom(LocalDensity.current)
-    val imeVisible = imeBottomPx > 0
+    // IME visibility only flips once per show/hide, so the whole screen recomposes on the flip
+    // instead of on every frame of the IME animation.
+    val density = LocalDensity.current
+    val imeInsets = WindowInsets.ime
+    val imeVisible by remember(density, imeInsets) {
+        derivedStateOf { imeInsets.getBottom(density) > 0 }
+    }
 
     var activeTabKey by rememberSaveable { mutableStateOf(AppTab.STUDY.key) }
     val activeTab = AppTab.fromKey(activeTabKey)
@@ -202,7 +218,7 @@ fun XxtCrackedScreen(
             // If user has not logged in yet, always display the native Home UI
             if (!studyV2State.loggedIn) {
                 studyV2State.returnHome()
-            } else if (activeTabKey == tab.key && !liveState.running) {
+            } else if (activeTabKey == tab.key && !PythonBackendManager.liveState.value.running) {
                 studyV2State.returnHome()
             }
             activeTabKey = tab.key
@@ -223,7 +239,11 @@ fun XxtCrackedScreen(
         }
     }
     val onReturnToTask = returnToTask.takeIf { !webModalOpen }
-    val latestReturnToTask by rememberUpdatedState(onReturnToTask)
+    val latestReturnToTaskState = rememberUpdatedState(onReturnToTask)
+    // Stable-identity double-tap handler for the top-bar ghost pill (always invokes the latest action).
+    val ghostPillDoubleTap: () -> Unit = remember {
+        { latestReturnToTaskState.value?.invoke() }
+    }
 
     // Account switch flow:
     // - While switching: run logout/login silently in the hidden WebView (NEVER show browser UI!)
@@ -297,6 +317,35 @@ fun XxtCrackedScreen(
         }
     }
 
+    // Predictive Back for AI Engine Settings subview inside ControlPanelWebView:
+    // Pre-commit shrinks the subview with rounded corners peeking Settings underneath;
+    // Post-commit triggers nonlinear upward collapse straight into the "AI 引擎设置" card.
+    val settingsDialogOpen = showBingMap || oauthUrl != null || pluginDialogTarget != null || updateDialogState.visible
+    val canPredictiveBackAiSettings = activeTab == AppTab.SETTINGS &&
+        webSubViewOpen &&
+        !onboardingFullscreen &&
+        !webModalOpen &&
+        !settingsDialogOpen
+    PredictiveBackHandler(enabled = canPredictiveBackAiSettings) { progressFlow ->
+        try {
+            var lastSentMs = 0L
+            progressFlow.collect { backEvent ->
+                val now = android.os.SystemClock.uptimeMillis()
+                // Throttle JS bridge calls slightly (~60Hz) to keep WebView compositor butter-smooth
+                if (now - lastSentMs >= 14L || backEvent.progress <= 0.01f || backEvent.progress >= 0.99f) {
+                    lastSentMs = now
+                    PythonBackendManager.emitWebSubViewBackProgress(
+                        progress = backEvent.progress.coerceIn(0f, 1f),
+                        swipeEdge = backEvent.swipeEdge,
+                    )
+                }
+            }
+            PythonBackendManager.requestCloseWebSubView()
+        } catch (_: CancellationException) {
+            PythonBackendManager.emitWebSubViewBackCancelled()
+        }
+    }
+
     val colorScheme = MaterialTheme.colorScheme
     val isDark = isSystemInDarkTheme()
     val uiStyle = LocalAndroidUiStyle.current
@@ -323,166 +372,169 @@ fun XxtCrackedScreen(
         }
 
         val isOnTaskPage = activeTab == AppTab.STUDY && v2Route is StudyV2Route.WebPage
-        val isPostSolveBanner = liveState.stage == "pending_submit" || liveState.stage == "submitted"
-        val topPillLabel = liveState.compactPillLabel()
-        val hasActiveTaskPill = !onboardingFullscreen && (liveState.running || liveState.needsAttention || isPostSolveBanner) && topPillLabel.isNotBlank()
-        val showCenteredTopBarPill = hasActiveTaskPill && !isOnTaskPage
         val density = LocalDensity.current
-        val screenWidthDp = LocalConfiguration.current.screenWidthDp.dp
         val rightActionsReserveDp = if (actionMode == 3) 96.dp else 48.dp
-        val pillMaxWidthDp = (screenWidthDp / 2f - rightActionsReserveDp).coerceIn(76.dp, 168.dp)
+        // Width the title row must keep free for the right-aligned task pill. It is owned by
+        // TopBarTaskPill and only changes when the pill width / visibility actually changes.
+        val pillTitleReserveTarget = remember { mutableStateOf(0.dp) }
 
-        var topBarWidthPx by remember { mutableStateOf(0) }
-        var pillWidthPx by remember { mutableStateOf(0) }
-        var awayPillBounds by remember { mutableStateOf<Rect?>(null) }
-        val activeAwayBounds = awayPillBounds.takeIf { hasActiveTaskPill }
-        DisposableEffect(activeAwayBounds) {
-            onRegisterGhostPillHandler(activeAwayBounds) {
-                latestReturnToTask?.invoke()
-            }
-            onDispose {
-                onRegisterGhostPillHandler(null) {}
-            }
-        }
-
-        val rightReservePx = with(density) { (rightActionsReserveDp + 6.dp).toPx() }
-        val targetPillX = if (topBarWidthPx > 0 && pillWidthPx > 0) {
-            if (isOnTaskPage) {
-                // Right-aligned next to right icons, clamped so left edge stops at screen centerline (50%)
-                (topBarWidthPx - rightReservePx - pillWidthPx).coerceAtLeast(topBarWidthPx / 2f)
-            } else {
-                // Horizontally centered at the exact same TopAppBar height
-                ((topBarWidthPx - pillWidthPx) / 2f).coerceAtLeast(0f)
-            }
-        } else {
-            0f
-        }
-        val animatedPillX by animateFloatAsState(
-            targetValue = targetPillX,
-            animationSpec = spring(dampingRatio = 0.82f, stiffness = 360f),
-            label = "topBarPillSlideX",
-        )
         val inlineSpacerWidthDp by animateDpAsState(
-            targetValue = if (isOnTaskPage && hasActiveTaskPill && pillWidthPx > 0) {
-                with(density) { pillWidthPx.toDp() } + 8.dp
-            } else {
-                0.dp
-            },
+            targetValue = pillTitleReserveTarget.value,
             animationSpec = spring(dampingRatio = 0.85f, stiffness = 380f),
             label = "topBarTitleReserveWidth",
         )
 
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .onSizeChanged { topBarWidthPx = it.width },
-        ) {
+        val showBack = activeTab == AppTab.STUDY && v2Route !is StudyV2Route.Home
+        val titleText = when {
+            activeTab == AppTab.SETTINGS && webSubViewOpen -> "AI 引擎设置"
+            activeTab != AppTab.STUDY -> activeTab.label
+            v2Route is StudyV2Route.CourseDetail -> v2Route.course.name
+            v2Route is StudyV2Route.WebPage -> v2Route.title
+            else -> activeTab.label
+        }
+        val subtitleText = if (activeTab == AppTab.STUDY) {
+            when (v2Route) {
+                is StudyV2Route.CourseDetail -> v2Route.course.teacher.ifBlank { "课程详情" }
+                is StudyV2Route.WebPage -> v2Route.subtitle
+                else -> ""
+            }
+        } else {
+            ""
+        }
+        val hasSubtitle = subtitleText.isNotBlank()
+        var previousTitleText by remember { mutableStateOf(titleText) }
+        var displayedTitleText by remember { mutableStateOf(titleText) }
+        val titleFadeAnim = remember { Animatable(1f) }
+        LaunchedEffect(titleText) {
+            if (titleText != displayedTitleText) {
+                previousTitleText = displayedTitleText
+                displayedTitleText = titleText
+                titleFadeAnim.snapTo(0f)
+                titleFadeAnim.animateTo(
+                    targetValue = 1f,
+                    animationSpec = tween(durationMillis = 460, easing = NeoMotion.EmphasizedDecelerate),
+                )
+            }
+        }
+        var lastNonBlankSubtitle by remember { mutableStateOf(subtitleText) }
+        if (subtitleText.isNotBlank()) {
+            lastNonBlankSubtitle = subtitleText
+        }
+
+        val titleMotionSpec = tween<androidx.compose.ui.unit.Dp>(
+            durationMillis = 440,
+            easing = NeoMotion.EmphasizedDecelerate,
+        )
+        val backSlotWidthDpState = animateDpAsState(
+            targetValue = if (showBack) 40.dp else 0.dp,
+            animationSpec = titleMotionSpec,
+            label = "topBarBackSlotWidth",
+        )
+        val titleOffsetYDpState = animateDpAsState(
+            targetValue = if (hasSubtitle) (-8).dp else 0.dp,
+            animationSpec = titleMotionSpec,
+            label = "topBarTitleOffsetY",
+        )
+        val backAlphaState = animateFloatAsState(
+            targetValue = if (showBack) 1f else 0f,
+            animationSpec = tween(durationMillis = 440, easing = NeoMotion.EmphasizedDecelerate),
+            label = "topBarBackAlpha",
+        )
+        val subtitleAlphaState = animateFloatAsState(
+            targetValue = if (hasSubtitle) 1f else 0f,
+            animationSpec = tween(durationMillis = 460, easing = NeoMotion.EmphasizedDecelerate),
+            label = "topBarSubtitleAlpha",
+        )
+        val globeAlphaState = animateFloatAsState(
+            targetValue = if (actionMode == 1) 1f else 0f,
+            animationSpec = tween(durationMillis = 440, easing = NeoMotion.EmphasizedDecelerate),
+            label = "topBarGlobeAlpha",
+        )
+
+        Box(modifier = Modifier.fillMaxWidth()) {
             TopAppBar(
-            navigationIcon = {
-                val showBack = activeTab == AppTab.STUDY && v2Route !is StudyV2Route.Home
-                AnimatedVisibility(
-                    visible = showBack,
-                    enter = fadeIn(tween(NeoMotion.DURATION_SHORT_3, easing = NeoMotion.StandardEasing)) +
-                        expandHorizontally(tween(180, easing = NeoMotion.StandardEasing)),
-                    exit = fadeOut(tween(120, easing = NeoMotion.StandardEasing)) +
-                        shrinkHorizontally(tween(NeoMotion.DURATION_SHORT_3, easing = NeoMotion.StandardEasing)),
+            navigationIcon = {},
+            title = {
+                Box(
+                    modifier = Modifier.fillMaxWidth(),
+                    contentAlignment = Alignment.CenterStart,
                 ) {
-                    IconButton(onClick = {
-                        studyConsoleExpanded = false
-                        studyV2State.navigateBack()
-                    }) {
+                    // Kept-alive back IconButton faded in GPU draw phase (0 mount/unmount, 0 layout thrashing)
+                    IconButton(
+                        enabled = showBack,
+                        onClick = {
+                            studyConsoleExpanded = false
+                            studyV2State.navigateBack()
+                        },
+                        modifier = Modifier
+                            .align(Alignment.CenterStart)
+                            .graphicsLayer {
+                                alpha = backAlphaState.value
+                                translationX = with(density) { (-12).dp.toPx() }
+                            },
+                    ) {
                         Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "返回上一页")
                     }
-                }
-            },
-            title = {
-                val titleText = when {
-                    activeTab == AppTab.SETTINGS && webSubViewOpen -> "AI 引擎设置"
-                    activeTab != AppTab.STUDY -> activeTab.label
-                    v2Route is StudyV2Route.CourseDetail -> v2Route.course.name
-                    v2Route is StudyV2Route.WebPage -> v2Route.title
-                    else -> activeTab.label
-                }
-                val subtitleText = if (activeTab == AppTab.STUDY) {
-                    when (v2Route) {
-                        is StudyV2Route.CourseDetail -> v2Route.course.teacher.ifBlank { "课程详情" }
-                        is StudyV2Route.WebPage -> v2Route.subtitle.ifBlank { currentUrl }
-                        else -> ""
-                    }
-                } else {
-                    ""
-                }
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    AnimatedContent(
-                        targetState = titleText to subtitleText,
-                        transitionSpec = {
-                            fadeIn(
-                                tween(
-                                    durationMillis = NeoMotion.DURATION_SHORT_3,
-                                    easing = NeoMotion.StandardEasing,
-                                ),
-                            ) togetherWith fadeOut(
-                                tween(
-                                    durationMillis = NeoMotion.DURATION_SHORT_3,
-                                    easing = NeoMotion.StandardEasing,
-                                ),
-                            )
-                        },
-                        contentAlignment = Alignment.CenterStart,
-                        label = "topAppBarTitleCrossfade",
-                        modifier = Modifier.weight(1f),
-                    ) { (title, subtitle) ->
-                        Column {
+                    // The back-slot shift and title/subtitle fades all run in graphicsLayer (0 Measure/Layout passes).
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(end = TopBarTitleTrailingReserve)
+                            .graphicsLayer { translationX = backSlotWidthDpState.value.toPx() },
+                    ) {
+                        Box(
+                            modifier = Modifier.weight(1f),
+                            contentAlignment = Alignment.CenterStart,
+                        ) {
+                            // Outgoing title fades out smoothly in GPU draw phase (zero Crossfade subcomposition)
                             Text(
-                                text = title,
+                                text = previousTitleText,
                                 style = MaterialTheme.typography.titleMedium,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .graphicsLayer {
+                                        translationY = with(density) { titleOffsetYDpState.value.toPx() }
+                                        alpha = (1f - titleFadeAnim.value).coerceIn(0f, 1f)
+                                    },
                             )
-                            if (subtitle.isNotBlank()) {
-                                Text(
-                                    text = subtitle,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            }
+                            Text(
+                                text = displayedTitleText,
+                                style = MaterialTheme.typography.titleMedium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .graphicsLayer {
+                                        translationY = with(density) { titleOffsetYDpState.value.toPx() }
+                                        alpha = titleFadeAnim.value.coerceIn(0f, 1f)
+                                    },
+                            )
+                            Text(
+                                text = lastNonBlankSubtitle,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .graphicsLayer {
+                                        translationY = with(density) { 10.dp.toPx() }
+                                        alpha = subtitleAlphaState.value
+                                    },
+                            )
                         }
-                    }
-                    if (inlineSpacerWidthDp > 0.dp) {
-                        Spacer(modifier = Modifier.width(inlineSpacerWidthDp))
+                        if (inlineSpacerWidthDp > 0.dp) {
+                            Spacer(modifier = Modifier.width(inlineSpacerWidthDp))
+                        }
                     }
                 }
             },
             actions = {
-                Crossfade(
-                    targetState = actionMode,
-                    animationSpec = tween(
-                        durationMillis = NeoMotion.DURATION_SHORT_3,
-                        easing = NeoMotion.StandardEasing,
-                    ),
-                    label = "topAppBarActionsCrossfade",
-                ) { mode ->
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        when (mode) {
-                            1 -> {
-                                IconButton(
-                                    onClick = {
-                                        studyV2State.openWebPage(
-                                            title = "学习通网页版",
-                                            url = currentUrl.ifBlank { "https://i.chaoxing.com" },
-                                            fromCourse = null,
-                                        )
-                                    },
-                                ) {
-                                    Icon(Icons.Rounded.Language, contentDescription = "打开学习通网页")
-                                }
-                            }
-                            3 -> {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (actionMode == 3) {
                                 // 1-tap Phone UA <-> Desktop UA switch right on the WebView toolbar!
                                 val isMobileMode = browserMode == ChaoxingBrowserMode.MOBILE_PHONE
                                 IconButton(
@@ -575,32 +627,40 @@ fun XxtCrackedScreen(
                                         },
                                     )
                                 }
+                            } else {
+                                // Kept-alive Globe IconButton faded purely in GPU draw phase (0 Crossfade subcomposition on Home <-> CourseDetail)
+                                IconButton(
+                                    enabled = actionMode == 1,
+                                    onClick = {
+                                        studyV2State.openWebPage(
+                                            title = "学习通网页版",
+                                            url = PythonBackendManager.currentUrl.value.ifBlank { "https://i.chaoxing.com" },
+                                            fromCourse = null,
+                                        )
+                                    },
+                                    modifier = Modifier.graphicsLayer { alpha = globeAlphaState.value },
+                                ) {
+                                    Icon(Icons.Rounded.Language, contentDescription = "打开学习通网页")
+                                }
                             }
-                            else -> Unit
                         }
-                    }
-                }
             },
         )
-            // Single unified pill at fixed TopAppBar vertical height: smoothly slides between right-side (on task page) and center (away from task page)
-            AnimatedVisibility(
-                visible = hasActiveTaskPill,
-                enter = fadeIn(tween(180)),
-                exit = fadeOut(tween(150)),
+            // Single unified pill at fixed TopAppBar vertical height: fast fade in/out in place, smooth spring slide when switching position.
+            // Its own composable scope collects the high-frequency liveState so per-second task
+            // ticks never recompose the TopAppBar or XxtCrackedScreen.
+            TopBarTaskPill(
+                isOnTaskPage = isOnTaskPage,
+                onboardingFullscreen = onboardingFullscreen,
+                rightActionsReserveDp = rightActionsReserveDp,
+                snackbarHostState = snackbarHostState,
+                onGhostPillDoubleTap = ghostPillDoubleTap,
+                onRegisterGhostPillHandler = onRegisterGhostPillHandler,
+                onTitleReserveWidthChanged = { pillTitleReserveTarget.value = it },
                 modifier = Modifier
                     .align(Alignment.CenterStart)
-                    .statusBarsPadding()
-                    .graphicsLayer { translationX = animatedPillX }
-                    .widthIn(max = pillMaxWidthDp)
-                    .onSizeChanged { pillWidthPx = it.width }
-                    .onGloballyPositioned { awayPillBounds = it.boundsInWindow() },
-            ) {
-                GeminiStatusPill(
-                    statusLabel = topPillLabel,
-                    showGlow = liveState.shouldShowGeminiGlow(),
-                    compact = true,
-                )
-            }
+                    .fillMaxWidth(),
+            )
         }
     }
 
@@ -617,10 +677,9 @@ fun XxtCrackedScreen(
                 studyState = studyV2State,
                 studyConsoleExpanded = studyConsoleExpanded,
                 onStudyConsoleExpandedChange = { studyConsoleExpanded = it },
-                liveState = liveState,
                 showLiveUpdatePromoPrompt = showLiveUpdatePromoPrompt,
                 onboardingFullscreen = onboardingFullscreen,
-                dialogOverlayOpen = showBingMap || oauthUrl != null || pluginDialogTarget != null || updateDialogState.visible,
+                dialogOverlayOpen = showBingMap || oauthUrl != null || pluginDialogTarget != null || updateDialogState.visible || studyV2State.pendingInterruptedNavigation != null,
                 onRequestLiveUpdatePermission = onRequestLiveUpdatePermission,
                 onExportLogs = onShareLogs,
                 onGoToAccountSettings = { selectTab(AppTab.SETTINGS) },
@@ -631,7 +690,7 @@ fun XxtCrackedScreen(
                 signDetectRequestSeq = signDetectRequestSeq,
                 onReturnToTask = onReturnToTask,
                 onGhostPillBoundsChanged = { rect ->
-                    onRegisterGhostPillHandler(rect) { latestReturnToTask?.invoke() }
+                    onRegisterGhostPillHandler(rect) { ghostPillDoubleTap() }
                 },
                 modifier = Modifier.fillMaxSize(),
             )
@@ -763,6 +822,28 @@ fun XxtCrackedScreen(
         }
     }
 
+    if (studyV2State.pendingInterruptedNavigation != null) {
+        AlertDialog(
+            onDismissRequest = { studyV2State.dismissPendingNavigation() },
+            title = {
+                Text("当前有任务正在进行")
+            },
+            text = {
+                Text("打开新页面会中断正在进行的任务。如需回到原任务，请双击上方悬浮窗。")
+            },
+            dismissButton = {
+                TextButton(onClick = { studyV2State.confirmForcePendingNavigation() }) {
+                    Text("强制打开", color = MaterialTheme.colorScheme.error)
+                }
+            },
+            confirmButton = {
+                Button(onClick = { studyV2State.dismissPendingNavigation() }) {
+                    Text("好的")
+                }
+            },
+        )
+    }
+
     if (showBingMap && uiUrl.isNotBlank()) {
         BingMapPickerSheet(
             apiBaseUrl = uiUrl,
@@ -792,7 +873,7 @@ fun XxtCrackedScreen(
         }
     }
 
-    if (updateDialogState.visible) {
+    if (updateDialogState.visible && updateDialogState.items.isNotEmpty()) {
         AppUpdateSummaryDialog(
             items = updateDialogState.items,
             onUpdateItem = { item -> AppUpdateChecker.openUpdateItemDownload(context, item) },
@@ -869,6 +950,158 @@ fun XxtCrackedScreen(
                 }
             },
         )
+    }
+}
+
+/** Trailing reserve that keeps the graphics-layer-shifted title clear of the right-hand action icons. */
+private val TopBarTitleTrailingReserve = 40.dp
+
+/** Minimum movement (px) of the ghost pill before the host is told about its new bounds. */
+private const val GhostPillBoundsEpsilonPx = 1.5f
+
+/**
+ * Task status pill pinned at TopAppBar height: fast fade in/out in place, smooth spring slide when
+ * switching between the centered (away) and right-aligned (on task page) positions.
+ *
+ * Isolation notes:
+ * - Collects the high-frequency [PythonBackendManager.liveState] in its own scope, so the
+ *   per-second countdown / progress ticks never recompose XxtCrackedScreen or the TopAppBar.
+ * - The ghost-pill bounds live in a plain (non-State) slot. `onGloballyPositioned` fires on every
+ *   layout pass, so storing its result in Compose State (and re-registering the handler from a
+ *   State-keyed effect) created a recompose -> re-register feedback loop. The host is now notified
+ *   only when the bounds moved by >= [GhostPillBoundsEpsilonPx] or the pill visibility flipped.
+ */
+@Composable
+private fun TopBarTaskPill(
+    isOnTaskPage: Boolean,
+    onboardingFullscreen: Boolean,
+    rightActionsReserveDp: Dp,
+    snackbarHostState: SnackbarHostState,
+    onGhostPillDoubleTap: () -> Unit,
+    onRegisterGhostPillHandler: (bounds: Rect?, onDoubleTap: () -> Unit) -> Unit,
+    onTitleReserveWidthChanged: (Dp) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val liveState by PythonBackendManager.liveState.collectAsState()
+    val isPostSolveBanner = liveState.stage == "pending_submit" || liveState.stage == "submitted"
+    val topPillLabel = liveState.compactPillLabel()
+    val hasActiveTaskPill = !onboardingFullscreen && (liveState.running || liveState.needsAttention || isPostSolveBanner) && topPillLabel.isNotBlank()
+    val showCenteredTopBarPill = hasActiveTaskPill && !isOnTaskPage
+    var prevCenteredPill by remember { mutableStateOf(false) }
+    LaunchedEffect(showCenteredTopBarPill) {
+        if (showCenteredTopBarPill && !prevCenteredPill) {
+            snackbarHostState.currentSnackbarData?.dismiss()
+            snackbarHostState.showSnackbar(
+                "任务仍在后台进行，双击上方悬浮窗可返回",
+                duration = SnackbarDuration.Short,
+            )
+        }
+        prevCenteredPill = showCenteredTopBarPill
+    }
+    val density = LocalDensity.current
+    val screenWidthDp = LocalConfiguration.current.screenWidthDp.dp
+    val pillMaxWidthDp = (screenWidthDp / 2f - rightActionsReserveDp).coerceIn(76.dp, 168.dp)
+
+    var topBarWidthPx by remember { mutableIntStateOf(0) }
+    var pillWidthPx by remember { mutableIntStateOf(0) }
+
+    // Ghost-pill bounds: plain slot + stable registration, no Compose State written per layout pass.
+    val boundsSlot = remember { arrayOfNulls<Rect>(1) }
+    val latestOnRegister by rememberUpdatedState(onRegisterGhostPillHandler)
+    val latestDoubleTap by rememberUpdatedState(onGhostPillDoubleTap)
+    DisposableEffect(hasActiveTaskPill) {
+        if (hasActiveTaskPill) {
+            latestOnRegister(boundsSlot[0]) { latestDoubleTap() }
+        } else {
+            latestOnRegister(null) {}
+        }
+        onDispose {
+            latestOnRegister(null) {}
+        }
+    }
+
+    val rightReservePx = with(density) { (rightActionsReserveDp + 6.dp).toPx() }
+    val targetPillX = if (topBarWidthPx > 0 && pillWidthPx > 0) {
+        if (isOnTaskPage) {
+            // Right-aligned next to right icons, clamped so left edge stops at screen centerline (50%)
+            (topBarWidthPx - rightReservePx - pillWidthPx).coerceAtLeast(topBarWidthPx / 2f)
+        } else {
+            // Horizontally centered at the exact same TopAppBar height
+            ((topBarWidthPx - pillWidthPx) / 2f).coerceAtLeast(0f)
+        }
+    } else {
+        0f
+    }
+    val pillXAnim = remember { Animatable(0f) }
+    var pillPositioned by remember { mutableStateOf(false) }
+    LaunchedEffect(hasActiveTaskPill, targetPillX, topBarWidthPx, pillWidthPx) {
+        if (!hasActiveTaskPill) {
+            kotlinx.coroutines.delay(110L)
+            pillPositioned = false
+            return@LaunchedEffect
+        }
+        if (topBarWidthPx > 0 && pillWidthPx > 0) {
+            if (!pillPositioned) {
+                pillXAnim.snapTo(targetPillX)
+                pillPositioned = true
+            } else {
+                pillXAnim.animateTo(
+                    targetValue = targetPillX,
+                    animationSpec = spring(dampingRatio = 0.82f, stiffness = 360f),
+                )
+            }
+        }
+    }
+
+    // Keep the title row informed about the horizontal room the right-aligned pill needs.
+    val titleReserve = if (isOnTaskPage && hasActiveTaskPill && pillWidthPx > 0) {
+        with(density) { pillWidthPx.toDp() } + 8.dp
+    } else {
+        0.dp
+    }
+    SideEffect {
+        onTitleReserveWidthChanged(titleReserve)
+    }
+
+    // Full-width wrapper only measures the top bar width; the pill itself stays CenterStart-aligned
+    // inside it, exactly where it sat when it was a direct child of the top bar Box.
+    Box(
+        modifier = modifier.onSizeChanged { topBarWidthPx = it.width },
+    ) {
+        AnimatedVisibility(
+            visible = hasActiveTaskPill,
+            enter = fadeIn(tween(durationMillis = 110, easing = FastOutSlowInEasing)),
+            exit = fadeOut(tween(durationMillis = 90, easing = FastOutSlowInEasing)),
+            modifier = Modifier
+                .align(Alignment.CenterStart)
+                .statusBarsPadding()
+                .graphicsLayer {
+                    translationX = pillXAnim.value
+                    alpha = if (pillPositioned) 1f else 0f
+                }
+                .widthIn(max = pillMaxWidthDp)
+                .onSizeChanged { pillWidthPx = it.width }
+                .onGloballyPositioned { coordinates ->
+                    val newBounds = coordinates.boundsInWindow()
+                    val oldBounds = boundsSlot[0]
+                    val moved = oldBounds == null ||
+                        abs(oldBounds.left - newBounds.left) >= GhostPillBoundsEpsilonPx ||
+                        abs(oldBounds.top - newBounds.top) >= GhostPillBoundsEpsilonPx ||
+                        abs(oldBounds.right - newBounds.right) >= GhostPillBoundsEpsilonPx ||
+                        abs(oldBounds.bottom - newBounds.bottom) >= GhostPillBoundsEpsilonPx
+                    if (!moved) return@onGloballyPositioned
+                    boundsSlot[0] = newBounds
+                    if (hasActiveTaskPill) {
+                        latestOnRegister(newBounds) { latestDoubleTap() }
+                    }
+                },
+        ) {
+            GeminiStatusPill(
+                statusLabel = topPillLabel,
+                showGlow = liveState.shouldShowGeminiGlow(),
+                compact = true,
+            )
+        }
     }
 }
 

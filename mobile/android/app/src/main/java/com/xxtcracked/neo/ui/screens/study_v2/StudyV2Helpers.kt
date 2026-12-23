@@ -459,12 +459,24 @@ fun CourseCoverThumbnail(
     courseTitle: String,
     modifier: Modifier = Modifier,
 ) {
-    val context = LocalContext.current
-    val initialBitmap = remember(coverUrl) { ChaoxingImageCache.peekMemory(coverUrl) }
-    var bitmap by remember(coverUrl) { mutableStateOf(initialBitmap) }
+    // Fast path for warm scrolling: avoid LocalContext, remember, mutableStateOf, and
+    // LaunchedEffect coroutine allocation altogether when the bitmap is already in LRU memory cache.
+    val memCached = ChaoxingImageCache.peekMemory(coverUrl)
+    if (memCached != null) {
+        Image(
+            bitmap = memCached,
+            contentDescription = courseTitle,
+            contentScale = ContentScale.Crop,
+            modifier = modifier,
+        )
+        return
+    }
 
-    LaunchedEffect(coverUrl) {
-        if (bitmap == null && coverUrl.isNotBlank()) {
+    val context = LocalContext.current
+    var bitmap by remember(coverUrl) { mutableStateOf<ImageBitmap?>(null) }
+
+    if (bitmap == null && coverUrl.isNotBlank()) {
+        LaunchedEffect(coverUrl) {
             bitmap = ChaoxingImageCache.load(context, coverUrl)
         }
     }

@@ -1,5 +1,6 @@
 package com.xxtcracked.neo.ui.components
 
+import android.os.SystemClock
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
@@ -45,12 +46,14 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -71,6 +74,11 @@ enum class AppTab(
     }
 }
 
+private val DefaultConsoleDragStart: () -> Unit = {}
+private val DefaultConsoleDragDelta: (Float) -> Unit = {}
+private val DefaultConsoleDragEnd: (Float) -> Unit = {}
+private val DefaultConsoleDragCancel: () -> Unit = {}
+
 /**
  * Collapsible console card header shown on the Study task page.
  * Fuses in-app Live Updates progress & stop controls with drag/tap expand-collapse.
@@ -86,12 +94,28 @@ fun FusedLiveConsoleHeader(
     onTogglePauseTask: () -> Unit,
     onStopTask: () -> Unit,
     onRequestLiveUpdatePermission: () -> Unit,
+    onDragStart: () -> Unit = DefaultConsoleDragStart,
+    onDragDelta: (dragDeltaPx: Float) -> Unit = DefaultConsoleDragDelta,
+    onDragEnd: (velocityPxPerSec: Float) -> Unit = DefaultConsoleDragEnd,
+    onDragCancel: () -> Unit = DefaultConsoleDragCancel,
+    expandFractionProvider: (() -> Float)? = null,
 ) {
-    val chevronRotation by animateFloatAsState(
+    val animatedChevronRotationState = animateFloatAsState(
         targetValue = if (expanded) 180f else 0f,
         animationSpec = spring(dampingRatio = 0.72f, stiffness = 420f),
         label = "consoleChevronRotation",
     )
+    val latestExpandFractionProvider by rememberUpdatedState(expandFractionProvider)
+    val hasRealtimeDragCallbacks = onDragStart !== DefaultConsoleDragStart ||
+        onDragDelta !== DefaultConsoleDragDelta ||
+        onDragEnd !== DefaultConsoleDragEnd ||
+        onDragCancel !== DefaultConsoleDragCancel
+    val latestOnDragStart by rememberUpdatedState(onDragStart)
+    val latestOnDragDelta by rememberUpdatedState(onDragDelta)
+    val latestOnDragEnd by rememberUpdatedState(onDragEnd)
+    val latestOnDragCancel by rememberUpdatedState(onDragCancel)
+    val latestOnExpand by rememberUpdatedState(onExpand)
+    val latestOnCollapse by rememberUpdatedState(onCollapse)
 
     val animatedProgress by animateFloatAsState(
         targetValue = (liveState.progress.coerceIn(0, 100) / 100f),
@@ -105,17 +129,34 @@ fun FusedLiveConsoleHeader(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .pointerInput(expanded) {
+            .pointerInput(expanded, hasRealtimeDragCallbacks) {
                 var totalDrag = 0f
+                val velocityTracker = VelocityTracker()
                 detectVerticalDragGestures(
-                    onDragStart = { totalDrag = 0f },
-                    onVerticalDrag = { _, dragAmount -> totalDrag += dragAmount },
+                    onDragStart = { offset ->
+                        totalDrag = 0f
+                        velocityTracker.resetTracking()
+                        velocityTracker.addPosition(SystemClock.uptimeMillis(), offset)
+                        latestOnDragStart()
+                    },
+                    onVerticalDrag = { change, dragAmount ->
+                        totalDrag += dragAmount
+                        velocityTracker.addPosition(change.uptimeMillis, change.position)
+                        latestOnDragDelta(dragAmount)
+                    },
                     onDragEnd = {
-                        if (totalDrag < -36f && !expanded) {
-                            onExpand()
-                        } else if (totalDrag > 36f && expanded) {
-                            onCollapse()
+                        val velocityY = velocityTracker.calculateVelocity().y
+                        latestOnDragEnd(velocityY)
+                        if (!hasRealtimeDragCallbacks) {
+                            if (totalDrag < -36f && !expanded) {
+                                latestOnExpand()
+                            } else if (totalDrag > 36f && expanded) {
+                                latestOnCollapse()
+                            }
                         }
+                    },
+                    onDragCancel = {
+                        latestOnDragCancel()
                     },
                 )
             }
@@ -210,7 +251,14 @@ fun FusedLiveConsoleHeader(
                 imageVector = Icons.Rounded.KeyboardArrowUp,
                 contentDescription = if (expanded) "折叠控制台" else "展开控制台",
                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.graphicsLayer { rotationZ = chevronRotation },
+                modifier = Modifier.graphicsLayer {
+                    val provider = latestExpandFractionProvider
+                    rotationZ = if (provider != null) {
+                        180f * provider().coerceIn(0f, 1f)
+                    } else {
+                        animatedChevronRotationState.value
+                    }
+                },
             )
         }
 

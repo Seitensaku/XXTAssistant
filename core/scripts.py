@@ -3494,6 +3494,35 @@ def build_chapter_quiz_confirm_js(card_index: int | None = None) -> str:
                 }}
             }};
             const getText = el => (el.innerText || el.textContent || el.value || '').trim().replace(/\\s+/g, '');
+            const triggerConfirmClick = (btn, w) => {{
+                if (!btn) return;
+                try {{
+                    const jq = w && (w.jQuery || w.$);
+                    let events = null;
+                    if (jq && typeof jq._data === 'function') {{
+                        try {{ events = jq._data(btn, 'events'); }} catch (e) {{ events = null; }}
+                    }}
+                    const hasJqEvent = name => !!(events && events[name] && events[name].length);
+                    const hasTouchEnd = hasJqEvent('touchend');
+                    const hasTap = hasJqEvent('tap');
+                    const hasJqClick = hasJqEvent('click');
+                    const hasInlineOnclick = !!(btn.onclick || (typeof btn.getAttribute === 'function' && btn.getAttribute('onclick')));
+                    if (typeof jq === 'function' && hasTouchEnd && !hasJqClick && !hasInlineOnclick) {{
+                        try {{ jq(btn).trigger('touchend'); }} catch (e) {{}}
+                        return;
+                    }}
+                    if (typeof jq === 'function' && hasTap && !hasJqClick && !hasInlineOnclick) {{
+                        try {{ jq(btn).trigger('tap'); }} catch (e) {{}}
+                        return;
+                    }}
+                    try {{ btn.click(); }} catch (e) {{}}
+                    const tag = String(btn.tagName || '').toUpperCase();
+                    if (tag !== 'A' && tag !== 'BUTTON' && tag !== 'INPUT' && !hasInlineOnclick && !hasJqClick) {{
+                        try {{ btn.dispatchEvent(new w.Event('touchstart', {{ bubbles: true, cancelable: true }})); }} catch (e) {{}}
+                        try {{ btn.dispatchEvent(new w.Event('touchend', {{ bubbles: true, cancelable: true }})); }} catch (e) {{}}
+                    }}
+                }} catch (e) {{}}
+            }};
 
             const wins = [];
             const pushWin = w => {{
@@ -3515,6 +3544,30 @@ def build_chapter_quiz_confirm_js(card_index: int | None = None) -> str:
             }}
             pushWin(window);
 
+            // 补充：从 window 出发 BFS 遍历所有同源子 iframe/frame（depth <= 4），避免漏扫子 frame 弹窗
+            const frameQueue = [{{ win: window, depth: 0 }}];
+            const frameSeen = new Set([window]);
+            while (frameQueue.length > 0) {{
+                const cur = frameQueue.shift();
+                pushWin(cur.win);
+                if (cur.depth >= 4) continue;
+                let frames = [];
+                try {{
+                    frames = Array.from(cur.win.document.querySelectorAll('iframe, frame'));
+                }} catch (e) {{
+                    continue;
+                }}
+                for (const f of frames) {{
+                    try {{
+                        const cw = f.contentWindow;
+                        if (!cw || frameSeen.has(cw)) continue;
+                        void cw.document.documentElement;
+                        frameSeen.add(cw);
+                        frameQueue.push({{ win: cw, depth: cur.depth + 1 }});
+                    }} catch (e) {{}}
+                }}
+            }}
+
             // 若页面弹出图形验证码，直接交由人工处理，绝不尝试绕过
             for (const w of wins) {{
                 const capBtn = w.document.querySelector('a[onclick*="verifyCode"]');
@@ -3524,6 +3577,11 @@ def build_chapter_quiz_confirm_js(card_index: int | None = None) -> str:
             }}
 
             const confirmSelectors = [
+                '#msg .msg-content-ok',
+                '.hint_pop .msg-content-ok',
+                'a[onclick*="finalSubmit"]',
+                '#submitConfirmPop a.confirm',
+                '#submitConfirmPop .jb_btn',
                 'a[onclick*="submitCheckTimes"]',
                 '#popok',
                 '#confirmSubWin a.bluebtn',
@@ -3545,6 +3603,19 @@ def build_chapter_quiz_confirm_js(card_index: int | None = None) -> str:
                 'a[onclick*="submitForm"]'
             ];
 
+            const exactConfirmTexts = new Set(['确定', '确认', '确认交卷', '确定交卷', '确认提交', '确定提交', '提交']);
+            const exactSemanticTexts = new Set(['确定', '确认', '确认交卷', '确定交卷', '确认提交', '确定提交']);
+            const forbiddenConfirmWords = ['取消', '关闭', '返回', '保存'];
+            const hasSameTextDescendant = (el, targetText) => {{
+                if (!el) return false;
+                const children = el.children ? Array.from(el.children) : [];
+                for (const ch of children) {{
+                    if (getText(ch) === targetText) return true;
+                    if (hasSameTextDescendant(ch, targetText)) return true;
+                }}
+                return false;
+            }};
+
             for (const w of wins) {{
                 const d = w.document;
                 // 1. 先按精准选择器查找可见的确认按钮（兼容 position: fixed 弹窗）
@@ -3554,7 +3625,7 @@ def build_chapter_quiz_confirm_js(card_index: int | None = None) -> str:
                         if (!isVis(btn, w)) continue;
                         const t = getText(btn);
                         if (t.includes('取消') || t.includes('关闭') || t.includes('返回') || t.includes('保存')) continue;
-                        btn.click();
+                        triggerConfirmClick(btn, w);
                         return JSON.stringify({{
                             confirmed: true,
                             selector: sel,
@@ -3564,32 +3635,120 @@ def build_chapter_quiz_confirm_js(card_index: int | None = None) -> str:
                     }}
                 }}
 
-                // 2. 兜底：在任意可见弹窗容器内寻找文字为“确定 / 确认 / 确认提交”的按钮
+                // 2. 兜底：在任意可见弹窗容器内寻找文字为“确定 / 确认 / 确认提交”的按钮（含移动端常见弹窗容器）
                 const popups = Array.from(d.querySelectorAll(
-                    '.popDiv, .maskDiv, #confirmSubWin, #submitTest, .AlertCon, .wid440, .confirm_pop, .layui-layer, [id*="pop"], [class*="pop"], [class*="mask"], [class*="modal"], [class*="dialog"]'
+                    '.popDiv, .maskDiv, #confirmSubWin, #submitTest, .AlertCon, .wid440, .confirm_pop, .layui-layer, ' +
+                    '[id*="pop"], [class*="pop"], [class*="mask"], [class*="modal"], [class*="dialog"], ' +
+                    '.weui-dialog, .weui_dialog, .van-dialog, .mint-msgbox, [class*="confirm"], [class*="alert"], [class*="layer"], [class*="msgbox"], [class*="weui"]'
                 )).filter(p => isVis(p, w));
 
                 for (const pop of popups) {{
-                    const btns = Array.from(pop.querySelectorAll('a, button, input[type="button"], input[type="submit"], span[onclick]'));
+                    const btns = Array.from(pop.querySelectorAll('a, button, input[type="button"], input[type="submit"], span, div, p, li'));
                     for (const btn of btns) {{
                         if (!isVis(btn, w)) continue;
                         const t = getText(btn);
-                        if (t === '确定' || t === '确认' || t === '确认提交' || t === '确定提交' || t === '提交') {{
-                            btn.click();
+                        if (!exactConfirmTexts.has(t)) continue;
+                        if (forbiddenConfirmWords.some(bad => t.includes(bad))) continue;
+                        if (hasSameTextDescendant(btn, t)) continue;
+                        triggerConfirmClick(btn, w);
+                        return JSON.stringify({{
+                            confirmed: true,
+                            selector: 'popup-text-match',
+                            text: t,
+                            message: `已点击弹窗确认按钮 [${{t}}]`
+                        }});
+                    }}
+                }}
+            }}
+
+            // 3. 通用语义兜底：不依赖任何特定 class/id，按“取消配对 + 确认文案 / 浮层定位”识别确认弹窗
+            for (const w of wins) {{
+                const d = w.document;
+                const clickableCandidates = Array.from(d.querySelectorAll('a, button, input[type="button"], input[type="submit"], span, div, p, li'));
+                for (const btn of clickableCandidates) {{
+                    if (!isVis(btn, w)) continue;
+                    const t = getText(btn);
+                    if (!exactSemanticTexts.has(t)) continue;
+                    if (hasSameTextDescendant(btn, t)) continue;
+
+                    let anc = btn.parentElement;
+                    for (let level = 0; level < 5 && anc; level++, anc = anc.parentElement) {{
+                        if (anc === d.body || anc === d.documentElement) break;
+                        const ancText = getText(anc);
+                        if (ancText.length > 300) break;
+
+                        const hasCancelBtn = Array.from(anc.querySelectorAll('a, button, input[type="button"], input[type="submit"], span, div, p, li'))
+                            .some(el => isVis(el, w) && getText(el) === '取消');
+                        const dialogWordRe = /交卷|提交|确定要|确认|吗/;
+                        const conditionA = hasCancelBtn && dialogWordRe.test(ancText);
+
+                        let conditionB = false;
+                        if (!conditionA && /交卷|提交|确定要/.test(ancText)) {{
+                            try {{
+                                const st = w.getComputedStyle(anc);
+                                const pos = st && st.position;
+                                const z = st ? parseInt(st.zIndex, 10) : NaN;
+                                if ((pos === 'fixed' || pos === 'absolute') && z >= 10) {{
+                                    conditionB = true;
+                                }}
+                            }} catch (e) {{}}
+                        }}
+
+                        if (conditionA || conditionB) {{
+                            triggerConfirmClick(btn, w);
                             return JSON.stringify({{
                                 confirmed: true,
-                                selector: 'popup-text-match',
+                                selector: 'semantic-confirm-dialog',
                                 text: t,
-                                message: `已点击弹窗确认按钮 [${{t}}]`
+                                message: `已点击语义确认弹窗 [${{t}}]`
                             }});
                         }}
                     }}
                 }}
             }}
 
-            return JSON.stringify({{ confirmed: false, message: '未检测到二次确认弹窗（可能已直接提交）' }});
+            let diag = "";
+            try {{
+                const diagRecords = [];
+                for (let fi = 0; fi < wins.length && diagRecords.length < 3; fi++) {{
+                    const w = wins[fi];
+                    let allEls = [];
+                    try {{ allEls = Array.from(w.document.querySelectorAll('*')); }} catch (e) {{ continue; }}
+                    for (const el of allEls) {{
+                        if (diagRecords.length >= 3) break;
+                        try {{
+                            if (!isVis(el, w)) continue;
+                            const t = getText(el);
+                            if (!t) continue;
+                            const matched = t === '确定' || t === '确认' || t === '确认交卷' || t.includes('确定要交卷') || t.includes('确认交卷');
+                            if (!matched) continue;
+                            if (hasSameTextDescendant(el, t)) continue;
+                            const parents = [];
+                            let anc = el.parentElement;
+                            for (let pi = 0; pi < 3 && anc; pi++, anc = anc.parentElement) {{
+                                parents.push({{
+                                    tag: String(anc.tagName || '').toLowerCase(),
+                                    id: anc.id || '',
+                                    cls: typeof anc.className === 'string' ? anc.className : ''
+                                }});
+                            }}
+                            diagRecords.push({{
+                                frameIdx: fi,
+                                tag: String(el.tagName || '').toLowerCase(),
+                                id: el.id || '',
+                                cls: typeof el.className === 'string' ? el.className : '',
+                                onclick: (el.getAttribute && el.getAttribute('onclick')) || '',
+                                parents: parents,
+                                outerHTML: String(el.outerHTML || '').slice(0, 350)
+                            }});
+                        }} catch (e) {{}}
+                    }}
+                }}
+                if (diagRecords.length > 0) diag = JSON.stringify(diagRecords);
+            }} catch (e) {{ diag = ""; }}
+            return JSON.stringify({{ confirmed: false, message: '未检测到二次确认弹窗（可能已直接提交）', diag: diag }});
         }} catch (e) {{
-            return JSON.stringify({{ confirmed: false, message: String(e) }});
+            return JSON.stringify({{ confirmed: false, message: String(e), diag: "" }});
         }}
     }})();
     """

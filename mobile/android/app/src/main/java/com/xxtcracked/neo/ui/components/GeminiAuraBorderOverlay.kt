@@ -39,6 +39,8 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.State
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -179,47 +181,75 @@ fun GeminiStatusPill(
     compact: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
-    val glowAlpha by animateFloatAsState(
+    val glowAlphaState = animateFloatAsState(
         targetValue = if (showGlow) 1f else 0f,
         animationSpec = tween(durationMillis = 320, easing = FastOutSlowInEasing),
         label = "geminiPillGlowFade",
     )
+    val glowAlpha by glowAlphaState
 
-    val infiniteTransition = rememberInfiniteTransition(label = "geminiPillAura")
+    // Run the infinite liquid-aura animations ONLY while the glow is (still) visible. The regular
+    // running / pending-submit pill has no glow, so it schedules zero animation frames at all.
+    // The flag is derived so this composable only recomposes when it flips, not on every frame of
+    // the 320ms glow fade.
+    val auraActive by remember(showGlow) {
+        derivedStateOf { showGlow || glowAlphaState.value > 0.01f }
+    }
+    val infiniteTransition = if (auraActive) {
+        rememberInfiniteTransition(label = "geminiPillAura")
+    } else {
+        null
+    }
+    // Static stand-in used when the aura is off (drawBehind returns early in that state anyway).
+    val idleAuraValue = remember { mutableStateOf(0f) }
+    val angle: State<Float> = if (infiniteTransition != null) {
+        infiniteTransition.animateFloat(
+            initialValue = 0f,
+            targetValue = 360f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 3600, easing = LinearEasing),
+                repeatMode = RepeatMode.Restart,
+            ),
+            label = "geminiLiquidAngle",
+        )
+    } else {
+        idleAuraValue
+    }
 
-    val angle by infiniteTransition.animateFloat(
-        initialValue = 0f,
-        targetValue = 360f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 3600, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart,
-        ),
-        label = "geminiLiquidAngle",
-    )
+    val breathe: State<Float> = if (infiniteTransition != null) {
+        infiniteTransition.animateFloat(
+            initialValue = 0.80f,
+            targetValue = 1.0f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 1800, easing = FastOutSlowInEasing),
+                repeatMode = RepeatMode.Reverse,
+            ),
+            label = "geminiHaloBreathe",
+        )
+    } else {
+        idleAuraValue
+    }
 
-    val breathe by infiniteTransition.animateFloat(
-        initialValue = 0.80f,
-        targetValue = 1.0f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 1800, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Reverse,
-        ),
-        label = "geminiHaloBreathe",
-    )
-
-    val sparkleScale by infiniteTransition.animateFloat(
-        initialValue = 0.92f,
-        targetValue = 1.10f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 1200, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Reverse,
-        ),
-        label = "geminiSparkleScale",
-    )
+    val sparkleScale: State<Float> = if (infiniteTransition != null) {
+        infiniteTransition.animateFloat(
+            initialValue = 0.92f,
+            targetValue = 1.10f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 1200, easing = FastOutSlowInEasing),
+                repeatMode = RepeatMode.Reverse,
+            ),
+            label = "geminiSparkleScale",
+        )
+    } else {
+        idleAuraValue
+    }
 
     val density = LocalDensity.current
     val shaderMatrix = remember { Matrix() }
     val rectF = remember { RectF() }
+    // SweepGradient reused across frames and rebuilt only when the pill size changes.
+    val sweepGradientSlot = remember { arrayOfNulls<SweepGradient>(1) }
+    val sweepGradientSize = remember { FloatArray(2) }
 
     val ambientGlowPaint = remember(density) {
         with(density) {
@@ -261,21 +291,27 @@ fun GeminiStatusPill(
                 val cy = h / 2f
                 val radius = h / 2f
 
-                val shader = SweepGradient(cx, cy, GeminiLiquidColors, GeminiLiquidStops)
+                val shader = sweepGradientSlot[0]?.takeIf {
+                    sweepGradientSize[0] == w && sweepGradientSize[1] == h
+                } ?: SweepGradient(cx, cy, GeminiLiquidColors, GeminiLiquidStops).also {
+                    sweepGradientSlot[0] = it
+                    sweepGradientSize[0] = w
+                    sweepGradientSize[1] = h
+                }
                 shaderMatrix.reset()
-                shaderMatrix.setRotate(angle, cx, cy)
+                shaderMatrix.setRotate(angle.value, cx, cy)
                 shader.setLocalMatrix(shaderMatrix)
 
                 drawIntoCanvas { canvas ->
                     val native = canvas.nativeCanvas
 
                     ambientGlowPaint.shader = shader
-                    ambientGlowPaint.alpha = (135 * breathe * glowAlpha).toInt().coerceIn(0, 255)
+                    ambientGlowPaint.alpha = (135 * breathe.value * glowAlpha).toInt().coerceIn(0, 255)
                     rectF.set(0f, 0f, w, h)
                     native.drawRoundRect(rectF, radius, radius, ambientGlowPaint)
 
                     softRimPaint.shader = shader
-                    softRimPaint.alpha = (195 * breathe * glowAlpha).toInt().coerceIn(0, 255)
+                    softRimPaint.alpha = (195 * breathe.value * glowAlpha).toInt().coerceIn(0, 255)
                     rectF.set(0f, 0f, w, h)
                     native.drawRoundRect(rectF, radius, radius, softRimPaint)
 
@@ -310,8 +346,8 @@ fun GeminiStatusPill(
                         .size(if (compact) 14.dp else 15.dp)
                         .graphicsLayer {
                             if (showGlow) {
-                                scaleX = sparkleScale
-                                scaleY = sparkleScale
+                                scaleX = sparkleScale.value
+                                scaleY = sparkleScale.value
                             }
                         },
                 )

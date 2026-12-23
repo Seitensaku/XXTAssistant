@@ -4,10 +4,12 @@ import android.annotation.SuppressLint
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.graphics.Outline
 import android.net.Uri
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
+import android.view.ViewOutlineProvider
 import android.webkit.ConsoleMessage
 import android.webkit.JavascriptInterface
 import android.webkit.PermissionRequest
@@ -27,12 +29,16 @@ import androidx.compose.runtime.setValue
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.ime
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.webkit.WebViewCompat
+import androidx.webkit.WebViewFeature
 import com.xxtcracked.neo.runtime.AndroidCameraPermissionHelper
 import com.xxtcracked.neo.runtime.AndroidCameraQrManager
 import com.xxtcracked.neo.runtime.AndroidScreenShareManager
 import com.xxtcracked.neo.runtime.AppUpdateChecker
+import com.xxtcracked.neo.runtime.AppUpdateDownloadManager
 import com.xxtcracked.neo.runtime.CliPluginManager
 import com.xxtcracked.neo.runtime.CliPluginUiState
 import com.xxtcracked.neo.runtime.DebugLogExporter
@@ -42,7 +48,12 @@ import com.xxtcracked.neo.runtime.MainAppUpdateState
 import com.xxtcracked.neo.runtime.PythonBackendManager
 import com.xxtcracked.neo.service.LiveUpdateState
 import com.xxtcracked.neo.ui.theme.Material3WebInjector
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONObject
+import kotlin.coroutines.resume
+import kotlin.math.abs
+import kotlin.math.roundToInt
 
 private val AI_GLOW_STAGES = setOf(
     "inspecting",
@@ -105,12 +116,48 @@ fun LiveUpdateState.shouldShowGeminiGlow(): Boolean {
     return running && (kind == "solve" || stage in AI_GLOW_STAGES)
 }
 
+/**
+ * Reusable zero-allocation ViewOutlineProvider for ChaoxingWebView hardware corner rounding:
+ * - When only top corners are rounded (console rising): extends outline bottom by +radius so ONLY
+ *   top-left and top-right corners curve smoothly from sharp (0px) to rounded (24dp).
+ * - When all 4 corners are rounded (WebPage predictive back / collapse): rounds all 4 corners
+ *   and optionally clips the bottom edge upward to [customBottomPx].
+ */
+private class DynamicWebCornerOutlineProvider : ViewOutlineProvider() {
+    var topCornerRadiusPx: Float = 0f
+    var allCornersRadiusPx: Float = 0f
+    var customBottomPx: Int = -1
+
+    override fun getOutline(view: View, outline: Outline) {
+        val w = view.width
+        val h = view.height
+        if (w <= 0 || h <= 0) return
+        val bottomBound = if (customBottomPx in 1..h) customBottomPx else h
+        val allR = allCornersRadiusPx.coerceAtLeast(0f)
+        if (allR > 0.5f || customBottomPx in 1 until h) {
+            outline.setRoundRect(0, 0, w, bottomBound, allR)
+            return
+        }
+        val topR = topCornerRadiusPx.coerceAtLeast(0f)
+        if (topR > 0.5f) {
+            val rInt = topR.roundToInt()
+            // Extend bottom by +rInt so bottom-left and bottom-right corners remain strictly sharp
+            outline.setRoundRect(0, 0, w, h + rInt, topR)
+        } else {
+            outline.setRect(0, 0, w, h)
+        }
+    }
+}
+
 @SuppressLint("ClickableViewAccessibility")
 @Composable
 fun ChaoxingWebViewSlot(
     visible: Boolean,
     touchLocked: Boolean = false,
     onLockedTouch: () -> Unit = {},
+    topCornerRadiusPxProvider: (() -> Float)? = null,
+    allCornersRadiusPxProvider: (() -> Float)? = null,
+    customBottomPxProvider: (() -> Int)? = null,
     modifier: Modifier = Modifier,
 ) {
     val initJs = PythonBackendManager.getAlwaysForegroundInitJs()
@@ -119,6 +166,7 @@ fun ChaoxingWebViewSlot(
     val density = LocalDensity.current
     val imeBottomDp = with(density) { WindowInsets.ime.getBottom(this).toDp().value }
     var chaoxingWvRef by remember { mutableStateOf<WebView?>(null) }
+    val outlineProvider = remember { DynamicWebCornerOutlineProvider() }
 
     LaunchedEffect(imeBottomDp, visible) {
         val wv = chaoxingWvRef ?: return@LaunchedEffect
@@ -143,11 +191,44 @@ fun ChaoxingWebViewSlot(
         }
     }
 
+    val outlineSyncModifier = if (
+        topCornerRadiusPxProvider != null ||
+        allCornersRadiusPxProvider != null ||
+        customBottomPxProvider != null
+    ) {
+        Modifier.drawWithContent {
+            val wv = chaoxingWvRef
+            if (wv != null) {
+                val topR = topCornerRadiusPxProvider?.invoke() ?: 0f
+                val allR = allCornersRadiusPxProvider?.invoke() ?: 0f
+                val customBottom = customBottomPxProvider?.invoke() ?: -1
+                val changed = abs(topR - outlineProvider.topCornerRadiusPx) >= 0.4f ||
+                    abs(allR - outlineProvider.allCornersRadiusPx) >= 0.4f ||
+                    customBottom != outlineProvider.customBottomPx
+                if (changed) {
+                    outlineProvider.topCornerRadiusPx = topR
+                    outlineProvider.allCornersRadiusPx = allR
+                    outlineProvider.customBottomPx = customBottom
+                    val shouldClip = topR > 0.5f || allR > 0.5f || customBottom > 0
+                    if (wv.clipToOutline != shouldClip) {
+                        wv.clipToOutline = shouldClip
+                    }
+                    wv.invalidateOutline()
+                }
+            }
+            drawContent()
+        }
+    } else {
+        Modifier
+    }
+
     AndroidView(
-        modifier = modifier,
+        modifier = modifier.then(outlineSyncModifier),
         factory = { ctx ->
             val wv = PythonBackendManager.chaoxingController!!.getOrCreateWebView(ctx, initJs)
             chaoxingWvRef = wv
+            wv.outlineProvider = outlineProvider
+            wv.clipToOutline = false
             (wv.parent as? ViewGroup)?.removeView(wv)
             wv.layoutParams = ViewGroup.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
@@ -347,6 +428,31 @@ private class AndroidAppUpdateJsBridge(
     fun downloadUpdate() {
         AppUpdateChecker.openMainAppDownload(context)
     }
+
+    @JavascriptInterface
+    fun installDownloadedUpdate(id: String) {
+        AppUpdateDownloadManager.installById(context, id)
+    }
+
+    @JavascriptInterface
+    fun retryDownloadedUpdate(id: String) {
+        AppUpdateDownloadManager.retryDownload(context, id)
+    }
+
+    @JavascriptInterface
+    fun pauseDownloadedUpdate(id: String) {
+        AppUpdateDownloadManager.pauseDownload(context, id)
+    }
+
+    @JavascriptInterface
+    fun resumeDownloadedUpdate(id: String) {
+        AppUpdateDownloadManager.resumeDownload(context, id)
+    }
+
+    @JavascriptInterface
+    fun deleteDownloadedUpdate(id: String) {
+        AppUpdateDownloadManager.deleteById(context, id)
+    }
 }
 
 private fun serializeExamPluginStatus(st: ExamPluginStatus): String = JSONObject().apply {
@@ -386,6 +492,17 @@ private fun serializeCliPluginStates(states: Map<String, CliPluginUiState>): Str
     return root.toString()
 }
 
+private suspend fun WebView.evaluateJavascriptAwait(script: String): String? =
+    suspendCancellableCoroutine { cont ->
+        try {
+            evaluateJavascript(script) { result ->
+                if (cont.isActive) cont.resume(result)
+            }
+        } catch (_: Throwable) {
+            if (cont.isActive) cont.resume(null)
+        }
+    }
+
 @SuppressLint("SetJavaScriptEnabled", "ClickableViewAccessibility")
 @Composable
 fun ControlPanelWebViewSlot(
@@ -401,6 +518,8 @@ fun ControlPanelWebViewSlot(
     onTabReady: ((String) -> Unit)? = null,
 ) {
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
+    var skinInjected by remember { mutableStateOf(false) }
+    var renderProcessReloaded by remember { mutableStateOf(false) }
     val latestSkinJs by rememberUpdatedState(m3SkinJs)
     val latestTargetTab by rememberUpdatedState(targetWebTab)
     val latestOnExportLogs by rememberUpdatedState(onExportLogs)
@@ -413,6 +532,9 @@ fun ControlPanelWebViewSlot(
     val latestExamPluginStatusJson by rememberUpdatedState(examPluginStatusJson)
     val mainAppUpdateState by AppUpdateChecker.mainAppState.collectAsState()
     val mainAppUpdateStateJson = remember(mainAppUpdateState) { serializeMainAppUpdateState(mainAppUpdateState) }
+    val updateDownloadRecords by AppUpdateDownloadManager.records.collectAsState()
+    val updateDownloadRecordsJson = remember(updateDownloadRecords) { AppUpdateDownloadManager.recordsToJson() }
+    val latestUpdateDownloadRecordsJson by rememberUpdatedState(updateDownloadRecordsJson)
     val density = LocalDensity.current
     val imeBottomDp = with(density) { WindowInsets.ime.getBottom(this).toDp().value }
     val isPanelVisibleInteractive = interactive && !dialogOverlayOpen
@@ -420,7 +542,9 @@ fun ControlPanelWebViewSlot(
 
     LaunchedEffect(m3SkinJs) {
         val wv = webViewRef ?: return@LaunchedEffect
-        wv.evaluateJavascript(m3SkinJs, null)
+        wv.evaluateJavascript(m3SkinJs) {
+            skinInjected = true
+        }
     }
 
     LaunchedEffect(pluginStatesJson) {
@@ -447,6 +571,14 @@ fun ControlPanelWebViewSlot(
         )
     }
 
+    LaunchedEffect(updateDownloadRecordsJson) {
+        val wv = webViewRef ?: return@LaunchedEffect
+        wv.evaluateJavascript(
+            "window.__neoAndroidRefreshUpdateDownloads && window.__neoAndroidRefreshUpdateDownloads(${JSONObject.quote(updateDownloadRecordsJson)});",
+            null,
+        )
+    }
+
     LaunchedEffect(Unit) {
         AppUpdateChecker.webToastEvents.collect { msg ->
             webViewRef?.evaluateJavascript(
@@ -464,10 +596,24 @@ fun ControlPanelWebViewSlot(
             PythonBackendManager.setWebSubViewOpen(false)
         }
         wv.evaluateJavascript("window.__neoAndroidPanelInteractive = $panelActive;", null)
-        wv.evaluateJavascript(Material3WebInjector.buildSwitchTabJs(tab)) {
-            wv.postDelayed({
-                if (latestTargetTab == tab) latestOnTabReady?.invoke(tab)
-            }, 36L)
+
+        val skinCheck = withTimeoutOrNull(600L) {
+            wv.evaluateJavascriptAwait("window.__neoM3SkinInjected === true")
+        }
+        val skinReady = skinCheck?.trim() == "true"
+        if (skinReady) {
+            skinInjected = true
+        } else if (latestTargetTab == tab) {
+            wv.evaluateJavascript(latestSkinJs) {
+                skinInjected = true
+            }
+        }
+        if (latestTargetTab == tab) {
+            wv.evaluateJavascript(Material3WebInjector.buildSwitchTabJs(tab)) {
+                wv.postDelayed({
+                    if (latestTargetTab == tab) latestOnTabReady?.invoke(tab)
+                }, 36L)
+            }
         }
     }
 
@@ -486,6 +632,24 @@ fun ControlPanelWebViewSlot(
                 "window.__neoCloseAiSettingsSubView && window.__neoCloseAiSettingsSubView();",
                 null,
             )
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        PythonBackendManager.webSubViewBackEvents.collect { ev ->
+            val wv = webViewRef ?: return@collect
+            if (ev.cancelled) {
+                wv.evaluateJavascript(
+                    "window.__neoCancelAiSubViewBack && window.__neoCancelAiSubViewBack();",
+                    null,
+                )
+            } else {
+                val p = ev.progress.coerceIn(0f, 1f)
+                wv.evaluateJavascript(
+                    "window.__neoSetAiSubViewBackProgress && window.__neoSetAiSubViewBackProgress($p, ${ev.swipeEdge});",
+                    null,
+                )
+            }
         }
     }
 
@@ -612,6 +776,20 @@ fun ControlPanelWebViewSlot(
                     ViewGroup.LayoutParams.MATCH_PARENT,
                     ViewGroup.LayoutParams.MATCH_PARENT,
                 )
+                if (WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
+                    runCatching {
+                        WebViewCompat.addDocumentStartJavaScript(
+                            this,
+                            Material3WebInjector.buildDocumentStartHideWindowsJs(),
+                            setOf("*"),
+                        )
+                    }.onFailure { err ->
+                        DebugLogExporter.recordAppEvent(
+                            "WebView",
+                            "ControlPanelWebView addDocumentStartJavaScript failed: ${err.message}",
+                        )
+                    }
+                }
                 isVerticalScrollBarEnabled = false
                 isHorizontalScrollBarEnabled = false
                 overScrollMode = View.OVER_SCROLL_ALWAYS
@@ -650,6 +828,7 @@ fun ControlPanelWebViewSlot(
                 webViewClient = object : WebViewClient() {
                     override fun onPageStarted(view: WebView, url: String, favicon: android.graphics.Bitmap?) {
                         DebugLogExporter.recordAppEvent("PanelWV", "onPageStarted url=$url size=${view.width}x${view.height}")
+                        skinInjected = false
                         super.onPageStarted(view, url, favicon)
                     }
 
@@ -685,16 +864,35 @@ fun ControlPanelWebViewSlot(
                             "WebView",
                             "ControlPanelWebView renderProcessGone didCrash=${detail.didCrash()} priority=${detail.rendererPriorityAtExit()}",
                         )
+                        skinInjected = false
+                        if (!renderProcessReloaded) {
+                            renderProcessReloaded = true
+                            view.post {
+                                runCatching {
+                                    if (uiUrl.isNotBlank()) view.loadUrl(uiUrl) else view.reload()
+                                }.onFailure { err ->
+                                    DebugLogExporter.recordAppEvent(
+                                        "WebView",
+                                        "ControlPanelWebView reload after renderProcessGone failed: ${err.message}",
+                                    )
+                                }
+                            }
+                        }
                         return true
                     }
 
                     override fun onPageFinished(view: WebView, url: String) {
                         DebugLogExporter.recordAppEvent("PanelWV", "onPageFinished url=$url size=${view.width}x${view.height}")
-                        val tab = latestTargetTab
+                        renderProcessReloaded = false
                         view.evaluateJavascript("window.__neoAndroidPanelInteractive = $latestPanelVisibleInteractive;", null)
-                        view.evaluateJavascript(latestSkinJs, null)
-                        view.evaluateJavascript(Material3WebInjector.buildSwitchTabJs(tab)) {
-                            view.postDelayed({ latestOnTabReady?.invoke(tab) }, 70L)
+                        view.evaluateJavascript(latestSkinJs) {
+                            skinInjected = true
+                            val tab = latestTargetTab
+                            view.evaluateJavascript(Material3WebInjector.buildSwitchTabJs(tab)) {
+                                view.postDelayed({
+                                    if (latestTargetTab == tab) latestOnTabReady?.invoke(tab)
+                                }, 70L)
+                            }
                         }
                         view.evaluateJavascript(
                             "window.__neoAndroidRefreshPlugins && window.__neoAndroidRefreshPlugins(${JSONObject.quote(latestPluginStatesJson)});",
@@ -702,6 +900,10 @@ fun ControlPanelWebViewSlot(
                         )
                         view.evaluateJavascript(
                             "window.__neoAndroidRefreshExamPlugin && window.__neoAndroidRefreshExamPlugin(${JSONObject.quote(latestExamPluginStatusJson)});",
+                            null,
+                        )
+                        view.evaluateJavascript(
+                            "window.__neoAndroidRefreshUpdateDownloads && window.__neoAndroidRefreshUpdateDownloads(${JSONObject.quote(latestUpdateDownloadRecordsJson)});",
                             null,
                         )
                         view.postDelayed({

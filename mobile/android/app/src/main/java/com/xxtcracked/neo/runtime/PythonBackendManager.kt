@@ -6,8 +6,10 @@ import android.content.res.Configuration
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
+import android.os.Process
 import com.chaquo.python.PyObject
 import com.chaquo.python.Python
+import com.chaquo.python.android.AndroidPlatform
 import com.xxtcracked.neo.service.LiveUpdateState
 import com.xxtcracked.neo.service.StudyLiveUpdateService
 import com.xxtcracked.neo.ui.theme.AndroidThemePreferences
@@ -23,6 +25,7 @@ import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.security.SecureRandom
@@ -193,8 +196,26 @@ object PythonBackendManager {
     private val _webSubViewCloseEvents = MutableSharedFlow<Long>(extraBufferCapacity = 4)
     val webSubViewCloseEvents: SharedFlow<Long> = _webSubViewCloseEvents.asSharedFlow()
 
+    /** Predictive-back drag / cancel signals for in-WebView sub-views (e.g. AI Engine Settings). */
+    data class WebSubViewBackEvent(
+        val progress: Float,
+        val swipeEdge: Int,
+        val cancelled: Boolean = false,
+    )
+
+    private val _webSubViewBackEvents = MutableSharedFlow<WebSubViewBackEvent>(extraBufferCapacity = 32)
+    val webSubViewBackEvents: SharedFlow<WebSubViewBackEvent> = _webSubViewBackEvents.asSharedFlow()
+
     fun setWebSubViewOpen(open: Boolean) {
         _webSubViewOpen.value = open
+    }
+
+    fun emitWebSubViewBackProgress(progress: Float, swipeEdge: Int) {
+        _webSubViewBackEvents.tryEmit(WebSubViewBackEvent(progress = progress, swipeEdge = swipeEdge, cancelled = false))
+    }
+
+    fun emitWebSubViewBackCancelled() {
+        _webSubViewBackEvents.tryEmit(WebSubViewBackEvent(progress = 0f, swipeEdge = 0, cancelled = true))
     }
 
     fun requestCloseWebSubView() {
@@ -341,9 +362,18 @@ object PythonBackendManager {
 
         scope.launch {
             try {
+                // Give the UI thread uncontested Prime-core priority for the initial Compose frames
+                // and cached course list render before booting Chaquopy CPython & Chromium CookieManager.
+                delay(650L)
+                runCatching { Process.setThreadPriority(Process.THREAD_PRIORITY_BACKGROUND) }
                 val ctx = appContext!!
                 val runtimeRoot = AssetRuntimeSyncer.ensureSynced(ctx)
                 val externalUserRoot = resolveUserDataRoot(ctx)
+                synchronized(Python::class.java) {
+                    if (!Python.isStarted()) {
+                        Python.start(AndroidPlatform(ctx))
+                    }
+                }
                 val py = Python.getInstance()
                 val mobileMod = py.getModule("android_bridge")
 
@@ -397,8 +427,14 @@ object PythonBackendManager {
                 _uiUrl.value = resultTuple[2].toString()
                 pyRelay = resultTuple[3]
 
-                // Start Live Updates foreground service immediately so keep-alive is ready
-                StudyLiveUpdateService.postUpdate(ctx)
+                // Start Live Updates foreground service shortly after cold-start UI settles
+                // so Notification/Service class loading never drops frames right after launch.
+                scope.launch {
+                    delay(2200L)
+                    if (StudyLiveUpdateService.isUserSessionActive() && !_liveState.value.running) {
+                        StudyLiveUpdateService.postUpdate(ctx)
+                    }
+                }
             } catch (t: Throwable) {
                 _initError.value = "后端初始化失败：${t.message ?: t}"
                 started = false
@@ -435,11 +471,12 @@ object PythonBackendManager {
         }
         val ctx = appContext ?: return
         val bannerStages = setOf("sign_success", "pending_submit", "submitted")
-        if (state.running ||
-            state.needsAttention ||
-            state.stage in bannerStages ||
-            prevStage in bannerStages ||
-            state.stage.isEmpty()
+        if (StudyLiveUpdateService.isUserSessionActive() &&
+            (state.running ||
+                state.needsAttention ||
+                state.stage in bannerStages ||
+                prevStage in bannerStages ||
+                state.stage.isEmpty())
         ) {
             StudyLiveUpdateService.postUpdate(ctx, stateJson)
         }

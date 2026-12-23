@@ -2,6 +2,7 @@ package com.xxtcracked.neo.ui.screens.study_v2
 
 import android.content.Context
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
@@ -9,6 +10,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.platform.LocalContext
 import com.xxtcracked.neo.runtime.DebugLogExporter
 import com.xxtcracked.neo.runtime.PythonBackendManager
@@ -34,10 +36,20 @@ class StudyV2StateHolder(
     var lastWebPage by mutableStateOf<StudyV2Route.WebPage?>(null)
         private set
 
+    /**
+     * Window-space bounds of the tapped native card (chapter / homework / exam / task) that launched
+     * the current WebPage, so returning from WebPage folds smoothly back onto that exact card
+     * (or falls back to Android native M3 scale+fade when null).
+     */
+    @Volatile
+    var lastWebSourceRectInWindow: Rect? = null
+
     /** Non-null while waiting for ChaoxingWebView to finish loading a target page before revealing the browser. */
     var pendingNavigationTitle by mutableStateOf<String?>(null)
         private set
     private var pendingNavigationSeq: Long = 0L
+    private var pendingOpenHistoryCommit: Pair<String, Long>? = null
+    var onBeforeReturnToHome: (() -> Unit)? = null
 
     var homeSubTab by mutableStateOf(StudyHomeSubTab.COURSES)
     var searchQuery by mutableStateOf("")
@@ -58,6 +70,8 @@ class StudyV2StateHolder(
         private set
     var coursesLoadedOnce by mutableStateOf(false)
         private set
+    var initialCacheReady by mutableStateOf(false)
+        private set
     var progressLoading by mutableStateOf(false)
         private set
     var progressDoneCount by mutableStateOf(0)
@@ -66,7 +80,7 @@ class StudyV2StateHolder(
         private set
     var coursesError by mutableStateOf<String?>(null)
         private set
-    var openHistory by mutableStateOf<Map<String, Long>>(CourseOpenHistoryStore.loadAll(appContext))
+    var openHistory by mutableStateOf<Map<String, Long>>(emptyMap())
         private set
 
     // Global Homeworks state
@@ -132,11 +146,21 @@ class StudyV2StateHolder(
     private var highlightRequestSeq: Long = 0L
 
     init {
-        val startupUid = StudyCourseCacheStore.resolveCurrentChaoxingUid()
-            .ifBlank { StudyCourseCacheStore.getLastActiveUid(appContext) }
-        if (startupUid.isNotBlank()) {
-            val snapshot = StudyCourseCacheStore.load(appContext, startupUid)
-            if (snapshot != null && snapshot.courses.isNotEmpty()) {
+        // Hydrate SharedPreferences & cached course JSON off the main thread without touching
+        // CookieManager.getInstance() (which synchronously loads Chromium WebViewFactory on Frame 1).
+        scope.launch {
+            val (history, startupUid, snapshot) = withContext(Dispatchers.IO) {
+                val loadedHistory = CourseOpenHistoryStore.loadAll(appContext)
+                val uid = StudyCourseCacheStore.getLastActiveUid(appContext)
+                val snap = if (uid.isNotBlank()) StudyCourseCacheStore.load(appContext, uid) else null
+                Triple(loadedHistory, uid, snap)
+            }
+            if (openHistory.isEmpty() && history.isNotEmpty()) {
+                openHistory = history
+            } else if (history.isNotEmpty()) {
+                openHistory = history + openHistory
+            }
+            if (snapshot != null && snapshot.courses.isNotEmpty() && courses.isEmpty()) {
                 cachedUid = startupUid
                 lastCoursesRefreshedAtMs = snapshot.lastRefreshedAtMs
                 courses = snapshot.courses
@@ -144,8 +168,11 @@ class StudyV2StateHolder(
                 coursesLoadedOnce = true
                 coursesError = null
             }
+            initialCacheReady = true
+            if (startupUid.isNotBlank()) {
+                hydrateAuxiliaryCachesIfNeeded(startupUid)
+            }
         }
-        hydrateAuxiliaryCachesIfNeeded(startupUid)
     }
 
     val isCoursesPullRefreshEnabled: Boolean
@@ -339,40 +366,49 @@ class StudyV2StateHolder(
      * - If there is no local cache or last refresh was >= 30 minutes ago, automatically refreshes.
      */
     fun ensureCoursesLoadedOnStartup() {
-        val uid = cachedUid
-            .ifBlank { StudyCourseCacheStore.resolveCurrentChaoxingUid() }
-            .ifBlank { StudyCourseCacheStore.getLastActiveUid(appContext) }
-        if (uid.isNotBlank()) {
-            hydrateAuxiliaryCachesIfNeeded(uid)
-        }
         if (coursesLoading || progressLoading) return
-        if (courses.isEmpty()) {
-            val snapshot = StudyCourseCacheStore.load(appContext, uid)
-            if (snapshot != null && snapshot.courses.isNotEmpty()) {
-                cachedUid = uid
-                lastCoursesRefreshedAtMs = snapshot.lastRefreshedAtMs
-                courses = snapshot.courses
-                loggedIn = true
-                coursesLoadedOnce = true
-                coursesError = null
+        scope.launch {
+            val resolvedUid = cachedUid.ifBlank {
+                withContext(Dispatchers.IO) {
+                    StudyCourseCacheStore.getLastActiveUid(appContext)
+                        .ifBlank { StudyCourseCacheStore.resolveCurrentChaoxingUid() }
+                }
             }
-        }
-        if (courses.isNotEmpty()) {
-            val now = System.currentTimeMillis()
-            val ageMs = if (lastCoursesRefreshedAtMs > 0L) now - lastCoursesRefreshedAtMs else Long.MAX_VALUE
-            if (ageMs in 0L until AUTO_REFRESH_INTERVAL_MS) {
+            if (resolvedUid.isNotBlank()) {
+                hydrateAuxiliaryCachesIfNeeded(resolvedUid)
+            }
+            if (coursesLoading || progressLoading) return@launch
+            if (courses.isEmpty() && resolvedUid.isNotBlank()) {
+                val snapshot = withContext(Dispatchers.IO) {
+                    StudyCourseCacheStore.load(appContext, resolvedUid)
+                }
+                if (snapshot != null && snapshot.courses.isNotEmpty()) {
+                    cachedUid = resolvedUid
+                    lastCoursesRefreshedAtMs = snapshot.lastRefreshedAtMs
+                    courses = snapshot.courses
+                    loggedIn = true
+                    coursesLoadedOnce = true
+                    coursesError = null
+                }
+            }
+            initialCacheReady = true
+            if (courses.isNotEmpty()) {
+                val now = System.currentTimeMillis()
+                val ageMs = if (lastCoursesRefreshedAtMs > 0L) now - lastCoursesRefreshedAtMs else Long.MAX_VALUE
+                if (ageMs in 0L until AUTO_REFRESH_INTERVAL_MS) {
+                    DebugLogExporter.recordAppEvent(
+                        "StudyV2",
+                        "loaded cached courses: count=${courses.size}, age=${ageMs / 1000L}s (<1800s), skip auto refresh",
+                    )
+                    return@launch
+                }
                 DebugLogExporter.recordAppEvent(
                     "StudyV2",
-                    "loaded cached courses: count=${courses.size}, age=${ageMs / 1000L}s (<1800s), skip auto refresh",
+                    "cached courses stale: count=${courses.size}, age=${ageMs / 1000L}s (>=1800s), triggering auto refresh",
                 )
-                return
             }
-            DebugLogExporter.recordAppEvent(
-                "StudyV2",
-                "cached courses stale: count=${courses.size}, age=${ageMs / 1000L}s (>=1800s), triggering auto refresh",
-            )
+            refreshCourses(forceProgress = true)
         }
-        refreshCourses(forceProgress = true)
     }
 
     fun refreshCourses(forceProgress: Boolean = true, userInitiated: Boolean = false) {
@@ -1046,11 +1082,35 @@ class StudyV2StateHolder(
 
     fun openCourse(course: StudyCourse, initialTab: CourseDetailTab = CourseDetailTab.TASKS) {
         val ts = CourseOpenHistoryStore.recordOpened(appContext, course.key)
-        openHistory = openHistory + (course.key to ts)
+        if (sortMode == CourseSortMode.RECENT_OPEN && homeSubTab == StudyHomeSubTab.COURSES) {
+            pendingOpenHistoryCommit = course.key to ts
+        } else {
+            pendingOpenHistoryCommit = null
+            openHistory = openHistory + (course.key to ts)
+        }
         pendingCourseHighlight = null
         activeCourseTab = initialTab
         route = StudyV2Route.CourseDetail(course)
-        loadCourseDetail(course, force = detailCache[course.key] == null)
+        if (detailCache[course.key] == null) {
+            // Defer network/Python detail fetch until after the 120fps opening flight settles
+            detailJob?.cancel()
+            detailJob = scope.launch {
+                delay(240L)
+                if (route is StudyV2Route.CourseDetail &&
+                    (route as StudyV2Route.CourseDetail).course.key == course.key &&
+                    detailCache[course.key] == null
+                ) {
+                    loadCourseDetail(course, force = true)
+                }
+            }
+        }
+    }
+
+    fun commitPendingOpenHistory(): Boolean {
+        val pending = pendingOpenHistoryCommit ?: return false
+        pendingOpenHistoryCommit = null
+        openHistory = openHistory + (pending.first to pending.second)
+        return true
     }
 
     fun loadCourseDetail(course: StudyCourse, force: Boolean = false) {
@@ -1217,6 +1277,29 @@ class StudyV2StateHolder(
         PythonBackendManager.chaoxingController?.cancelPendingNavigation()
     }
 
+    var pendingInterruptedNavigation by mutableStateOf<PendingWebPageNavigation?>(null)
+
+    fun dismissPendingNavigation() {
+        pendingInterruptedNavigation = null
+    }
+
+    fun confirmForcePendingNavigation() {
+        val pending = pendingInterruptedNavigation ?: return
+        pendingInterruptedNavigation = null
+        PythonBackendManager.stopCurrentTask()
+        openWebPage(
+            title = pending.title,
+            url = pending.url,
+            subtitle = pending.subtitle,
+            browserMode = pending.browserMode,
+            fromCourse = pending.fromCourse,
+            isExam = pending.isExam,
+            isHomework = pending.isHomework,
+            isChapter = pending.isChapter,
+            force = true,
+        )
+    }
+
     fun openWebPage(
         title: String,
         url: String,
@@ -1226,8 +1309,31 @@ class StudyV2StateHolder(
         isExam: Boolean = false,
         isHomework: Boolean = false,
         isChapter: Boolean = false,
+        force: Boolean = false,
+        sourceRectInWindow: Rect? = null,
     ) {
         if (url.isBlank()) return
+        if (!force) {
+            val live = PythonBackendManager.liveState.value
+            val activeTask = live.running || live.stage == "pending_submit" || live.needsAttention
+            val openedTaskUrl = lastWebPage?.url
+            val willReplaceOpenedTaskPage = openedTaskUrl != null &&
+                (url != openedTaskUrl || route is StudyV2Route.WebPage)
+            if (activeTask && willReplaceOpenedTaskPage) {
+                pendingInterruptedNavigation = PendingWebPageNavigation(
+                    title = title,
+                    url = url,
+                    subtitle = subtitle,
+                    browserMode = browserMode,
+                    fromCourse = fromCourse,
+                    isExam = isExam,
+                    isHomework = isHomework,
+                    isChapter = isChapter,
+                )
+                return
+            }
+        }
+        lastWebSourceRectInWindow = sourceRectInWindow
         if (fromCourse != null) {
             val ts = CourseOpenHistoryStore.recordOpened(appContext, fromCourse.key)
             openHistory = openHistory + (fromCourse.key to ts)
@@ -1362,6 +1468,7 @@ class StudyV2StateHolder(
     }
 
     fun resumeLastWebPage() {
+        lastWebSourceRectInWindow = null
         val prev = lastWebPage
         if (prev != null) {
             route = prev
@@ -1416,6 +1523,8 @@ class StudyV2StateHolder(
             }
             is StudyV2Route.CourseDetail -> {
                 pendingCourseHighlight = null
+                commitPendingOpenHistory()
+                onBeforeReturnToHome?.invoke()
                 route = StudyV2Route.Home
                 true
             }
@@ -1426,6 +1535,8 @@ class StudyV2StateHolder(
     fun returnHome() {
         cancelPendingNavigation()
         pendingCourseHighlight = null
+        commitPendingOpenHistory()
+        onBeforeReturnToHome?.invoke()
         route = StudyV2Route.Home
     }
 
@@ -1526,6 +1637,18 @@ class StudyV2StateHolder(
         )
     }
 }
+
+@Immutable
+data class PendingWebPageNavigation(
+    val title: String,
+    val url: String,
+    val subtitle: String,
+    val browserMode: ChaoxingBrowserMode,
+    val fromCourse: StudyCourse?,
+    val isExam: Boolean,
+    val isHomework: Boolean,
+    val isChapter: Boolean,
+)
 
 private val HIGHLIGHT_NORM_STRIP_REGEX = Regex("""[\s《》【】\[\]()（）"'“”‘’「」『』·\-_：:,，。.;；!！?？/\\]+""")
 
