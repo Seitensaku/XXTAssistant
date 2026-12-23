@@ -966,7 +966,7 @@ def build_extract_questions_js(card_index: int | None = None) -> str:
                     const ansField = el.querySelector('textarea[id^="answer"], textarea[name^="answer"], input[name^="answer"], input[name^="questionId"]');
                     const ansKey = ansField ? (ansField.id || ansField.name || ansField.value || "") : "";
                     const formulaCnt = el.querySelectorAll("img, svg, mjx-container, .MathJax, .katex, math, canvas, table").length;
-                    const qSig = `${{qDomId}}|${{ansKey}}|${{(el.innerHTML || "").length}}|${{formulaCnt}}|${{rawText.slice(0, 120)}}`;
+                    const qSig = `${{qDomId}}|${{ansKey}}|${{formulaCnt}}|${{rawText.slice(0, 120)}}`;
 
                     results.push({{
                         id: String(idx + 1),
@@ -2264,30 +2264,44 @@ def build_fill_single_answer_js(q_id: str, opts_list: list[str], card_index: int
                 return (hostTxt.split(/[\\s\\.、\\n]/)[0] || '').toUpperCase();
             }};
 
-            // 学习通表单提交使用的底层选项值（乱序考试中 span.num_option 的 data 属性即原始提交值）
-            const getCanonicalOptionToken = (cand, rawOpt) => {{
+            // 学习通表单提交使用的底层选项值（乱序考试中底层属性如 data/data-option/val/input.value 才是原始提交值）
+            const getCanonicalOptionInfo = (cand, rawOpt) => {{
                 const opt = String(rawOpt || '').trim();
                 const upper = opt.toUpperCase();
-                if (['对', '正确', '√', 'T', 'TRUE', 'RIGHT', 'YES'].includes(upper) || ['对', '正确', '√'].includes(opt)) return 'true';
-                if (['错', '错误', '×', 'F', 'FALSE', 'WRONG', 'NO'].includes(upper) || ['错', '错误', '×'].includes(opt)) return 'false';
+                if (['对', '正确', '√', 'T', 'TRUE', 'RIGHT', 'YES'].includes(upper) || ['对', '正确', '√'].includes(opt)) {{
+                    return {{ token: 'true', explicit: true }};
+                }}
+                if (['错', '错误', '×', 'F', 'FALSE', 'WRONG', 'NO'].includes(upper) || ['错', '错误', '×'].includes(opt)) {{
+                    return {{ token: 'false', explicit: true }};
+                }}
                 const host = resolveClickHost(cand);
                 const badge = getCandBadge(cand);
-                if (badge) {{
-                    const d = (badge.getAttribute('data') || badge.getAttribute('data-option') || '').trim().toUpperCase();
-                    if (/^[A-H]$/.test(d)) return d;
-                }}
-                const hostData = (host.getAttribute('data-option') || host.getAttribute('val') || '').trim().toUpperCase();
-                if (/^[A-H]$/.test(hostData)) return hostData;
+                const readAttrLetter = (el, attrs) => {{
+                    if (!el) return '';
+                    for (const a of attrs) {{
+                        const v = (el.getAttribute(a) || '').trim().toUpperCase();
+                        if (/^[A-H]$/.test(v)) return v;
+                    }}
+                    return '';
+                }};
+                const attrNames = ['data', 'data-option', 'data-value', 'val', 'name'];
+                const bVal = readAttrLetter(badge, attrNames);
+                if (bVal) return {{ token: bVal, explicit: true }};
+                const hVal = readAttrLetter(host, attrNames);
+                if (hVal) return {{ token: hVal, explicit: true }};
+                const cVal = readAttrLetter(cand, attrNames);
+                if (cVal) return {{ token: cVal, explicit: true }};
                 const inp = host.querySelector("input[type='radio'], input[type='checkbox']");
                 if (inp && inp.value) {{
                     const iv = inp.value.trim().toUpperCase();
-                    if (/^[A-H]$/.test(iv)) return iv;
+                    if (/^[A-H]$/.test(iv)) return {{ token: iv, explicit: true }};
                 }}
-                if (/^[A-H]$/.test(upper)) return upper;
+                if (/^[A-H]$/.test(upper)) return {{ token: upper, explicit: false }};
                 const lbl = getCandVisibleLabel(cand);
-                if (/^[A-H]$/.test(lbl)) return lbl;
-                return opt;
+                if (/^[A-H]$/.test(lbl)) return {{ token: lbl, explicit: false }};
+                return {{ token: opt, explicit: false }};
             }};
+            const getCanonicalOptionToken = (cand, rawOpt) => getCanonicalOptionInfo(cand, rawOpt).token;
 
             const captureCandVisual = cand => {{
                 const host = resolveClickHost(cand);
@@ -2441,6 +2455,7 @@ def build_fill_single_answer_js(q_id: str, opts_list: list[str], card_index: int
             let targetCands = [];
             let targetLabels = [];
             let targetTokens = [];
+            let targetTokenExplicit = [];
             for (let rawOpt of opts) {{
                 let opt = rawOpt.trim();
                 if (!opt) continue;
@@ -2485,9 +2500,11 @@ def build_fill_single_answer_js(q_id: str, opts_list: list[str], card_index: int
 
                     if (matched) {{
                         if (!targetCands.includes(cand)) {{
+                            const tokInfo = getCanonicalOptionInfo(cand, opt);
                             targetCands.push(cand);
                             targetLabels.push(opt);
-                            targetTokens.push(getCanonicalOptionToken(cand, opt));
+                            targetTokens.push(tokInfo.token);
+                            targetTokenExplicit.push(!!tokInfo.explicit);
                         }}
                         break;
                     }}
@@ -2520,7 +2537,12 @@ def build_fill_single_answer_js(q_id: str, opts_list: list[str], card_index: int
             targetCands.forEach((cand, i) => {{
                 const label = targetLabels[i];
                 const token = targetTokens[i];
-                if (isAlreadySelected(cand) && (!realAnswerFields.length || answerFieldsContainToken(token))) {{
+                const isExplicit = !!targetTokenExplicit[i];
+                const fieldHasAnyVal = realAnswerFields.some(f => String(f.value || '').trim().length > 0);
+                if (
+                    isAlreadySelected(cand)
+                    && (!realAnswerFields.length || answerFieldsContainToken(token) || (!isExplicit && fieldHasAnyVal))
+                ) {{
                     kept.push(label);
                 }} else {{
                     const res = selectOrToggleCandidate(cand, true, token);
@@ -2532,15 +2554,29 @@ def build_fill_single_answer_js(q_id: str, opts_list: list[str], card_index: int
                 }}
             }});
 
-            // 强表单兜底与最终同步确认：若学习通页面存在真实 answer<qid> 隐藏域但点击后仍为空，强制写入并同步原生 input 与选中态
+            // 强表单兜底与最终同步确认：仅在点击后隐藏域仍为空（或点击失败且有明确底层 token）时才写入，
+            // 绝不用“显示字母”反向覆盖学习通选项乱序时原生点击已写入的真实后台值！
             let formSyncedVal = '';
             if (realAnswerFields.length === 1) {{
                 const ansField = realAnswerFields[0];
                 const expectedVal = isMulti
                     ? targetTokens.filter(Boolean).sort().join('')
                     : (targetTokens[0] || '');
+                const allExplicit = targetTokenExplicit.length > 0 && targetTokenExplicit.every(Boolean);
                 const curVal = String(ansField.value || '').trim();
-                if (expectedVal && (!curVal || (!isMulti && curVal.toUpperCase() !== expectedVal.toUpperCase()))) {{
+                const allTargetsSelected = targetCands.length > 0 && targetCands.every(c => isAlreadySelected(c));
+                const needFallbackSync = Boolean(
+                    expectedVal && (
+                        !curVal
+                        || (
+                            !isMulti
+                            && allExplicit
+                            && !allTargetsSelected
+                            && curVal.toUpperCase() !== expectedVal.toUpperCase()
+                        )
+                    )
+                );
+                if (needFallbackSync) {{
                     if (syncRealAnswerField(ansField, expectedVal, false)) {{
                         // 补齐原生 radio/checkbox 状态与视觉选中态（兼容未触发原生 JS 的极端场景）
                         targetCands.forEach(c => {{

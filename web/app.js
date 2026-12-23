@@ -5767,7 +5767,26 @@ function openDesktopUpdateModal(info) {
   const curVer = String(info.current_version || "").trim() || "?";
   const latestVer = String(info.latest_version || "").trim() || "?";
   const downloadUrl = String(info.download_url || "").trim();
+  const summary = String(info.latest_summary || "").trim();
   desktopPendingUpdateVersion = latestVer;
+
+  const summaryBox = $("desktopUpdateSummary");
+  if (summaryBox) {
+    summaryBox.textContent = "";
+    if (summary) {
+      const summaryTitle = document.createElement("div");
+      summaryTitle.className = "update-summary-title";
+      summaryTitle.textContent = `v${latestVer} 更新简介`;
+      const summaryText = document.createElement("div");
+      summaryText.className = "update-summary-text";
+      summaryText.textContent = summary;
+      summaryBox.appendChild(summaryTitle);
+      summaryBox.appendChild(summaryText);
+      summaryBox.classList.remove("hidden");
+    } else {
+      summaryBox.classList.add("hidden");
+    }
+  }
 
   list.innerHTML = "";
   const row = document.createElement("div");

@@ -799,6 +799,8 @@ fun XxtCrackedScreen(
             onIgnoreForever = { AppUpdateChecker.ignoreCurrentUpdateVersion(context) },
             onIgnoreToday = { AppUpdateChecker.temporarilyIgnoreToday(context) },
             onDismiss = { AppUpdateChecker.dismissUpdateDialog() },
+            latestVersion = updateDialogState.latestVersion,
+            latestSummary = updateDialogState.latestSummary,
         )
     }
 

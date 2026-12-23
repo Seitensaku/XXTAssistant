@@ -150,6 +150,7 @@ def check_windows_app_update(timeout_sec: int = 10) -> dict[str, Any]:
             "error": str(e),
         }
 
+    latest_summary = str((data or {}).get("latest_summary") or "").strip()
     files = data.get("files") if isinstance(data, dict) else None
     if not isinstance(files, dict):
         files = {}
@@ -165,6 +166,7 @@ def check_windows_app_update(timeout_sec: int = 10) -> dict[str, Any]:
             "ok": True,
             "current_version": local_ver,
             "latest_version": str((data or {}).get("latest_version") or "").lstrip("vV"),
+            "latest_summary": latest_summary,
             "update_available": False,
             "filename": "",
             "download_url": WINDOWS_UPDATE_FALLBACK_URL,
@@ -178,6 +180,7 @@ def check_windows_app_update(timeout_sec: int = 10) -> dict[str, Any]:
         "ok": True,
         "current_version": local_ver,
         "latest_version": remote_ver,
+        "latest_summary": latest_summary,
         "update_available": update_available,
         "filename": filename,
         "download_url": download_url,

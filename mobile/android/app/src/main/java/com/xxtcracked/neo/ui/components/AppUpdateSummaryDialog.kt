@@ -35,6 +35,8 @@ fun AppUpdateSummaryDialog(
     onIgnoreForever: () -> Unit,
     onIgnoreToday: () -> Unit,
     onDismiss: () -> Unit,
+    latestVersion: String = "",
+    latestSummary: String = "",
 ) {
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -53,6 +55,36 @@ fun AppUpdateSummaryDialog(
                     .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
+                if (latestSummary.isNotBlank()) {
+                    Surface(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(14.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Text(
+                                text = if (latestVersion.isNotBlank()) {
+                                    "v${latestVersion.removePrefix("v").removePrefix("V")} 更新简介"
+                                } else {
+                                    "更新简介"
+                                },
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                            Text(
+                                text = latestSummary,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                softWrap = true,
+                            )
+                        }
+                    }
+                }
                 items.forEach { item ->
                     Surface(
                         modifier = Modifier.fillMaxWidth(),

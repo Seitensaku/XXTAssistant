@@ -51,6 +51,8 @@ data class UpdateDialogState(
     val visible: Boolean = false,
     val items: List<UpdateSummaryItem> = emptyList(),
     val batchFingerprint: String = "",
+    val latestVersion: String = "",
+    val latestSummary: String = "",
 )
 
 /**
@@ -274,6 +276,7 @@ object AppUpdateChecker {
 
             val files = root.optJSONObject("files")
             val rootLatest = root.optString("latest_version", "")
+            val rootLatestSummary = root.optString("latest_summary", "").trim()
             val pm = appCtx.packageManager
             val pending = mutableListOf<UpdateSummaryItem>()
 
@@ -378,6 +381,8 @@ object AppUpdateChecker {
                     visible = true,
                     items = pending,
                     batchFingerprint = fp,
+                    latestVersion = rootLatest,
+                    latestSummary = rootLatestSummary,
                 )
             }
         }

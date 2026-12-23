@@ -400,16 +400,23 @@ class PipelineController:
             return False, True
         return True, True
 
-    def _get_url_question_index(self) -> int | None:
-        """Extract 0-based `start=<n>` question index from Chaoxing paged exam/homework URL if present."""
+    @staticmethod
+    def _extract_url_question_index(url: str) -> int | None:
+        """Extract 0-based `start=<n>` question index from a Chaoxing paged exam/homework URL."""
         try:
-            url = str(self.bridge.get_url() or "")
-            m = re.search(r"[?&]start=(\d+)(?:&|#|$)", url)
+            m = re.search(r"[?&]start=(\d+)(?:&|#|$)", str(url or ""))
             if m:
                 return int(m.group(1))
         except Exception:
             pass
         return None
+
+    def _get_url_question_index(self) -> int | None:
+        """Extract 0-based `start=<n>` question index from Chaoxing paged exam/homework URL if present."""
+        try:
+            return self._extract_url_question_index(str(self.bridge.get_url() or ""))
+        except Exception:
+            return None
 
     @staticmethod
     def _sigs_match(sig_a: str, sig_b: str) -> bool:
@@ -490,8 +497,9 @@ class PipelineController:
         expected_step: int,
         expected_sig: str,
         mode_label: str,
+        reason: str = "暂停期间",
     ) -> bool:
-        """Verify current single-question page matches `expected_step`/`expected_sig`; return to it if user navigated away."""
+        """Verify current single-question page matches `expected_step`/`expected_sig`; return to it if drifted."""
         if self._stop_requested:
             return False
 
@@ -505,8 +513,9 @@ class PipelineController:
         if cur_start is None and (not expected_sig or self._sigs_match(cur_sig, expected_sig)):
             return True
 
+        pos_hint = f"（当前第 {cur_start + 1} 题）" if cur_start is not None else ""
         event_bus.emit_log(
-            f"[{mode_label}] 检测到暂停期间题目位置发生变化，正在自动切回第 {expected_step + 1} 题...",
+            f"[{mode_label}] 检测到{reason}题目位置偏差{pos_hint}，正在自动切回第 {expected_step + 1} 题...",
             level="warning",
         )
         try:
@@ -1395,10 +1404,12 @@ class PipelineController:
         """
         try:
             raw = self.bridge.eval_js(ready_js, frame_id=None, timeout=2.5)
-            state = parse_js_json(raw) if raw else "ready"
+            if not raw:
+                return False
+            state = parse_js_json(raw)
             return str(state).strip().strip('"') == "ready"
         except Exception:
-            return True
+            return False
 
     def _wait_for_page_dom_ready(self, max_wait: float = 2.0) -> None:
         """Wait until document.readyState === 'complete' (or interactive after 1.2s) and any UEditor container has mounted its iframe."""
@@ -1425,6 +1436,7 @@ class PipelineController:
         ``interactive`` readyState as long as the question signature genuinely changed.
         """
         t0 = time.monotonic()
+        prev_start = self._extract_url_question_index(prev_url) if prev_url else None
         while (time.monotonic() - t0) < max_wait:
             if not self._sleep_cancelable(0.22):
                 return ""
@@ -1432,22 +1444,37 @@ class PipelineController:
             allow_inter = elapsed >= 1.4
             if not self._is_page_dom_ready(allow_interactive=allow_inter):
                 continue
-            cur_url = self.bridge.get_url() if prev_url else ""
+            cur_url = str(self.bridge.get_url() or "") if prev_url else ""
+            cur_start = self._extract_url_question_index(cur_url) if cur_url else None
+            # For URL-indexed paged exams (`start=<n>`), never treat minor DOM churn on the OLD
+            # question page as a completed page turn before `start=` actually changes.
+            if prev_start is not None and cur_start is not None and cur_start == prev_start:
+                continue
             cnt, new_sig = self._peek_questions_snapshot()
             if cnt <= 0 or not new_sig:
                 continue
-            settle = 0.35 if allow_inter else 0.22
+            matched = False
             if expected_sig:
-                if new_sig == expected_sig:
-                    self._sleep_cancelable(settle)
-                    return new_sig
-                # If URL definitely moved to a new page and signature differs from previous, accept once settled
-                if prev_url and cur_url and cur_url != prev_url and new_sig != prev_sig:
-                    self._sleep_cancelable(settle)
-                    return new_sig
-            elif new_sig != prev_sig:
-                self._sleep_cancelable(settle)
-                return new_sig
+                if self._sigs_match(new_sig, expected_sig):
+                    matched = True
+                elif prev_url and cur_url and cur_url != prev_url and not self._sigs_match(new_sig, prev_sig):
+                    matched = True
+            elif not self._sigs_match(new_sig, prev_sig) or (
+                prev_start is not None and cur_start is not None and cur_start != prev_start
+            ):
+                matched = True
+            if not matched:
+                continue
+            settle = 0.35 if allow_inter else 0.22
+            if not self._sleep_cancelable(settle):
+                return ""
+            # Re-verify after settle so a delayed navigation starting mid-settle is not misread as ready
+            if not self._is_page_dom_ready(allow_interactive=allow_inter):
+                continue
+            cnt2, settled_sig = self._peek_questions_snapshot()
+            if cnt2 <= 0 or not settled_sig:
+                continue
+            return settled_sig
         return ""
 
     def _wait_for_question_images_ready(
@@ -2063,11 +2090,30 @@ class PipelineController:
                 self._collapse_answer_sheet(log_once=False)
 
                 target_frame, page_items, diags, _sel = self._extract_current_page_questions(card_index=None)
+                if (not target_frame or not page_items) and page_step > 0:
+                    # Page may still be finishing navigation/DOM mount on mobile WebView; wait & retry before concluding scan ended
+                    for _retry in range(6):
+                        if self._stop_requested:
+                            event_bus.emit_log("已取消全卷浏览。")
+                            return
+                        self._wait_for_page_dom_ready(max_wait=2.0)
+                        target_frame, page_items, diags, _sel = self._extract_current_page_questions(card_index=None)
+                        if target_frame and page_items:
+                            break
+                        if not self._sleep_cancelable(0.35):
+                            return
                 if not target_frame or not page_items:
                     if page_step == 0:
                         event_bus.emit_log("[错误] 未在当前页面检测到任何题目，请确认已进入做题页面！", level="error")
                         for d in diags:
                             event_bus.emit_log(f"  [诊断] {d}")
+                        return
+                    if total_expected > 0 and len(all_items) < total_expected:
+                        event_bus.emit_log(
+                            f"[警告] 第 {page_step + 1}/{total_expected} 题页面加载超时未检测到题目 DOM（已采集 {len(all_items)} 题），"
+                            "已中止本次作答以避免漏题，请检查网络后重试！",
+                            level="warning",
+                        )
                         return
                     break
 
@@ -2111,7 +2157,15 @@ class PipelineController:
                     total_captured += cap_here
 
                 all_items.extend(page_items)
-                page_records.append({"step": page_step, "sig": page_sig, "items": page_items})
+                cur_url_start = self._get_url_question_index()
+                page_records.append(
+                    {
+                        "step": page_step,
+                        "url_start": cur_url_start,
+                        "sig": page_sig,
+                        "items": page_items,
+                    }
+                )
                 q_types = "/".join(it.get("type", "题目") for it in page_items)
                 event_bus.emit_log(
                     f"  [浏览] 第 {page_step + 1} 题（{q_types}，{'已截图' if cap_here > 0 else '纯文本'}）"
@@ -2125,8 +2179,10 @@ class PipelineController:
                         return
                     self._ensure_on_expected_question(page_step, page_sig, mode_label)
 
-                # 翻到下一题继续采集
+                # 翻到下一题继续采集（重新读取当前签名，避免截图过程微调 DOM 导致误判已翻页）
                 url_before_next = self.bridge.get_url()
+                _, sig_before_next = self._peek_questions_snapshot()
+                sig_for_wait = sig_before_next or page_sig
                 try:
                     raw_nxt = self.bridge.eval_js(build_next_question_js(click=True), frame_id=None, timeout=5.0)
                     nxt = parse_js_json(raw_nxt)
@@ -2135,7 +2191,7 @@ class PipelineController:
                     break
                 if not (isinstance(nxt, dict) and nxt.get("clicked")):
                     break
-                new_sig = self._wait_for_question_change(page_sig, max_wait=12.0, prev_url=url_before_next)
+                new_sig = self._wait_for_question_change(sig_for_wait, max_wait=12.0, prev_url=url_before_next)
                 if not new_sig and not self._stop_requested:
                     # 若已发生 URL 跳转但页面仍在慢加载，再给一次宽限等待；否则重试点击一次“下一题”
                     if self.bridge.get_url() != url_before_next:
@@ -2143,7 +2199,7 @@ class PipelineController:
                             f"[{mode_label}] 第 {page_step + 2} 题页面加载较慢，继续等待加载完成...",
                             level="warning",
                         )
-                        new_sig = self._wait_for_question_change(page_sig, max_wait=8.0, prev_url=url_before_next)
+                        new_sig = self._wait_for_question_change(sig_for_wait, max_wait=8.0, prev_url=url_before_next)
                     else:
                         event_bus.emit_log(
                             f"[{mode_label}] 第 {page_step + 1} 题翻页超时，重试点击「下一题」...",
@@ -2153,7 +2209,7 @@ class PipelineController:
                             raw_retry = self.bridge.eval_js(build_next_question_js(click=True), frame_id=None, timeout=5.0)
                             nxt_retry = parse_js_json(raw_retry)
                             if isinstance(nxt_retry, dict) and nxt_retry.get("clicked"):
-                                new_sig = self._wait_for_question_change(page_sig, max_wait=10.0, prev_url=url_before_next)
+                                new_sig = self._wait_for_question_change(sig_for_wait, max_wait=10.0, prev_url=url_before_next)
                         except Exception:
                             pass
                 if not new_sig:
@@ -2466,20 +2522,21 @@ class PipelineController:
             total_pages = len(page_records)
             forward_mode = True
             if total_pages > 1:
-                _, cur_sig_before = self._peek_questions_snapshot()
+                first_rec = page_records[0]
+                first_target_idx = (
+                    int(first_rec["url_start"])
+                    if first_rec.get("url_start") is not None
+                    else 0
+                )
+                first_expected_sig = str(first_rec.get("sig") or "")
                 try:
-                    raw_j0 = self.bridge.eval_js(build_jump_to_question_js(0), frame_id=None, timeout=5.0)
-                    j0 = parse_js_json(raw_j0)
-                    if isinstance(j0, dict) and j0.get("ok"):
-                        self._wait_for_question_change(cur_sig_before, max_wait=3.5)
-                        _, landed_sig = self._peek_questions_snapshot()
-                        if landed_sig == page_records[0]["sig"]:
-                            forward_mode = True
-                        else:
-                            rp_chk = parse_js_json(self.bridge.eval_js(build_prev_question_js(click=False), frame_id=None, timeout=4.0))
-                            forward_mode = not (isinstance(rp_chk, dict) and rp_chk.get("found"))
+                    # Mobile exam hides 答题卡 inside `.answerIcon`; use `_jump_via_answer_sheet`
+                    # so jumping back to Q1 works on both desktop and mobile for instant forward 1→N fill!
+                    if self._jump_via_answer_sheet(first_target_idx, first_expected_sig, mode_label):
+                        forward_mode = True
                     else:
-                        forward_mode = False
+                        rp_chk = parse_js_json(self.bridge.eval_js(build_prev_question_js(click=False), frame_id=None, timeout=4.0))
+                        forward_mode = not (isinstance(rp_chk, dict) and rp_chk.get("found"))
                 except Exception:
                     forward_mode = False
 
@@ -2503,11 +2560,36 @@ class PipelineController:
                 page_idx = order_indices[pos]
                 rec = page_records[page_idx]
                 expected_page_sig = str(rec.get("sig") or "")
-                # 仅在确实发生过暂停并恢复后，校验当前页面是不是暂停时的那一题
-                if was_paused:
-                    self._ensure_on_expected_question(page_idx, expected_page_sig, mode_label)
+                expected_url_idx = (
+                    int(rec["url_start"])
+                    if rec.get("url_start") is not None
+                    else page_idx
+                )
+                # 每一页回填前都强制校验当前题号/题目签名是否一致，彻底杜绝错位 1 题或漏填
+                aligned = self._ensure_on_expected_question(
+                    expected_url_idx,
+                    expected_page_sig,
+                    mode_label,
+                    reason="暂停期间" if was_paused else "回填前",
+                )
+                if not aligned:
+                    q_ids = "/".join(str(it["id"]) for it in rec["items"])
+                    event_bus.emit_log(
+                        f"  [警告] 未能对齐到第 {expected_url_idx + 1} 题，已跳过第 {q_ids} 题以避免填错题目",
+                        level="warning",
+                    )
+                    for it in rec["items"]:
+                        gid_skip = str(it["id"])
+                        if gid_skip not in fill_sync_failed:
+                            fill_sync_failed.append(gid_skip)
+                    fill_step += len(rec["items"])
+                    pos += 1
+                    continue
 
                 cur_frame, _cur_items, _diags, _sel = self._extract_current_page_questions(card_index=None)
+                if not cur_frame or not _cur_items:
+                    self._wait_for_page_dom_ready(max_wait=2.5)
+                    cur_frame, _cur_items, _diags, _sel = self._extract_current_page_questions(card_index=None)
                 fid = None if (not cur_frame or cur_frame.is_main) else cur_frame.frame_id
 
                 paused_during_page = False
@@ -2582,7 +2664,7 @@ class PipelineController:
                         event_bus.emit_log("已停止剩余题目回填。", level="warning")
                         return
                     # 恢复后重新校验当前题并重新回答刚才暂停时的题目
-                    self._ensure_on_expected_question(page_idx, expected_page_sig, mode_label)
+                    self._ensure_on_expected_question(expected_url_idx, expected_page_sig, mode_label)
                     continue
 
                 fill_step += len(rec["items"])
@@ -2594,7 +2676,7 @@ class PipelineController:
                     if not ok_p:
                         event_bus.emit_log("已停止剩余题目回填。", level="warning")
                         return
-                    self._ensure_on_expected_question(page_idx, expected_page_sig, mode_label)
+                    self._ensure_on_expected_question(expected_url_idx, expected_page_sig, mode_label)
                     fill_step = max(0, fill_step - len(rec["items"]))
                     continue
 
@@ -2602,19 +2684,27 @@ class PipelineController:
                     _, sig_now = self._peek_questions_snapshot()
                     url_before = self.bridge.get_url()
                     next_page_idx = order_indices[pos + 1]
-                    expected_next_sig = str(page_records[next_page_idx].get("sig") or "")
+                    next_rec = page_records[next_page_idx]
+                    expected_next_sig = str(next_rec.get("sig") or "")
+                    next_url_idx = (
+                        int(next_rec["url_start"])
+                        if next_rec.get("url_start") is not None
+                        else next_page_idx
+                    )
                     nav_js = build_next_question_js(click=True) if forward_mode else build_prev_question_js(click=True)
                     try:
                         raw_mv = self.bridge.eval_js(nav_js, frame_id=None, timeout=5.0)
                         mv = parse_js_json(raw_mv)
-                        if not (isinstance(mv, dict) and mv.get("clicked")):
-                            self.bridge.eval_js(build_jump_to_question_js(next_page_idx), frame_id=None, timeout=5.0)
-                        self._wait_for_question_change(
-                            sig_now,
-                            max_wait=10.0,
-                            expected_sig=expected_next_sig,
-                            prev_url=url_before,
-                        )
+                        changed_sig = ""
+                        if isinstance(mv, dict) and mv.get("clicked"):
+                            changed_sig = self._wait_for_question_change(
+                                sig_now,
+                                max_wait=10.0,
+                                expected_sig=expected_next_sig,
+                                prev_url=url_before,
+                            )
+                        if not changed_sig and not self._stop_requested:
+                            self._jump_via_answer_sheet(next_url_idx, expected_next_sig, mode_label)
                     except Exception as e:
                         event_bus.emit_log(f"[{mode_label}] 回填翻页异常: {e}", level="warning")
                         break

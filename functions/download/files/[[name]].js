@@ -118,11 +118,35 @@ function sortFormalReleases(releases) {
 
 function decodeXmlEntities(str) {
   return String(str || "")
-    .replace(/&amp;/g, "&")
+    .replace(/&#x([0-9a-f]+);/gi, (_, hex) => {
+      const code = parseInt(hex, 16);
+      return code >= 0 && code <= 0x10ffff ? String.fromCodePoint(code) : "";
+    })
+    .replace(/&#(\d+);/g, (_, dec) => {
+      const code = parseInt(dec, 10);
+      return code >= 0 && code <= 0x10ffff ? String.fromCodePoint(code) : "";
+    })
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;/g, "'")
+    .replace(/&apos;/g, "'")
+    .replace(/&nbsp;/g, " ")
     .replace(/&lt;/g, "<")
     .replace(/&gt;/g, ">")
-    .replace(/&quot;/g, '"')
-    .replace(/&#39;/g, "'");
+    .replace(/&amp;/g, "&");
+}
+
+function extractReleaseSummary(body) {
+  const lines = String(body || "").split(/\r?\n/);
+  const summaryRe =
+    /^\s*(?:[-*>]+\s*)?(?:\*\*|__)?summary(?:\*\*|__)?\s*[:：]\s*(?:\*\*|__)?\s*(.+?)(?:\*\*|__)?\s*$/i;
+  let summary = "";
+  for (const line of lines) {
+    const match = line.match(summaryRe);
+    if (match) {
+      summary = String(match[1] || "").trim();
+    }
+  }
+  return summary.length > 200 ? summary.slice(0, 200) : summary;
 }
 
 async function fetchRecentReleasesFromWeb() {
@@ -141,7 +165,7 @@ async function fetchRecentReleasesFromWeb() {
     const m = loc.match(/\/releases\/tag\/([^/?#]+)/i);
     if (m) {
       const tag = decodeURIComponent(m[1]);
-      descriptors.set(tag, { tag, name: tag, updated: "" });
+      descriptors.set(tag, { tag, name: tag, updated: "", body: "" });
     }
   } catch (_) {}
 
@@ -163,10 +187,20 @@ async function fetchRecentReleasesFromWeb() {
         const tag = decodeURIComponent(linkMatch[1]);
         const titleMatch = block.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
         const updMatch = block.match(/<updated[^>]*>([\s\S]*?)<\/updated>/i);
+        const contentMatch = block.match(/<content[^>]*>([\s\S]*?)<\/content>/i);
+        let bodyText = "";
+        if (contentMatch) {
+          bodyText = decodeXmlEntities(contentMatch[1])
+            .replace(/<br\b[^>]*>/gi, "\n")
+            .replace(/<\/(?:p|div|li)\s*>/gi, "\n")
+            .replace(/<[^>]*>/g, "")
+            .trim();
+        }
         entries.push({
           tag,
           name: titleMatch ? decodeXmlEntities(titleMatch[1].trim()) : tag,
           updated: updMatch ? updMatch[1].trim() : "",
+          body: bodyText,
         });
       }
       entries.sort((a, b) => (Date.parse(b.updated || "") || 0) - (Date.parse(a.updated || "") || 0));
@@ -177,6 +211,7 @@ async function fetchRecentReleasesFromWeb() {
         } else {
           if (e.name && existing.name === existing.tag) existing.name = e.name;
           if (e.updated && !existing.updated) existing.updated = e.updated;
+          if (e.body && !existing.body) existing.body = e.body;
         }
       }
     }
@@ -227,6 +262,7 @@ async function fetchRecentReleasesFromWeb() {
         return {
           tag_name: desc.tag,
           name: desc.name || desc.tag,
+          body: desc.body || "",
           draft: false,
           prerelease: false,
           published_at: desc.updated || "",
@@ -375,11 +411,17 @@ async function handleVersionsJson(request, env) {
 
   let latestTag = "";
   let latestVersion = "";
+  let latestSummary = "";
+  let latestSummaryCaptured = false;
   const files = {};
 
   for (const rel of sortFormalReleases(releases)) {
     const tag = String(rel.tag_name || "");
     const ver = extractReleaseVersion(rel);
+    if (!latestSummaryCaptured) {
+      latestSummary = extractReleaseSummary(rel.body);
+      latestSummaryCaptured = true;
+    }
     if (!latestTag && tag) {
       latestTag = tag;
       latestVersion = ver;
@@ -413,6 +455,7 @@ async function handleVersionsJson(request, env) {
     ok: true,
     latest_tag: latestTag,
     latest_version: latestVersion,
+    latest_summary: latestSummary,
     files,
   });
 
