@@ -10,6 +10,7 @@ import android.content.pm.ServiceInfo
 import android.graphics.Color
 import android.graphics.drawable.Icon
 import android.os.Build
+import android.os.Bundle
 import android.os.IBinder
 import android.os.PowerManager
 import android.util.Log
@@ -259,11 +260,16 @@ class StudyLiveUpdateService : Service() {
             .setWhen(System.currentTimeMillis())
             .setShowWhen(true)
             .setOnlyAlertOnce(!state.needsAttention)
-            .setRequestPromotedOngoing(isActiveCapsule)
             .setCategory(Notification.CATEGORY_PROGRESS)
 
+        applyRequestPromotedOngoing(builder, isActiveCapsule)
+
         if (isActiveCapsule) {
-            builder.setShortCriticalText(chipText)
+            try {
+                builder.setShortCriticalText(chipText)
+            } catch (_: NoSuchMethodError) {
+                // Guard against OEM ROMs missing the symbol.
+            }
         }
 
         if (subTextParts.isNotEmpty()) {
@@ -285,10 +291,25 @@ class StudyLiveUpdateService : Service() {
         )
 
         val built = builder.build()
-        val promotable = built.hasPromotableCharacteristics()
+        val promotable = runCatching { built.hasPromotableCharacteristics() }.getOrDefault(false)
         lastPromotableCharacteristics = promotable
         Log.d("StudyLiveUpdate", "hasPromotableCharacteristics=$promotable chip=$chipText progress=${state.progress}")
         return built
+    }
+
+    @RequiresApi(Build.VERSION_CODES.BAKLAVA)
+    private fun applyRequestPromotedOngoing(builder: Notification.Builder, request: Boolean) {
+        try {
+            builder.setRequestPromotedOngoing(request)
+        } catch (_: NoSuchMethodError) {
+            // Android 16.0 (API 36.0 / BP2A) does not expose Notification.Builder.setRequestPromotedOngoing;
+            // writing the underlying extra via addExtras preserves ProgressStyle & shortCriticalText metadata.
+            builder.addExtras(
+                Bundle().apply {
+                    putBoolean("android.requestPromotedOngoing", request)
+                },
+            )
+        }
     }
 
     private fun buildLegacyProgressNotification(state: LiveUpdateState): Notification {

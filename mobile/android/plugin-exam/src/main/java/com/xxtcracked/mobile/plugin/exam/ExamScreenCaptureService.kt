@@ -503,6 +503,12 @@ class ExamScreenCaptureService : Service() {
         stopSelf()
     }
 
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        // When the user swipes/clears the exam plugin from Recents, stop screen capture cleanly.
+        stopCaptureAndSelf()
+        super.onTaskRemoved(rootIntent)
+    }
+
     override fun onDestroy() {
         if (!stopped) {
             stopped = true

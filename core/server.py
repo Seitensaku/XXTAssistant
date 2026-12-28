@@ -17,7 +17,7 @@ import urllib.request
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
-from urllib.parse import unquote, urlparse
+from urllib.parse import parse_qs, unquote, urlparse
 
 from .ai_engine import (
     OPENAI_API_SPECS,
@@ -63,7 +63,12 @@ from .config import (
     upsert_saved_account,
     upsert_sign_location,
 )
-from .exam_overlay_engine import solve_exam_overlay
+from .exam_overlay_engine import (
+    cancel_exam_overlay_batch,
+    get_exam_overlay_batch_status,
+    solve_exam_overlay,
+    start_exam_overlay_batch,
+)
 from .paths import DATA_DIR, LOG_FILE, NEO_ROOT, QUESTION_CACHE_FILE, WEB_DIR, event_bus
 from .sign_engine import (
     ChaoxingSignClient,
@@ -248,6 +253,10 @@ def _build_debug_log_bundle(controller: PipelineController) -> tuple[str, str]:
         "kimi_api_key": _mask_secret(str(cfg.get("kimi_api_key") or ""), 4, 4),
         "kimi_model": cfg.get("kimi_model", ""),
         "kimi_reasoning_effort": cfg.get("kimi_reasoning_effort", ""),
+        "minimax_region": cfg.get("minimax_region", "cn"),
+        "minimax_api_key": _mask_secret(str(cfg.get("minimax_api_key") or ""), 4, 4),
+        "minimax_model": cfg.get("minimax_model", ""),
+        "minimax_reasoning_effort": cfg.get("minimax_reasoning_effort", ""),
         "custom_base_url": cfg.get("custom_base_url", ""),
         "custom_api_key": _mask_secret(str(cfg.get("custom_api_key") or ""), 4, 4),
         "custom_model": cfg.get("custom_model", ""),
@@ -468,6 +477,13 @@ class NeoAppServer:
                     cfg = load_config()
                     res = get_active_ai_engine_status(cfg)
                     self._send_json(res)
+                    return
+
+                if path == "/api/exam_overlay/solve_batch_status":
+                    qs = parse_qs(parsed.query or "")
+                    job_id = str((qs.get("job_id") or [""])[0] or "").strip()
+                    res = get_exam_overlay_batch_status(job_id)
+                    self._send_json(res, status=200 if res.get("ok") else 404)
                     return
 
                 if path == "/api/logs/export":
@@ -845,6 +861,8 @@ class NeoAppServer:
                             "zhipu_api_key",
                             "doubao_api_key",
                             "kimi_api_key",
+                            "minimax_api_key",
+                            "minimax_region",
                             "custom_base_url",
                             "custom_api_key",
                             "custom_model",
@@ -857,6 +875,8 @@ class NeoAppServer:
                             spec = OPENAI_API_SPECS[target]
                             if "api_key" in body and body["api_key"] is not None:
                                 cfg[spec["key_field"]] = str(body["api_key"]).strip()
+                            if spec.get("region_field") and "region" in body and body["region"] is not None:
+                                cfg[spec["region_field"]] = str(body["region"]).strip().lower()
                             if target == "custom" and "base_url" in body and body["base_url"] is not None:
                                 cfg["custom_base_url"] = str(body["base_url"]).strip()
                             items, _used_fb, model_profiles = _fetch_openai_api_models_with_profiles(
@@ -934,6 +954,12 @@ class NeoAppServer:
                             cfg[kf] = str(body["api_key"]).strip()
                         if kf in body and body[kf] is not None:
                             cfg[kf] = str(body[kf]).strip()
+                        rf = spec.get("region_field")
+                        if rf:
+                            if "region" in body and body["region"] is not None:
+                                cfg[rf] = str(body["region"]).strip().lower()
+                            if rf in body and body[rf] is not None:
+                                cfg[rf] = str(body[rf]).strip().lower()
                         if target == "custom":
                             if "base_url" in body and body["base_url"] is not None:
                                 cfg["custom_base_url"] = str(body["base_url"]).strip()
@@ -963,6 +989,12 @@ class NeoAppServer:
                                 cfg[mf] = str(body["model"]).strip()
                             if mf in body and body[mf] is not None:
                                 cfg[mf] = str(body[mf]).strip()
+                            rf = spec.get("region_field")
+                            if rf:
+                                if "region" in body and body["region"] is not None:
+                                    cfg[rf] = str(body["region"]).strip().lower()
+                                if rf in body and body[rf] is not None:
+                                    cfg[rf] = str(body[rf]).strip().lower()
                             if target == "custom":
                                 if "base_url" in body and body["base_url"] is not None:
                                     cfg["custom_base_url"] = str(body["base_url"]).strip()
@@ -1425,6 +1457,30 @@ class NeoAppServer:
                         event_bus.emit_log(
                             f"[考试悬浮窗] {qtype} | {summary or '已生成操作'}（actions={act_cnt}, last={bool(res.get('is_last_question'))}）"
                         )
+                        self._send_json(res)
+                        return
+
+                    if path == "/api/exam_overlay/solve_batch_start":
+                        raw_questions = body.get("questions")
+                        if not isinstance(raw_questions, list) or not raw_questions:
+                            self._send_json({"ok": False, "error": "questions 必须为非空数组"}, status=400)
+                            return
+                        cfg = load_config()
+                        res = start_exam_overlay_batch(
+                            raw_questions,
+                            cfg,
+                            on_log=lambda m: event_bus.emit_log(m),
+                        )
+                        if res.get("ok"):
+                            event_bus.emit_log(
+                                f"[考试助手批量] 已启动任务 {res.get('job_id')}：共 {res.get('total_questions')} 题，分为 {res.get('total_batches')} 批"
+                            )
+                        self._send_json(res, status=200 if res.get("ok") else 400)
+                        return
+
+                    if path == "/api/exam_overlay/solve_batch_cancel":
+                        job_id = str(body.get("job_id") or body.get("jobId") or "").strip()
+                        res = cancel_exam_overlay_batch(job_id)
                         self._send_json(res)
                         return
 

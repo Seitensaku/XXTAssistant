@@ -20,13 +20,16 @@ data class BrandLiveUpdateInfo(
 )
 
 /**
- * Brand-aware detection and settings deep-link helper for Android 16 Live Updates
- * and OEM status-bar live islands (Xiaomi HyperOS / vivo OriginOS / OPPO ColorOS / Samsung One UI).
+ * Brand-aware detection and settings deep-link helper for standard Android 16+ Live Updates
+ * (Promoted Ongoing Notifications) across Samsung One UI, OPPO ColorOS, Honor MagicOS 10+,
+ * and AOSP/Pixel devices.
  */
 object LiveUpdateBrandHelper {
 
     private const val PREFS_NAME = "live_update_guide_prefs"
     private const val KEY_AUTO_PROMPT_DISMISSED = "auto_prompt_dismissed_v1"
+    private const val ACTION_APP_NOTIFICATION_PROMOTION_SETTINGS =
+        "android.settings.APP_NOTIFICATION_PROMOTION_SETTINGS"
 
     private val _manualGuideDialogVisible = MutableStateFlow(false)
     val manualGuideDialogVisible: StateFlow<Boolean> = _manualGuideDialogVisible.asStateFlow()
@@ -39,8 +42,22 @@ object LiveUpdateBrandHelper {
         _manualGuideDialogVisible.value = false
     }
 
-    fun isSupportedBrand(brandKey: String): Boolean {
-        return brandKey == "samsung" || brandKey == "oppo"
+    fun hasSystemPromotionSettings(context: Context): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.BAKLAVA) return false
+        val promoIntent = Intent(ACTION_APP_NOTIFICATION_PROMOTION_SETTINGS).apply {
+            putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+        }
+        return runCatching {
+            context.packageManager.resolveActivity(promoIntent, 0) != null
+        }.getOrDefault(false)
+    }
+
+    fun isSupportedBrand(brandKey: String, context: Context? = null): Boolean {
+        if (brandKey == "samsung" || brandKey == "oppo" || brandKey == "aosp") return true
+        if (brandKey == "honor" && context != null) {
+            return isLiveUpdateEnabled(context) || hasSystemPromotionSettings(context)
+        }
+        return false
     }
 
     fun isDeveloperOptionsEnabled(context: Context): Boolean {
@@ -55,34 +72,47 @@ object LiveUpdateBrandHelper {
 
     fun detectBrandInfo(context: Context? = null): BrandLiveUpdateInfo {
         val m = "${Build.MANUFACTURER} ${Build.BRAND}".lowercase()
+        val display = "${Build.DISPLAY} ${Build.FINGERPRINT}".lowercase()
+        val isAospLike = "lineage" in display ||
+            "aosp" in display ||
+            "pixel" in m ||
+            "google" in m ||
+            (("xiaomi" in m || "redmi" in m || "poco" in m) &&
+                runCatching {
+                    val miui = Class.forName("android.os.SystemProperties")
+                        .getMethod("get", String::class.java)
+                        .invoke(null, "ro.miui.ui.version.name") as? String
+                    miui.isNullOrBlank()
+                }.getOrDefault(false))
+
         return when {
-            "xiaomi" in m || "redmi" in m || "poco" in m -> BrandLiveUpdateInfo(
-                brandKey = "xiaomi",
-                brandLabel = "小米 / 红米",
-                featureName = "小米超级岛 / 焦点通知",
-                guideMessage = "请在跳转后的设置页中开启「允许通知」以及「实时更新 / 焦点通知 / 实况通知」开关，刷课和答题进度即可在状态栏与锁屏实时显示。",
+            isAospLike -> BrandLiveUpdateInfo(
+                brandKey = "aosp",
+                brandLabel = "Android 原生",
+                featureName = "实时更新",
+                guideMessage = "开启通知与「实时更新」开关，即可在顶部胶囊查看刷课与答题进度。",
             )
-            "vivo" in m || "iqoo" in m -> BrandLiveUpdateInfo(
-                brandKey = "vivo",
-                brandLabel = "vivo / iQOO",
-                featureName = "原子岛 / 实时更新",
-                guideMessage = "请在跳转后的设置页中开启「允许通知」以及「实时更新 / 原子通知」开关，刷课和答题进度即可在状态栏与锁屏实时显示。",
+            "honor" in m -> BrandLiveUpdateInfo(
+                brandKey = "honor",
+                brandLabel = "荣耀",
+                featureName = "通知进度",
+                guideMessage = "国行 MagicOS 暂未开放第三方原生实时窗上岛，开启通知后可在下拉通知栏查看实时进度。",
             )
             "oppo" in m || "oneplus" in m || "realme" in m -> BrandLiveUpdateInfo(
                 brandKey = "oppo",
                 brandLabel = "OPPO / 一加 / 真我",
                 featureName = "流体云",
-                guideMessage = "点击「去开启」将跳转到本应用的通知管理页，请开启「流体云」开关，刷课与答题进度即可在状态栏与锁屏实时显示。",
+                guideMessage = "请在跳转后的通知设置页开启「流体云 / 实时更新」开关，即可在状态栏实时查看进度。",
             )
             "samsung" in m -> {
                 val devStep = if (context?.let { isDeveloperOptionsEnabled(it) } == true) {
                     "1. 开发者选项已开启（可跳过）"
                 } else {
-                    "1. 开启开发者选项：设置 → 关于手机 → 软件信息 → 连续点击「编译编号」7 次"
+                    "1. 设置 → 关于手机 → 软件信息 → 连续点击「编译编号」7 次开启开发者选项"
                 }
-                val msg = "三星 One UI 8 请按以下步骤手动开启实时窗：\n\n" +
+                val msg = "三星 One UI 8 请按以下步骤开启实时窗：\n\n" +
                     "$devStep\n" +
-                    "2. 开发者选项 → 滑到最底下「更多设置」→ 开启「所有应用的实时通知」"
+                    "2. 开发者选项 → 底部「更多设置」→ 开启「所有应用的实时通知」"
                 BrandLiveUpdateInfo(
                     brandKey = "samsung",
                     brandLabel = "三星",
@@ -90,11 +120,23 @@ object LiveUpdateBrandHelper {
                     guideMessage = msg,
                 )
             }
+            "xiaomi" in m || "redmi" in m || "poco" in m -> BrandLiveUpdateInfo(
+                brandKey = "xiaomi",
+                brandLabel = "小米 / 红米",
+                featureName = "通知进度",
+                guideMessage = "国行澎湃 OS 限制第三方原生实时窗上岛，开启通知后可在下拉通知栏查看实时进度。",
+            )
+            "vivo" in m || "iqoo" in m -> BrandLiveUpdateInfo(
+                brandKey = "vivo",
+                brandLabel = "vivo / iQOO",
+                featureName = "通知进度",
+                guideMessage = "国行 OriginOS 限制第三方原生实时窗上岛，开启通知后可在下拉通知栏查看实时进度。",
+            )
             else -> BrandLiveUpdateInfo(
                 brandKey = "other",
                 brandLabel = Build.MANUFACTURER.ifBlank { "Android" },
-                featureName = "灵动岛 / 实时通知",
-                guideMessage = "请在跳转后的设置页中开启「允许通知」以及「实时更新 (Live Updates)」开关，刷课与答题进度即可实时显示在状态栏与锁屏。",
+                featureName = "实时更新",
+                guideMessage = "请在通知设置页开启「允许通知」与「实时更新」开关。",
             )
         }
     }
@@ -120,10 +162,9 @@ object LiveUpdateBrandHelper {
     fun shouldAutoPromptOnce(context: Context): Boolean {
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         if (prefs.getBoolean(KEY_AUTO_PROMPT_DISMISSED, false)) return false
-        // Always recommend enabling notifications on first run if basic notifications are disabled on ANY brand
         if (!areBasicNotificationsEnabled(context)) return true
         val info = detectBrandInfo(context)
-        if (!isSupportedBrand(info.brandKey)) return false
+        if (!isSupportedBrand(info.brandKey, context)) return false
         return !isLiveUpdateEnabled(context)
     }
 
@@ -139,7 +180,7 @@ object LiveUpdateBrandHelper {
         val enabled = isLiveUpdateEnabled(context)
         return JSONObject().apply {
             put("enabled", enabled)
-            put("supported", isSupportedBrand(info.brandKey))
+            put("supported", isSupportedBrand(info.brandKey, context))
             put("brandKey", info.brandKey)
             put("brandLabel", info.brandLabel)
             put("featureName", info.featureName)
@@ -169,7 +210,19 @@ object LiveUpdateBrandHelper {
             }
         }
 
-        // 1. OPPO / vivo / Xiaomi / other brands: jump directly to App Notification Settings
+        // 1. Android 16+ official Live Updates promotion toggle page (Honor MagicOS 10+, ColorOS 16+, AOSP/Pixel)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.BAKLAVA &&
+            areBasicNotificationsEnabled(context) &&
+            !isLiveUpdateEnabled(context)
+        ) {
+            val promoIntent = Intent(ACTION_APP_NOTIFICATION_PROMOTION_SETTINGS).apply {
+                putExtra(Settings.EXTRA_APP_PACKAGE, pkg)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            if (runCatching { context.startActivity(promoIntent) }.isSuccess) return
+        }
+
+        // 2. Fallback: App Notification Settings
         val notifIntent = Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
             putExtra(Settings.EXTRA_APP_PACKAGE, pkg)
             putExtra("app_package", pkg)
@@ -178,7 +231,7 @@ object LiveUpdateBrandHelper {
         }
         if (runCatching { context.startActivity(notifIntent) }.isSuccess) return
 
-        // 2. Final fallback: App Details page
+        // 3. Final fallback: App Details page
         val appDetails = Intent(
             Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
             Uri.parse("package:$pkg"),

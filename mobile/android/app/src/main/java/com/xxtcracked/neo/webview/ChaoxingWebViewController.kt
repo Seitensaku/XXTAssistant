@@ -354,6 +354,23 @@ class ChaoxingWebViewController(
                     return super.onJsAlert(view, url, message, result)
                 }
 
+                override fun onJsConfirm(
+                    view: WebView?,
+                    url: String?,
+                    message: String?,
+                    result: JsResult?,
+                ): Boolean {
+                    val msg = message.orEmpty()
+                    // 学习通复合题（完型/阅读理解）翻页时用原生 confirm() 询问“仍有小题未作答，继续作答下一题？”，
+                    // 它是系统弹窗而非网页 DOM，网页脚本点不到，这里直接自动确认。
+                    if (msg.contains("小题未作答") || msg.contains("继续作答下一题")) {
+                        DebugLogExporter.recordAppEvent("WebView", "auto-confirmed js confirm: $msg")
+                        result?.confirm()
+                        return true
+                    }
+                    return super.onJsConfirm(view, url, message, result)
+                }
+
                 override fun onConsoleMessage(consoleMessage: ConsoleMessage): Boolean {
                     DebugLogExporter.recordWebConsole(
                         source = "chaoxing",

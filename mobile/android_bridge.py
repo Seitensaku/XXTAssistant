@@ -1010,7 +1010,10 @@ class _LiveUpdateTelemetryRelay:
                             try:
                                 err_txt = str(data.get("error") or "").strip()
                                 if data.get("logged_in") and not err_txt:
-                                    self._on_account_switch("done:" + str(data.get("active_username") or ""))
+                                    active_u = str(data.get("active_username") or "").strip()
+                                    active_uid = str(data.get("uid") or "").strip()
+                                    done_payload = f"done:{active_u}|{active_uid}" if active_uid else f"done:{active_u}"
+                                    self._on_account_switch(done_payload)
                                 else:
                                     self._on_account_switch("fail:" + (err_txt or "账号切换未完成"))
                             except Exception:

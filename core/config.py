@@ -62,6 +62,22 @@ KIMI_PRESET_MODELS = [
     "moonshot-v1-32k-vision-preview",
 ]
 
+MINIMAX_PRESET_MODELS = [
+    "MiniMax-M4",
+    "MiniMax-M4-Highspeed",
+    "MiniMax-M3.1-Flash",
+    "MiniMax-M3",
+    "MiniMax-M2.7",
+    "MiniMax-M2.7-highspeed",
+    "MiniMax-M2.5",
+    "MiniMax-M2.5-highspeed",
+]
+
+MINIMAX_REGION_OPTIONS = [
+    ("国内版 (api.minimaxi.com)", "cn"),
+    ("海外国际版 (api.minimax.io)", "intl"),
+]
+
 DEEPSEEK_EFFORT_OPTIONS = [
     ("关闭思考 (none)", "none"),
     ("开启思考 (enabled)", "enabled"),
@@ -626,6 +642,7 @@ AI_PROVIDERS = [
     "智谱 API",
     "豆包 API",
     "Kimi API",
+    "MiniMax API",
     "Claude Code (Claude)",
     "自定义 API",
 ]
@@ -697,6 +714,16 @@ AI_PROVIDER_META: dict[str, dict[str, Any]] = {
         "key_placeholder": "sk-...",
         "model_field": "kimi_model",
     },
+    "MiniMax API": {
+        "id": "minimax",
+        "badge": "API 直连",
+        "tagline": "MiniMax 官方接口（支持国内/海外节点切换，M2.5 / M2.7 / M3 / M4 系列）",
+        "auth_type": "api_key",
+        "key_field": "minimax_api_key",
+        "key_label": "API Key",
+        "key_placeholder": "填写 MiniMax API Key",
+        "model_field": "minimax_model",
+    },
     "Claude Code (Claude)": {
         "id": "claude",
         "badge": "账号授权",
@@ -726,6 +753,9 @@ AI_PROVIDER_ALIASES = {
     "智谱AI API": "智谱 API",
     "Doubao API": "豆包 API",
     "Moonshot API": "Kimi API",
+    "MiniMax": "MiniMax API",
+    "minimax": "MiniMax API",
+    "MiniMaxAPI": "MiniMax API",
 }
 
 CLI_SOURCE_OPTIONS = [
@@ -779,6 +809,11 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "kimi_api_key": "",
     "kimi_model": "kimi-k2.5",
     "kimi_reasoning_effort": "medium",
+    # MiniMax API (国内 api.minimaxi.com / 海外国际版 api.minimax.io)
+    "minimax_region": "cn",
+    "minimax_api_key": "",
+    "minimax_model": "MiniMax-M4",
+    "minimax_reasoning_effort": "medium",
     # 自定义 OpenAI 兼容 API（OpenAI-Compatible 开源规范）
     "custom_base_url": "",
     "custom_api_key": "",
@@ -1033,10 +1068,13 @@ def _normalize_ai_defaults(cfg: dict[str, Any]) -> dict[str, Any]:
         "zhipu_reasoning_effort",
         "doubao_reasoning_effort",
         "kimi_reasoning_effort",
+        "minimax_reasoning_effort",
         "custom_reasoning_effort",
     ):
         ef = str(cfg.get(eff_key) or "").strip().lower()
         cfg[eff_key] = ef if ef in DEEPSEEK_VALID_EFFORTS else ""
+    reg = str(cfg.get("minimax_region") or "cn").strip().lower()
+    cfg["minimax_region"] = "intl" if reg in ("intl", "global", "overseas", "io") else "cn"
     return cfg
 
 
@@ -1310,6 +1348,7 @@ def build_ai_provider_catalog(
         "zhipu": len(ZHIPU_PRESET_MODELS),
         "doubao": len(DOUBAO_PRESET_MODELS),
         "kimi": len(KIMI_PRESET_MODELS),
+        "minimax": len(MINIMAX_PRESET_MODELS),
         "claude": claude_cnt,
     }
     catalog: list[dict[str, Any]] = []
@@ -1354,6 +1393,7 @@ def get_presets_payload(cli_auth_hints: dict[str, dict[str, Any]] | None = None)
         "zhipu": {m: get_api_model_thinking_profile("zhipu", m) for m in ZHIPU_PRESET_MODELS},
         "doubao": {m: get_api_model_thinking_profile("doubao", m) for m in DOUBAO_PRESET_MODELS},
         "kimi": {m: get_api_model_thinking_profile("kimi", m) for m in KIMI_PRESET_MODELS},
+        "minimax": {m: get_api_model_thinking_profile("minimax", m) for m in MINIMAX_PRESET_MODELS},
         "custom": {},
     }
 
@@ -1367,6 +1407,8 @@ def get_presets_payload(cli_auth_hints: dict[str, dict[str, Any]] | None = None)
         "zhipu_models": ZHIPU_PRESET_MODELS,
         "doubao_models": DOUBAO_PRESET_MODELS,
         "kimi_models": KIMI_PRESET_MODELS,
+        "minimax_models": MINIMAX_PRESET_MODELS,
+        "minimax_regions": [{"label": lbl, "value": val} for lbl, val in MINIMAX_REGION_OPTIONS],
         "api_efforts": [{"label": lbl, "value": val} for lbl, val in DEEPSEEK_EFFORT_OPTIONS],
         "api_model_profiles": api_model_profiles,
         "agy_order": agy_order,

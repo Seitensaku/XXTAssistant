@@ -536,3 +536,144 @@ class ThinkingEffortProbeTests(unittest.TestCase):
         self.assertEqual(captured[0].get("reasoning_effort"), "high")
         self.assertNotIn("enable_thinking", captured[0])
 
+    def test_exam_ai_status_matches_main_app_when_saved_effort_not_in_probed_options(self) -> None:
+        ai_engine.clear_all_ai_engine_session_health()
+        cfg = {
+            "ai_provider": "千问 API",
+            "qwen_api_key": "sk-test",
+            "qwen_model": "deepseek-v4.1-flash-1214",
+            # Stale effort from a previous toggle-style Qwen model
+            "qwen_reasoning_effort": "enabled",
+        }
+        chat_url, _ = ai_engine._resolve_openai_api_urls("qwen", cfg)
+        ai_engine.save_cached_api_thinking_profile(
+            "qwen",
+            chat_url,
+            "deepseek-v4.1-flash-1214",
+            ai_engine._profile_efforts(["none", "minimal", "low", "medium", "high"], default="medium", probed=True, source="probe"),
+        )
+        with patch.object(
+            ai_engine,
+            "check_api_provider_status",
+            return_value={"ok": True, "message": "已连接"},
+        ):
+            res = ai_engine.get_active_ai_engine_status(cfg)
+        self.assertTrue(res["ok"])
+        self.assertTrue(res["engine_ok"])
+        self.assertEqual(res["effort"], "medium")
+        self.assertEqual(res["effort_label"], "中 (Medium)")
+
+
+class MiniMaxProviderTests(unittest.TestCase):
+    def test_resolve_minimax_region_urls(self) -> None:
+        chat_cn, models_cn = ai_engine._resolve_openai_api_urls("minimax", {"minimax_region": "cn"})
+        self.assertEqual(chat_cn, "https://api.minimaxi.com/v1/chat/completions")
+        self.assertEqual(models_cn, "https://api.minimaxi.com/v1/models")
+
+        chat_intl, models_intl = ai_engine._resolve_openai_api_urls("minimax", {"minimax_region": "intl"})
+        self.assertEqual(chat_intl, "https://api.minimax.io/v1/chat/completions")
+        self.assertEqual(models_intl, "https://api.minimax.io/v1/models")
+
+        # Default fallback is domestic cn
+        chat_def, _ = ai_engine._resolve_openai_api_urls("minimax", {})
+        self.assertEqual(chat_def, "https://api.minimaxi.com/v1/chat/completions")
+
+        # Alias normalization
+        chat_global, _ = ai_engine._resolve_openai_api_urls("minimax", {"minimax_region": "global"})
+        self.assertEqual(chat_global, "https://api.minimax.io/v1/chat/completions")
+
+    def test_filters_minimax_non_language_models(self) -> None:
+        raw_items = [
+            {"id": "MiniMax-M2.7"},
+            {"id": "MiniMax-M4"},
+            {"id": "MiniMax-M3.1-Flash"},
+            {"id": "speech-02-hd"},
+            {"id": "music-01"},
+            {"id": "MiniMax-Hailuo-02"},
+            {"id": "embo-01"},
+            {"id": "image-01"},
+            {"id": "video-01"},
+            {"id": "t2a-01-hd"},
+        ]
+        filtered = ai_engine._filter_language_models("minimax", raw_items)
+        ids = {item["id"] for item in filtered}
+        for keep in ("MiniMax-M2.7", "MiniMax-M4", "MiniMax-M3.1-Flash"):
+            self.assertIn(keep, ids)
+        for drop in ("speech-02-hd", "music-01", "MiniMax-Hailuo-02", "embo-01", "image-01", "video-01", "t2a-01-hd"):
+            self.assertNotIn(drop, ids)
+
+    def test_extract_json_object_strips_think_tags(self) -> None:
+        raw = '<think>{"draft": 1}</think>\n{"1": ["A"]}'
+        self.assertEqual(ai_engine.extract_json_object(raw), {"1": ["A"]})
+
+    def test_parse_minimax_reasoning_effort_error_and_probe(self) -> None:
+        mm_400 = json.dumps(
+            {
+                "type": "error",
+                "error": {
+                    "type": "bad_request_error",
+                    "message": 'invalid params, invalid reasoning_effort: "__neo_probe__" (allowed: low, medium, high, xhigh, max) (2013)',
+                },
+            }
+        )
+        self.assertEqual(
+            ai_engine._parse_reasoning_effort_error(mm_400),
+            ["low", "medium", "high", "xhigh", "max"],
+        )
+        with patch.object(ai_engine, "_raw_probe_chat", return_value=(400, mm_400)):
+            prof = ai_engine.probe_api_model_thinking_profile(
+                "minimax",
+                "MiniMax-M4",
+                {"minimax_api_key": "mm-test", "minimax_region": "cn"},
+                force_refresh=True,
+            )
+        self.assertTrue(prof["probed"])
+        self.assertTrue(prof["supported"])
+        self.assertTrue(prof["configurable"])
+        self.assertEqual(prof["param_mode"], "reasoning_effort")
+        self.assertEqual([e["value"] for e in prof["efforts"]], ["low", "medium", "high", "xhigh", "max"])
+        self.assertEqual(prof["default"], "medium")
+
+    def test_response_has_reasoning_content_detects_think_and_details(self) -> None:
+        self.assertTrue(
+            ai_engine._response_has_reasoning_content(
+                json.dumps({"choices": [{"message": {"content": "<think>plan</think>ok"}}]})
+            )
+        )
+        self.assertTrue(
+            ai_engine._response_has_reasoning_content(
+                json.dumps({"choices": [{"message": {"content": "ok", "reasoning_details": [{"text": "step"}]}}]})
+            )
+        )
+
+    def test_provider_status_forwards_minimax_region(self) -> None:
+        controller = PipelineController(NullBrowserBridge())
+        server = NeoAppServer(controller)
+        server.start()
+        try:
+            captured: dict = {}
+
+            def fake_check(target, cfg, timeout_sec=10, force_refresh=False):
+                captured["target"] = target
+                captured["minimax_region"] = cfg.get("minimax_region")
+                captured["minimax_api_key"] = cfg.get("minimax_api_key")
+                return {"ok": True, "connected": True, "message": "ok", "models": ["MiniMax-M2.7"], "model_profiles": {}}
+
+            conn = http.client.HTTPConnection("127.0.0.1", server.port, timeout=10)
+            try:
+                body = json.dumps({"target": "minimax", "api_key": "mm-test-key", "region": "intl"}).encode("utf-8")
+                with patch("core.server.check_api_provider_status", side_effect=fake_check):
+                    conn.request("POST", "/api/provider/status", body=body, headers={"Content-Type": "application/json"})
+                    resp = conn.getresponse()
+                    data = json.loads(resp.read())
+                self.assertEqual(resp.status, 200)
+                self.assertTrue(data["ok"])
+                self.assertEqual(captured["target"], "minimax")
+                self.assertEqual(captured["minimax_region"], "intl")
+                self.assertEqual(captured["minimax_api_key"], "mm-test-key")
+            finally:
+                conn.close()
+        finally:
+            server.stop()
+
+

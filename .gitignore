@@ -5,6 +5,9 @@
 /*_HANDOFF.md
 /debug.log
 /.msi_tmp/
+/promo-video/
+/dismiss_check.js
+/xxt-ai-profiles-tests-*/
 mobile/android/local.properties
 mobile/android/keystore.properties
 keystore.properties
@@ -35,6 +38,7 @@ venv/
 mobile/release/
 mobile/debug/
 mobile/android/.gradle/
+mobile/android/.kotlin/
 mobile/android/.idea/
 mobile/android/build/
 mobile/android/**/build/

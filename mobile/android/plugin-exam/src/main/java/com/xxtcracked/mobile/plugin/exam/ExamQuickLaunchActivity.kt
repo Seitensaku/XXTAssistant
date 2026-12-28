@@ -7,7 +7,6 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
-import android.provider.Settings
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.result.contract.ActivityResultContracts
@@ -39,7 +38,7 @@ class ExamQuickLaunchActivity : ComponentActivity() {
                 putExtra(ExamScreenCaptureService.EXTRA_RESULT_DATA, data)
             }
             ContextCompat.startForegroundService(this, serviceIntent)
-            ExamOverlayController.show(applicationContext)
+            ExamLiveUpdateService.start(applicationContext)
             launchChaoxing()
         } else {
             Toast.makeText(this, "已取消屏幕截图授权", Toast.LENGTH_SHORT).show()
@@ -61,10 +60,10 @@ class ExamQuickLaunchActivity : ComponentActivity() {
     }
 
     private fun handleQuickLaunch() {
-        val hasOverlay = Settings.canDrawOverlays(this)
+        val hasNotifications = ExamLiveUpdateBrandHelper.areBasicNotificationsEnabled(this)
         val hasA11y = ExamAccessibilityService.isConnected()
 
-        if (hasOverlay && !hasA11y && ExamAccessibilityService.isEnabledInSystemSettings(this) && a11yWaitAttempts < 12) {
+        if (hasNotifications && !hasA11y && ExamAccessibilityService.isEnabledInSystemSettings(this) && a11yWaitAttempts < 12) {
             a11yWaitAttempts++
             mainHandler.postDelayed({
                 if (!isFinishing && !isDestroyed) {
@@ -74,14 +73,14 @@ class ExamQuickLaunchActivity : ComponentActivity() {
             return
         }
 
-        if (!hasOverlay || !hasA11y) {
+        if (!hasNotifications || !hasA11y) {
             startActivity(Intent(this, ExamSetupActivity::class.java))
             finish()
             return
         }
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R || ExamScreenCaptureHolder.isReady()) {
-            ExamOverlayController.show(applicationContext)
+            ExamLiveUpdateService.start(applicationContext)
             launchChaoxing()
             finish()
             return
@@ -120,7 +119,7 @@ class ExamQuickLaunchActivity : ComponentActivity() {
         } else {
             Toast.makeText(
                 this,
-                "悬浮窗已启动，未检测到学习通（$CHAOXING_PKG）",
+                "实时窗已启动，未检测到学习通（$CHAOXING_PKG）",
                 Toast.LENGTH_LONG,
             ).show()
         }

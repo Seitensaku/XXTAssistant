@@ -16,6 +16,102 @@ from __future__ import annotations
 import json
 from typing import Any
 
+# 轻量可复用：幂等包装 openConfirmHint，自动放行“未作答/继续作答/交卷”确认弹窗
+OPEN_CONFIRM_HINT_AUTO_PASS_JS = r"""
+function neoInstallOpenConfirmHintAutoPass(rootWin) {
+    const seen = new Set();
+    const queue = [rootWin || window];
+    while (queue.length > 0) {
+        const w = queue.shift();
+        if (!w || seen.has(w)) continue;
+        seen.add(w);
+        try {
+            if (!w.__neoOpenConfirmHintWrapped && typeof w.openConfirmHint === 'function') {
+                const origOpenConfirmHint = w.openConfirmHint;
+                w.openConfirmHint = function(tip) {
+                    try {
+                        let callback = null;
+                        if (arguments.length >= 4 && typeof arguments[3] === 'function') {
+                            callback = arguments[3];
+                        } else {
+                            for (let i = 0; i < arguments.length; i++) {
+                                if (typeof arguments[i] === 'function') {
+                                    callback = arguments[i];
+                                    break;
+                                }
+                            }
+                        }
+                        const now = Date.now();
+                        const tipStr = String(tip == null ? '' : tip);
+                        const unansweredActive = !!(w.__neoAutoConfirmUnansweredUntil && now < w.__neoAutoConfirmUnansweredUntil);
+                        const allActive = !!(w.__neoAutoConfirmAllUntil && now < w.__neoAutoConfirmAllUntil);
+                        const tipMatched = /未作答|继续作答|未答|交卷/.test(tipStr);
+                        if (callback && (allActive || (unansweredActive && tipMatched))) {
+                            callback();
+                            return;
+                        }
+                    } catch (e) {}
+                    return origOpenConfirmHint.apply(this, arguments);
+                };
+                w.__neoOpenConfirmHintWrapped = true;
+            }
+        } catch (e) {}
+        try {
+            const doc = w.document;
+            if (!doc) continue;
+            for (const f of Array.from(doc.querySelectorAll('iframe, frame'))) {
+                try {
+                    const cw = f.contentWindow;
+                    if (cw && !seen.has(cw)) queue.push(cw);
+                } catch (e) {}
+            }
+        } catch (e) {}
+    }
+}
+
+function neoArmAutoConfirmUnanswered(rootWin) {
+    const seen = new Set();
+    const queue = [rootWin || window];
+    while (queue.length > 0) {
+        const w = queue.shift();
+        if (!w || seen.has(w)) continue;
+        seen.add(w);
+        try { w.__neoAutoConfirmUnansweredUntil = Date.now() + 4000; } catch (e) {}
+        try {
+            const doc = w.document;
+            if (!doc) continue;
+            for (const f of Array.from(doc.querySelectorAll('iframe, frame'))) {
+                try {
+                    const cw = f.contentWindow;
+                    if (cw && !seen.has(cw)) queue.push(cw);
+                } catch (e) {}
+            }
+        } catch (e) {}
+    }
+}
+
+function neoArmAutoConfirmAll(rootWin) {
+    const seen = new Set();
+    const queue = [rootWin || window];
+    while (queue.length > 0) {
+        const w = queue.shift();
+        if (!w || seen.has(w)) continue;
+        seen.add(w);
+        try { w.__neoAutoConfirmAllUntil = Date.now() + 5000; } catch (e) {}
+        try {
+            const doc = w.document;
+            if (!doc) continue;
+            for (const f of Array.from(doc.querySelectorAll('iframe, frame'))) {
+                try {
+                    const cw = f.contentWindow;
+                    if (cw && !seen.has(cw)) queue.push(cw);
+                } catch (e) {}
+            }
+        } catch (e) {}
+    }
+}
+"""
+
 # Multi-strategy question container discovery + recursive same-origin nested iframe traversal
 FIND_QUESTION_CONTEXT_JS = """
 function findQuestionContextInWindow(win) {
@@ -894,6 +990,105 @@ def build_extract_questions_js(card_index: int | None = None) -> str:
                         }}
                     }} catch (e) {{}}
 
+                    // 优先读取学习通官方隐藏域题型（typeCode / typeName），再用 DOM 特征兜底
+                    let typeCodeRaw = "";
+                    let typeName = "";
+                    try {{
+                        const typeCodeInput = el.querySelector("input[name^='type']:not([name^='typeName'])");
+                        typeCodeRaw = typeCodeInput ? String(typeCodeInput.value || "").trim() : "";
+                        const typeNameInput = el.querySelector("input[name^='typeName']");
+                        typeName = typeNameInput ? String(typeNameInput.value || "").trim() : "";
+                    }} catch (e) {{}}
+                    const typeCodeNum = /^\\d+$/.test(typeCodeRaw) ? parseInt(typeCodeRaw, 10) : NaN;
+                    const isClozeType = typeCodeNum === 14 || /完型|完形/.test(typeName);
+                    const isReadingType = typeCodeNum === 15 || /阅读理解/.test(typeName);
+                    const isSortType = /排序题/.test(typeName);
+                    const isVocabType = /选词填空/.test(typeName);
+
+                    const collectCompositeSubBlocks = () => {{
+                        const raw = [];
+                        const pushUnique = node => {{
+                            if (node && !raw.includes(node)) raw.push(node);
+                        }};
+                        try {{
+                            Array.from(el.querySelectorAll(".clozeTextNewQuesItem[data-itemid], #page .swiper-slide[data-itemid]")).forEach(pushUnique);
+                        }} catch (e) {{}}
+                        if (raw.length < 2) {{
+                            try {{
+                                Array.from(el.querySelectorAll(".reading_answer, .clozeText, .sub_que")).forEach(pushUnique);
+                            }} catch (e) {{}}
+                        }}
+                        let cleaned = raw.filter(n => !raw.some(o => o !== n && n.contains(o)));
+                        if (cleaned.length < 2) {{
+                            try {{
+                                const groups = new Map();
+                                const inputs = Array.from(el.querySelectorAll("input[id^='answer'][name^='radio_'], input[name^='radio_'], input[name^='check_'], input[type='radio'], input[type='checkbox']"));
+                                for (const inp of inputs) {{
+                                    if (inp.closest('.edui-editor')) continue;
+                                    const key = String(inp.name || inp.id || "").trim();
+                                    if (!key) continue;
+                                    if (!groups.has(key)) groups.set(key, []);
+                                    groups.get(key).push(inp);
+                                }}
+                                const blocks = [];
+                                groups.forEach(list => {{
+                                    if (!list.length) return;
+                                    let cur = list[0].parentElement;
+                                    while (cur && cur !== el && !list.every(x => cur.contains(x))) {{
+                                        cur = cur.parentElement;
+                                    }}
+                                    if (!cur || cur === el) return;
+                                    const namedBlock = cur.closest(".reading_answer, .clozeText, .sub_que, .sub_question, .child_question, .stem_answer");
+                                    if (namedBlock && namedBlock !== el) {{
+                                        const containsOtherGroup = Array.from(groups.values()).some(other => other !== list && other.some(x => namedBlock.contains(x)));
+                                        if (!containsOtherGroup) cur = namedBlock;
+                                    }}
+                                    if (!blocks.includes(cur)) blocks.push(cur);
+                                }});
+                                if (blocks.length >= 2) {{
+                                    cleaned = blocks.filter(n => !blocks.some(o => o !== n && n.contains(o)));
+                                }}
+                            }} catch (e) {{}}
+                        }}
+                        try {{
+                            const all = Array.from(el.querySelectorAll("*"));
+                            cleaned.sort((a, b) => all.indexOf(a) - all.indexOf(b));
+                        }} catch (e) {{}}
+                        return cleaned;
+                    }};
+
+                    let compositeSubBlocks = [];
+                    if (isClozeType || isReadingType) {{
+                        compositeSubBlocks = collectCompositeSubBlocks();
+                        if (compositeSubBlocks.length === 0 && el.matches && el.matches(".clozeTextNewQuesItem[data-itemid], #page .swiper-slide[data-itemid], .reading_answer, .clozeText, .sub_que")) {{
+                            compositeSubBlocks = [el];
+                        }}
+                        if (compositeSubBlocks.length === 0) {{
+                            try {{
+                                const pageRoot = el.querySelector("#page") || el;
+                                const slides = Array.from(pageRoot.querySelectorAll(".swiper-slide[data-itemid], .clozeTextNewQuesItem[data-itemid]"));
+                                if (slides.length > 0) compositeSubBlocks = slides.filter((n, i, arr) => arr.indexOf(n) === i);
+                            }} catch (e) {{}}
+                        }}
+                        let compositeText = "";
+                        const compactRaw = rawText.replace(/\\s+/g, "");
+                        compositeSubBlocks.forEach((sub, sIdx) => {{
+                            const subTxt = (sub.innerText || "").trim();
+                            if (!subTxt) return;
+                            const compactSub = subTxt.replace(/\\s+/g, "");
+                            const optNodes = Array.from(sub.querySelectorAll(".clozeTextNew.answerList, .child-singleChoice.answerList, .child-mulChoice.answerList, .answerBg, .radioList, .trueOrFalse, .judgeoption, li, .stem_answer > div, .answerInfo, cc"));
+                            const optTexts = optNodes.map(n => (n.innerText || n.textContent || "").trim()).filter(Boolean);
+                            const missingOpts = optTexts.filter(t => !compactRaw.includes(t.replace(/\\s+/g, "")));
+                            const covered = compactSub.length > 0 && compactRaw.includes(compactSub);
+                            if (!covered || missingOpts.length >= Math.max(1, Math.floor(optTexts.length / 2))) {{
+                                compositeText += `\\n【第 ${{sIdx + 1}} 小题】\\n${{subTxt}}`;
+                            }}
+                        }});
+                        if (compositeText) {{
+                            rawText = (rawText + compositeText).trim();
+                        }}
+                    }}
+
                     let head = rawText.slice(0, 220);
                     let docTypeHint = "";
                     try {{
@@ -915,8 +1110,56 @@ def build_extract_questions_js(card_index: int | None = None) -> str:
                     let isMultiType = !isSubj && !isBlankType && (/[（(【\\[]\\s*(多选题|不定项)/.test(headWithDoc) || !!el.querySelector("input[type='checkbox'], .num_option_dx"));
                     let isJudgeType = !isSubj && !isBlankType && !isMultiType && (/[（(【\\[]\\s*判断题/.test(headWithDoc) || (hasTrueFalseIcons && !el.querySelector(".Zy_ulTop li, .num_option, .num_option_dx")));
 
+                    let judgeOptionCount = 0;
+                    let twoOptJudge = false;
+                    try {{
+                        const optNodes = Array.from(el.querySelectorAll(".answerBg, .Zy_ulTop li, .Zy_ulBottom li, .stem_answer .clearfix, .stem_answer > div, .stem_answer > li, .num_option, .num_option_dx, .clozeTextNew.answerList, .child-singleChoice.answerList, .child-mulChoice.answerList, .radioList, .trueOrFalse, .judgeoption, [data-option]")).filter(isNodeVis);
+                        const uniqOpts = optNodes.filter((n, i, arr) => arr.indexOf(n) === i);
+                        const leafOpts = uniqOpts.filter(n => !uniqOpts.some(o => o !== n && n.contains(o)));
+                        const normalizedOpts = leafOpts.length >= 2 ? leafOpts : uniqOpts;
+                        judgeOptionCount = normalizedOpts.length;
+                        if (judgeOptionCount === 2) {{
+                            const texts = normalizedOpts.map(n => {{
+                                const body = n.querySelector("cc, .answerInfo");
+                                let t = (body ? (body.innerText || body.textContent || "") : (n.innerText || n.textContent || "")).trim();
+                                return t.replace(/^[A-H][\\s\\.、．:：\\n]*/i, "").trim();
+                            }});
+                            const hasTrue = texts.some(t => /^(对|正确|√|true|T)$/i.test(t));
+                            const hasFalse = texts.some(t => /^(错|错误|×|false|F)$/i.test(t));
+                            twoOptJudge = hasTrue && hasFalse;
+                        }}
+                    }} catch (e) {{}}
+                    const hasJudgeClass = !!el.querySelector(".trueOrFalse, .judgeoption, .answerList.judgeoption");
+                    const officialJudge = typeCodeNum === 3 || typeName === "判断题";
+
                     let qType = "单选题";
-                    if (isBlankType) {{
+                    if (isClozeType) {{
+                        const n = Math.max(1, compositeSubBlocks.length);
+                        qType = `完型填空（共 ${{n}} 小题，请按顺序返回 ${{n}} 个选项字母）`;
+                    }} else if (isReadingType) {{
+                        const n = Math.max(1, compositeSubBlocks.length);
+                        qType = `阅读理解（共 ${{n}} 小题，请按顺序返回 ${{n}} 个选项字母）`;
+                    }} else if (officialJudge || twoOptJudge) {{
+                        qType = "判断题";
+                        if ((hasTrueFalseIcons || hasJudgeClass) && !/[对错√×]/.test(rawText.slice(-30))) {{
+                            rawText += "\\n选项：对(√) / 错(×)";
+                        }}
+                    }} else if (isSortType) {{
+                        qType = "排序题（请按正确先后顺序返回选项字母数组）";
+                    }} else if (isVocabType) {{
+                        qType = "选词填空（请返回对应选项字母）";
+                    }} else if (typeCodeNum === 1 || /多选|不定项/.test(typeName)) {{
+                        qType = "多选题";
+                    }} else if (typeCodeNum === 2 || /填空/.test(typeName)) {{
+                        let blankCnt = Math.max(visTextInputs.length, visContentEditables.length, visTextareas.length, ueFrames.length, realAnswerFields.length, 1);
+                        qType = `填空题（共 ${{blankCnt}} 空，请按顺序返回 ${{blankCnt}} 个答案）`;
+                    }} else if (typeCodeNum === 17 || /程序/.test(typeName)) {{
+                        qType = "程序题";
+                    }} else if (typeCodeNum === 4 || typeCodeNum === 5 || /简答|名词解释|分录|论述|计算|证明|问答|综合|朗读/.test(typeName)) {{
+                        qType = "主观计算/简答题";
+                    }} else if (typeCodeNum === 0) {{
+                        qType = "单选题";
+                    }} else if (isBlankType) {{
                         let blankCnt = Math.max(visTextInputs.length, visContentEditables.length, visTextareas.length, ueFrames.length, realAnswerFields.length, 1);
                         qType = `填空题（共 ${{blankCnt}} 空，请按顺序返回 ${{blankCnt}} 个答案）`;
                     }} else if (isSubj) {{
@@ -1690,6 +1933,31 @@ def build_fill_single_answer_js(q_id: str, opts_list: list[str], card_index: int
             let qEl = ctx.nodes[idx];
             qEl.scrollIntoView({{ block: 'center', behavior: 'instant' }});
 
+            let typeCodeRaw = "";
+            let typeName = "";
+            try {{
+                const typeCodeInput = qEl.querySelector("input[name^='type']:not([name^='typeName'])");
+                typeCodeRaw = typeCodeInput ? String(typeCodeInput.value || "").trim() : "";
+                const typeNameInput = qEl.querySelector("input[name^='typeName']");
+                typeName = typeNameInput ? String(typeNameInput.value || "").trim() : "";
+            }} catch (e) {{}}
+            const typeCodeNum = /^\\d+$/.test(typeCodeRaw) ? parseInt(typeCodeRaw, 10) : NaN;
+            const isCompositeType = typeCodeNum === 14 || typeCodeNum === 15 || /完型|完形|阅读理解/.test(typeName);
+            const isSortQuestion = /排序题/.test(typeName);
+            const isJudgeQuestion = typeCodeNum === 3 || typeName === "判断题";
+            const parseLetterSequence = raw => {{
+                const s = String(raw || "").trim();
+                if (!s) return [];
+                if (/^[A-H]{{2,}}$/i.test(s)) return s.toUpperCase().split("");
+                if (/^[A-H](?:\\s*[,，、;；|→>＞\\-]+\\s*[A-H])+$/i.test(s)) return (s.toUpperCase().match(/[A-H]/g) || []);
+                return [];
+            }};
+            let effectiveOpts = opts.slice();
+            if (isSortQuestion && effectiveOpts.length === 1) {{
+                const seq = parseLetterSequence(effectiveOpts[0]);
+                if (seq.length >= 2) effectiveOpts = seq;
+            }}
+
             const isVis = (node) => {{
                 if (!node) return false;
                 try {{
@@ -2095,7 +2363,8 @@ def build_fill_single_answer_js(q_id: str, opts_list: list[str], card_index: int
             }}
 
             // 5. 客观选择题 / 判断题（全面重写：精准定位交互宿主 + 状态快照防二次点击反选 + 手机/PC 表单强同步校验）
-            const findChoiceCandidates = () => {{
+            let candidates = [];
+            const findChoiceCandidates = (scopeEl = qEl) => {{
                 const isValidChoiceNode = c => {{
                     if (!c || !isVis(c)) return false;
                     if (c.closest('.edui-editor')) return false;
@@ -2119,7 +2388,13 @@ def build_fill_single_answer_js(q_id: str, opts_list: list[str], card_index: int
                 }};
 
                 const selList = [
+                    ".clozeTextNew.answerList",
+                    ".child-singleChoice.answerList",
+                    ".child-mulChoice.answerList",
                     ".answerBg",
+                    ".trueOrFalse",
+                    ".judgeoption",
+                    ".answerList.radioList",
                     "[onclick*='addChoice'], [onclick*='addMultipleChoice'], [onclick*='Choice'], [onclick*='selectOption'], [onclick*='choose']",
                     ".Zy_ulTop > li",
                     ".Zy_ulBottom > li",
@@ -2130,14 +2405,14 @@ def build_fill_single_answer_js(q_id: str, opts_list: list[str], card_index: int
                 ];
                 for (const sel of selList) {{
                     try {{
-                        const found = Array.from(qEl.querySelectorAll(sel)).filter(isValidChoiceNode);
+                        const found = Array.from(scopeEl.querySelectorAll(sel)).filter(isValidChoiceNode);
                         const cleaned = dedupeOptionNodes(found);
                         if (cleaned.length >= 2) return cleaned;
                     }} catch (e) {{}}
                 }}
                 // 基于 radio/checkbox 向上找选项卡片
                 try {{
-                    const inputs = Array.from(qEl.querySelectorAll("input[type='radio'], input[type='checkbox']"))
+                    const inputs = Array.from(scopeEl.querySelectorAll("input[type='radio'], input[type='checkbox']"))
                         .filter(inp => !inp.closest('.edui-editor'));
                     if (inputs.length >= 2) {{
                         const wrapped = inputs.map(inp => inp.closest("li, label, .answerBg, .clearfix, div") || inp)
@@ -2149,7 +2424,7 @@ def build_fill_single_answer_js(q_id: str, opts_list: list[str], card_index: int
                 // 手机版万能兜底：查找包含 >= 2 个以 A/B/C/D 或 对/错 开头的同级可见选项卡片
                 try {{
                     const optStartRe = /^\\s*([A-H](?:[\\s\\.、\\n]|$)|(对|错|正确|错误)(?:[\\s\\.、\\n]|$))/i;
-                    const parents = [qEl, ...Array.from(qEl.querySelectorAll('ul, ol, div, section'))];
+                    const parents = [scopeEl, ...Array.from(scopeEl.querySelectorAll('ul, ol, div, section'))];
                     for (const p of parents) {{
                         if (!p || p.closest('.edui-editor')) continue;
                         const kids = Array.from(p.children).filter(c => {{
@@ -2165,7 +2440,7 @@ def build_fill_single_answer_js(q_id: str, opts_list: list[str], card_index: int
                 return [];
             }};
 
-            const candidates = findChoiceCandidates();
+            candidates = findChoiceCandidates(qEl);
 
             // 仅在不存在客观选项（单选/多选/判断）时，才允许走隐藏 answer* 表单域 / 隐藏共享 UEditor 兜底！
             if (candidates.length === 0 && (realAnswerFields.length > 0 || allUeFrames.length > 0)) {{
@@ -2173,8 +2448,16 @@ def build_fill_single_answer_js(q_id: str, opts_list: list[str], card_index: int
                 const syncedNames = [];
                 if (realAnswerFields.length > 0) {{
                     realAnswerFields.forEach((f, i) => {{
-                        const val = realAnswerFields.length === 1 ? opts.join('\\n') : (i < opts.length ? opts[i] : '');
-                        if (!val) return;
+                        let val = realAnswerFields.length === 1 ? opts.join('\\n') : (i < opts.length ? opts[i] : '');
+                        if (String(val || '').trim()) {{
+                            if (isJudgeQuestion) {{
+                                const rawJ = String(val).trim();
+                                const upJ = rawJ.toUpperCase();
+                                if (['A', '对', '正确', '√', 'TRUE', 'T', 'YES', 'RIGHT'].includes(upJ) || ['对', '正确', '√'].includes(rawJ)) val = 'true';
+                                else if (['B', '错', '错误', '×', 'FALSE', 'F', 'NO', 'WRONG'].includes(upJ) || ['错', '错误', '×'].includes(rawJ)) val = 'false';
+                            }}
+                        }}
+                        if (!String(val || '').trim()) return;
                         if (syncRealAnswerField(f, val, f.tagName === 'TEXTAREA')) {{
                             filled++;
                             syncedNames.push(f.id || f.name || 'ans');
@@ -2235,7 +2518,7 @@ def build_fill_single_answer_js(q_id: str, opts_list: list[str], card_index: int
 
             const getCandBadge = cand => {{
                 const host = resolveClickHost(cand);
-                return host.querySelector(".num_option, .num_option_dx, [data-option], .option_letter, .choice_letter");
+                return host.querySelector(".num_option, .num_option_dx, [data-option], .option_letter, .choice_letter, .No");
             }};
 
             // 屏幕上实际显示的选项字母（用于与 AI 答案匹配；乱序考试时绝不能优先读隐藏的 data 属性！）
@@ -2264,6 +2547,42 @@ def build_fill_single_answer_js(q_id: str, opts_list: list[str], card_index: int
                 return (hostTxt.split(/[\\s\\.、\\n]/)[0] || '').toUpperCase();
             }};
 
+            const normalizeOptText = s => String(s || '').replace(/\\u00a0/g, ' ').replace(/\\s+/g, ' ').trim();
+            // 提取选项正文：优先 <cc> / .answerInfo，否则去掉前导字母与序号徽标后的纯文本（兼容选词填空）
+            const getCandBodyText = cand => {{
+                const host = resolveClickHost(cand);
+                const pickText = node => normalizeOptText(node.innerText || node.textContent || '');
+                let t = '';
+                try {{
+                    const innerPreferred = cand.querySelector && cand.querySelector('cc, .answerInfo');
+                    if (innerPreferred) t = pickText(innerPreferred);
+                }} catch (e) {{}}
+                if (!t && host && host !== cand) {{
+                    try {{
+                        const hostPreferred = host.querySelector && host.querySelector('cc, .answerInfo');
+                        if (hostPreferred) t = pickText(hostPreferred);
+                    }} catch (e) {{}}
+                }}
+                if (!t) {{
+                    try {{
+                        const clone = host.cloneNode(true);
+                        clone.querySelectorAll(".num_option, .num_option_dx, [data-option], .option_letter, .choice_letter, input, .No").forEach(n => n.remove());
+                        t = normalizeOptText(clone.textContent || '');
+                    }} catch (e) {{
+                        t = normalizeOptText(host.textContent || host.innerText || '');
+                    }}
+                }}
+                return t.replace(/^[A-H](?:[\\s\\.、．:：\\n]+|$)/i, '').trim();
+            }};
+
+            const isTwoOptionJudge = () => {{
+                if (!Array.isArray(candidates) || candidates.length !== 2) return false;
+                const bodies = candidates.map(c => getCandBodyText(c));
+                const hasT = bodies.some(t => /^(对|正确|√|true|T)$/i.test(t));
+                const hasF = bodies.some(t => /^(错|错误|×|false|F)$/i.test(t));
+                return hasT && hasF;
+            }};
+
             // 学习通表单提交使用的底层选项值（乱序考试中底层属性如 data/data-option/val/input.value 才是原始提交值）
             const getCanonicalOptionInfo = (cand, rawOpt) => {{
                 const opt = String(rawOpt || '').trim();
@@ -2276,25 +2595,60 @@ def build_fill_single_answer_js(q_id: str, opts_list: list[str], card_index: int
                 }}
                 const host = resolveClickHost(cand);
                 const badge = getCandBadge(cand);
-                const readAttrLetter = (el, attrs) => {{
+                const readAttrToken = (el, attrs) => {{
                     if (!el) return '';
                     for (const a of attrs) {{
                         const v = (el.getAttribute(a) || '').trim().toUpperCase();
                         if (/^[A-H]$/.test(v)) return v;
+                        if (v === 'TRUE') return 'true';
+                        if (v === 'FALSE') return 'false';
                     }}
                     return '';
                 }};
                 const attrNames = ['data', 'data-option', 'data-value', 'val', 'name'];
-                const bVal = readAttrLetter(badge, attrNames);
-                if (bVal) return {{ token: bVal, explicit: true }};
-                const hVal = readAttrLetter(host, attrNames);
-                if (hVal) return {{ token: hVal, explicit: true }};
-                const cVal = readAttrLetter(cand, attrNames);
-                if (cVal) return {{ token: cVal, explicit: true }};
                 const inp = host.querySelector("input[type='radio'], input[type='checkbox']");
+                const judgeLike = (
+                    isJudgeQuestion
+                    || isTwoOptionJudge()
+                    || /\\b(trueorfalse|judgeoption)\\b/i.test(String((cand.className || '') + ' ' + (host.className || '')))
+                    || /^(true|false)$/i.test(String(host.getAttribute('name') || cand.getAttribute('name') || '').trim())
+                );
+                if (judgeLike) {{
+                    // 一旦确认是判断题选项，即使 AI 传入 A/B，也必须返回 true/false！
+                    const attrTok = readAttrToken(badge, attrNames) || readAttrToken(host, attrNames) || readAttrToken(cand, attrNames);
+                    if (attrTok === 'true' || attrTok === 'false') return {{ token: attrTok, explicit: true }};
+                    if (inp && inp.value) {{
+                        const iv = String(inp.value).trim().toLowerCase();
+                        if (iv === 'true' || iv === 'false') return {{ token: iv, explicit: true }};
+                    }}
+                    const bodyTexts = [getCandBodyText(cand), normalizeOptText(cand.innerText || cand.textContent || ''), normalizeOptText(host.innerText || host.textContent || '')];
+                    for (const bt of bodyTexts) {{
+                        const b = bt.replace(/^[A-H](?:[\\s\\.、．:：\\n]+|$)/i, '').trim();
+                        if (/^(对|正确|√|true|t|right|yes)$/i.test(b)) return {{ token: 'true', explicit: true }};
+                        if (/^(错|错误|×|false|f|wrong|no)$/i.test(b)) return {{ token: 'false', explicit: true }};
+                    }}
+                    if (cand.querySelector('.ri, .icon-duigou') || host.querySelector('.ri, .icon-duigou')) return {{ token: 'true', explicit: true }};
+                    if (cand.querySelector('.wr, .icon-cuowu') || host.querySelector('.wr, .icon-cuowu')) return {{ token: 'false', explicit: true }};
+                    if (Array.isArray(candidates) && candidates.length >= 2) {{
+                        const ci = candidates.findIndex(c => resolveClickHost(c) === host || c === cand);
+                        if (ci === 0) return {{ token: 'true', explicit: true }};
+                        if (ci === 1) return {{ token: 'false', explicit: true }};
+                    }}
+                    const jl = getCandVisibleLabel(cand);
+                    if (jl === 'B' || jl === 'FALSE') return {{ token: 'false', explicit: true }};
+                    return {{ token: 'true', explicit: true }};
+                }}
+                const bVal = readAttrToken(badge, attrNames);
+                if (bVal) return {{ token: bVal, explicit: true }};
+                const hVal = readAttrToken(host, attrNames);
+                if (hVal) return {{ token: hVal, explicit: true }};
+                const cVal = readAttrToken(cand, attrNames);
+                if (cVal) return {{ token: cVal, explicit: true }};
                 if (inp && inp.value) {{
                     const iv = inp.value.trim().toUpperCase();
                     if (/^[A-H]$/.test(iv)) return {{ token: iv, explicit: true }};
+                    if (iv === 'TRUE') return {{ token: 'true', explicit: true }};
+                    if (iv === 'FALSE') return {{ token: 'false', explicit: true }};
                 }}
                 if (/^[A-H]$/.test(upper)) return {{ token: upper, explicit: false }};
                 const lbl = getCandVisibleLabel(cand);
@@ -2328,7 +2682,8 @@ def build_fill_single_answer_js(q_id: str, opts_list: list[str], card_index: int
                     const v = String(f.value || '').trim().toUpperCase();
                     if (!v) return false;
                     if (v === t) return true;
-                    if (/^[A-H]$/.test(t) && v.includes(t)) return true;
+                    // 仅当隐藏域是纯选项字母串（如 "ABC"）时才用 includes，绝不误匹配复合题 UUID JSON 中的十六进制字母！
+                    if (/^[A-H]$/.test(t) && /^[A-H]+$/.test(v) && v.includes(t)) return true;
                     return false;
                 }});
             }};
@@ -2452,53 +2807,282 @@ def build_fill_single_answer_js(q_id: str, opts_list: list[str], card_index: int
             const trueAliases = ['对', '正确', '√', 'T', 'TRUE', 'RIGHT', 'YES'];
             const falseAliases = ['错', '错误', '×', 'F', 'FALSE', 'WRONG', 'NO'];
 
+            const matchCandidateForOpt = (cand, rawOpt) => {{
+                const opt = String(rawOpt || '').trim();
+                if (!opt) return false;
+                const upper = opt.toUpperCase();
+                const isSingleLetter = /^[A-Z]$/i.test(opt);
+                const isTrue = trueAliases.includes(upper) || trueAliases.includes(opt);
+                const isFalse = falseAliases.includes(upper) || falseAliases.includes(opt);
+                const badge = getCandBadge(cand);
+                const visibleBadgeText = badge ? (badge.innerText || badge.textContent || '').trim().toUpperCase() : '';
+                const visLeadMatch = visibleBadgeText.match(/^([A-H])(?:[\\s\\.、．]|$)/);
+                const visibleLetter = visLeadMatch ? visLeadMatch[1] : '';
+                const fallbackBadgeText = badge ? (badge.getAttribute('data-option') || badge.getAttribute('data') || '').trim().toUpperCase() : '';
+                const host = resolveClickHost(cand);
+                const inp = host.querySelector("input[type='radio'], input[type='checkbox']") || cand.querySelector("input[type='radio'], input[type='checkbox']");
+                const inpVal = (inp && inp.value ? inp.value.trim().toUpperCase() : '');
+                const visibleLbl = getCandVisibleLabel(cand);
+                if (isSingleLetter) {{
+                    if (visibleLetter) return visibleLetter === upper;
+                    if (visibleLbl && /^[A-H]$/.test(visibleLbl)) return visibleLbl === upper;
+                    if (fallbackBadgeText) return fallbackBadgeText === upper;
+                }}
+                const bodyText = getCandBodyText(cand);
+                const hostText = normalizeOptText(host.innerText || cand.innerText || cand.textContent || '');
+                if (isTrue) {{
+                    if (/^(对|正确|√|true|t|right|yes)$/i.test(bodyText)) return true;
+                    if (cand.querySelector('.ri, .icon-duigou') || host.querySelector('.ri, .icon-duigou')) return true;
+                    if (inpVal === 'TRUE' || String(host.getAttribute('val') || cand.getAttribute('val') || host.getAttribute('name') || cand.getAttribute('name') || '').toLowerCase() === 'true') return true;
+                    if (/(?:^|[\\s\\.、:：])(对|正确|√)(?:$|[\\s\\.、])/.test(hostText)) return true;
+                }}
+                if (isFalse) {{
+                    if (/^(错|错误|×|false|f|wrong|no)$/i.test(bodyText)) return true;
+                    if (cand.querySelector('.wr, .icon-cuowu') || host.querySelector('.wr, .icon-cuowu')) return true;
+                    if (inpVal === 'FALSE' || String(host.getAttribute('val') || cand.getAttribute('val') || host.getAttribute('name') || cand.getAttribute('name') || '').toLowerCase() === 'false') return true;
+                    if (/(?:^|[\\s\\.、:：])(错|错误|×)(?:$|[\\s\\.、])/.test(hostText)) return true;
+                }}
+                // 选词填空：精准匹配 <cc> / .answerInfo / 去掉前缀字母后的正文
+                const normOpt = normalizeOptText(opt).toLowerCase();
+                const normBody = normalizeOptText(bodyText).toLowerCase();
+                if (normBody && normOpt) {{
+                    const stripPunct = s => s.replace(/[。.!！?？；;]+$/g, '');
+                    if (normBody === normOpt) return true;
+                    if (stripPunct(normBody) === stripPunct(normOpt)) return true;
+                }}
+                const escaped = opt.replace(/[.*+?^${{}}()|[\\]\\\\]/g, '\\\\$&');
+                const regex = new RegExp('^\\\\s*' + escaped + '(?:[\\\\.、\\\\s\\\\n]|$)', 'i');
+                if (regex.test(hostText) || regex.test(bodyText)) return true;
+                if (!visibleLetter && !fallbackBadgeText && inpVal && inpVal === upper) return true;
+                return false;
+            }};
+
+            const collectCompositeSubBlocksFill = () => {{
+                const raw = [];
+                const pushUnique = node => {{
+                    if (node && !raw.includes(node)) raw.push(node);
+                }};
+                try {{
+                    Array.from(qEl.querySelectorAll(".clozeTextNewQuesItem[data-itemid], #page .swiper-slide[data-itemid]")).forEach(pushUnique);
+                }} catch (e) {{}}
+                if (raw.length < 2) {{
+                    try {{
+                        Array.from(qEl.querySelectorAll(".reading_answer, .clozeText, .sub_que, .sub_question, .child_question")).forEach(pushUnique);
+                    }} catch (e) {{}}
+                }}
+                let cleaned = raw.filter(n => !raw.some(o => o !== n && n.contains(o)));
+                if (cleaned.length < 2) {{
+                    try {{
+                        const groups = new Map();
+                        const inputs = Array.from(qEl.querySelectorAll("input[id^='answer'][name^='radio_'], input[name^='radio_'], input[name^='check_'], input[type='radio'], input[type='checkbox']"));
+                        for (const inp of inputs) {{
+                            if (inp.closest('.edui-editor')) continue;
+                            const key = String(inp.name || inp.id || "").trim();
+                            if (!key) continue;
+                            if (!groups.has(key)) groups.set(key, []);
+                            groups.get(key).push(inp);
+                        }}
+                        const blocks = [];
+                        groups.forEach(list => {{
+                            if (!list.length) return;
+                            let cur = list[0].parentElement;
+                            while (cur && cur !== qEl && !list.every(x => cur.contains(x))) {{
+                                cur = cur.parentElement;
+                            }}
+                            if (!cur || cur === qEl) return;
+                            const namedBlock = cur.closest(".reading_answer, .clozeText, .sub_que, .sub_question, .child_question, .stem_answer");
+                            if (namedBlock && namedBlock !== qEl) {{
+                                const containsOtherGroup = Array.from(groups.values()).some(other => other !== list && other.some(x => namedBlock.contains(x)));
+                                if (!containsOtherGroup) cur = namedBlock;
+                            }}
+                            if (!blocks.includes(cur)) blocks.push(cur);
+                        }});
+                        if (blocks.length >= 2) {{
+                            cleaned = blocks.filter(n => !blocks.some(o => o !== n && n.contains(o)));
+                        }}
+                    }} catch (e) {{}}
+                }}
+                try {{
+                    const all = Array.from(qEl.querySelectorAll("*"));
+                    cleaned.sort((a, b) => all.indexOf(a) - all.indexOf(b));
+                }} catch (e) {{}}
+                return cleaned;
+            }};
+
+            // 复合子题分支（完型填空 typeCode=14 / 阅读理解 typeCode=15 / >=2 个子题容器）
+            const compositeSubSlides = collectCompositeSubBlocksFill();
+            if (isCompositeType || compositeSubSlides.length >= 2) {{
+                const navTabs = Array.from(qEl.querySelectorAll('.readListNav .swiper-slide'));
+                let compositeOpts = opts.slice();
+                if (compositeOpts.length === 1) {{
+                    const rawCombined = String(compositeOpts[0] || '').trim();
+                    if (/^[A-H](?:\\s*[,，、;；|\\s→>＞\\-]*[A-H])+$/i.test(rawCombined)) {{
+                        const letters = rawCombined.toUpperCase().match(/[A-H]/g) || [];
+                        if (letters.length >= 2) compositeOpts = letters;
+                    }}
+                }}
+                const splitSubAnswer = rawAns => {{
+                    const s = String(rawAns == null ? '' : rawAns).trim();
+                    if (!s) return [];
+                    if (/^[A-H]{{2,}}$/i.test(s)) return s.toUpperCase().split("");
+                    if (/^[A-H](?:\\s*[,，、;；|→>＞\\-]+\\s*[A-H])+$/i.test(s)) return (s.toUpperCase().match(/[A-H]/g) || []);
+                    return [s];
+                }};
+                const subTotal = Math.max(compositeSubSlides.length, compositeOpts.length);
+                const answeredLabels = [];
+                let answeredCount = 0;
+                const compositeFailed = [];
+                for (let i = 0; i < subTotal; i++) {{
+                    if (i < navTabs.length) {{
+                        try {{
+                            navTabs[i].click();
+                            triggerTapAndMouse(navTabs[i]);
+                        }} catch (e) {{}}
+                    }}
+                    const subEl = compositeSubSlides[i] || null;
+                    const rawSubAns = compositeOpts[i];
+                    if (rawSubAns === undefined || rawSubAns === null || String(rawSubAns).trim() === '') {{
+                        compositeFailed.push(`第${{i + 1}}小题无答案`);
+                        continue;
+                    }}
+                    if (!subEl) {{
+                        compositeFailed.push(`第${{i + 1}}小题容器缺失`);
+                        continue;
+                    }}
+                    let subCands = findChoiceCandidates(subEl);
+                    if (subCands.length < 2) {{
+                        try {{
+                            const extraNodes = Array.from(subEl.querySelectorAll('.clozeTextNew.answerList, .child-singleChoice.answerList, .child-mulChoice.answerList, .answerBg, .radioList, .trueOrFalse, .judgeoption, li'))
+                                .filter(n => isVis(n) && !n.closest('.edui-editor'));
+                            const uniq = extraNodes.filter((n, j, arr) => arr.indexOf(n) === j);
+                            const cleaned = uniq.filter(n => !uniq.some(o => o !== n && n.contains(o)));
+                            if (cleaned.length >= 2) subCands = cleaned;
+                        }} catch (e) {{}}
+                    }}
+                    if (subCands.length === 0) {{
+                        compositeFailed.push(`第${{i + 1}}小题无选项`);
+                        continue;
+                    }}
+                    const oldCandidates = candidates;
+                    candidates = subCands;
+                    const subTokens = splitSubAnswer(rawSubAns);
+                    const subTargetCands = [];
+                    const subTargetTokens = [];
+                    for (const tok of subTokens) {{
+                        for (const cand of subCands) {{
+                            if (matchCandidateForOpt(cand, tok)) {{
+                                if (!subTargetCands.includes(cand)) {{
+                                    const ti = getCanonicalOptionInfo(cand, tok);
+                                    subTargetCands.push(cand);
+                                    subTargetTokens.push(ti.token);
+                                }}
+                                break;
+                            }}
+                        }}
+                    }}
+                    if (subTargetCands.length === 0) {{
+                        compositeFailed.push(`第${{i + 1}}小题未匹配(${{String(rawSubAns)}})`);
+                        candidates = oldCandidates;
+                        continue;
+                    }}
+                    const subIsMulti = (
+                        subTokens.length > 1
+                        || !!subEl.querySelector("input[type='checkbox'], .child-mulChoice, .num_option_dx")
+                        || /多选/.test(String(subEl.innerText || '').slice(0, 60))
+                    );
+                    if (subIsMulti) {{
+                        for (const cand of subCands) {{
+                            if (!subTargetCands.includes(cand) && isAlreadySelected(cand)) {{
+                                selectOrToggleCandidate(cand, false, getCanonicalOptionToken(cand, ''));
+                            }}
+                        }}
+                    }}
+                    let subOk = 0;
+                    subTargetCands.forEach((cand) => {{
+                        if (isAlreadySelected(cand)) {{
+                            subOk++;
+                        }} else {{
+                            const res = selectOrToggleCandidate(cand, true, '');
+                            if (res.ok && isAlreadySelected(cand)) {{
+                                subOk++;
+                            }} else {{
+                                // 手机端完型/阅读子题若因 swiper 过渡未响应 click，补打 jQuery tap/click 并兜底同步 .on 状态
+                                const h = resolveClickHost(cand);
+                                try {{
+                                    const jq = ctx.win.jQuery || ctx.win.$;
+                                    if (typeof jq === 'function') {{
+                                        jq(h).trigger('tap');
+                                        if (!isAlreadySelected(cand)) jq(h).trigger('click');
+                                    }}
+                                }} catch (e) {{}}
+                                if (!isAlreadySelected(cand)) {{
+                                    try {{
+                                        if (!subIsMulti) {{
+                                            subCands.forEach(o => {{
+                                                const oh = resolveClickHost(o);
+                                                if (oh && oh !== h) oh.classList.remove('on', 'cur');
+                                            }});
+                                        }}
+                                        h.classList.add('on');
+                                    }} catch (e) {{}}
+                                }}
+                                if (isAlreadySelected(cand)) subOk++;
+                                else compositeFailed.push(`第${{i + 1}}小题点击失败`);
+                            }}
+                        }}
+                    }});
+                    try {{
+                        const subAnsField = subEl.querySelector('textarea[id^="answer"], input[id^="answer"], textarea[name^="answer"], input[name^="answer"]')
+                            || (realAnswerFields.length > i ? realAnswerFields[i] : null);
+                        if (subAnsField && !String(subAnsField.value || '').trim()) {{
+                            const expSub = subIsMulti ? subTargetTokens.filter(Boolean).join('') : (subTargetTokens[0] || '');
+                            if (expSub) syncRealAnswerField(subAnsField, expSub, false);
+                        }}
+                    }} catch (e) {{}}
+                    if (subOk > 0) {{
+                        answeredCount++;
+                        answeredLabels.push(String(rawSubAns).trim());
+                    }} else {{
+                        compositeFailed.push(`第${{i + 1}}小题未生效`);
+                    }}
+                    candidates = oldCandidates;
+                }}
+                // 调用学习通原生序列化函数将所有子题 .on 选中态同步写入 #answer<qid> JSON 隐藏域
+                try {{
+                    const qidInput = qEl.querySelector('input[name="questionId"]') || ctx.doc.querySelector('input[name="questionId"]');
+                    const nativeQid = (qidInput && qidInput.value) || qEl.getAttribute('data') || '';
+                    if (nativeQid) {{
+                        if (typeCode === '14' && typeof ctx.win.clozeTextSetAnswer === 'function') {{
+                            ctx.win.clozeTextSetAnswer(nativeQid);
+                        }} else if (typeCode === '15' && typeof ctx.win.readComprehensionSetAnswer === 'function') {{
+                            ctx.win.readComprehensionSetAnswer(nativeQid);
+                        }}
+                    }}
+                }} catch (e) {{}}
+                try {{
+                    if (realAnswerFields.length === 1 && !String(realAnswerFields[0].value || '').trim()) {{
+                        const combinedLetters = compositeOpts.slice(0, compositeSubSlides.length || compositeOpts.length)
+                            .map(x => String(x || '').replace(/[^A-Ha-h]/g, '').toUpperCase())
+                            .join('');
+                        if (combinedLetters) syncRealAnswerField(realAnswerFields[0], combinedLetters, false);
+                    }}
+                }} catch (e) {{}}
+                if (answeredCount === 0) {{
+                    return `第 ${{qId}} 题: [同步失败] 复合题已作答 0/${{subTotal}} 小题 (${{compositeFailed.join('; ')}})`;
+                }}
+                const summary = `第 ${{qId}} 题: 复合题已作答 ${{answeredCount}}/${{subTotal}} 小题 (${{answeredLabels.join(', ')}})`;
+                return summary + (compositeFailed.length > 0 ? ` [未完成: ${{compositeFailed.join('; ')}}]` : '');
+            }}
+
             let targetCands = [];
             let targetLabels = [];
             let targetTokens = [];
             let targetTokenExplicit = [];
-            for (let rawOpt of opts) {{
-                let opt = rawOpt.trim();
+            for (let rawOpt of effectiveOpts) {{
+                let opt = String(rawOpt || '').trim();
                 if (!opt) continue;
-                let upper = opt.toUpperCase();
-                let isSingleLetter = /^[A-Z]$/i.test(opt);
-                let isTrue = trueAliases.includes(upper) || trueAliases.includes(opt);
-                let isFalse = falseAliases.includes(upper) || falseAliases.includes(opt);
-                let escaped = opt.replace(/[.*+?^${{}}()|[\\]\\\\]/g, '\\\\$&');
-                let regex = new RegExp('^\\\\s*' + escaped + '(?:[\\\\.、\\\\s\\\\n]|$)', 'i');
-
                 for (let cand of candidates) {{
-                    let matched = false;
-                    let badge = getCandBadge(cand);
-                    let visibleBadgeText = badge ? (badge.innerText || badge.textContent || '').trim().toUpperCase() : '';
-                    let visLeadMatch = visibleBadgeText.match(/^([A-H])(?:[\\s\\.、．]|$)/);
-                    let visibleLetter = visLeadMatch ? visLeadMatch[1] : '';
-                    let fallbackBadgeText = badge ? (badge.getAttribute('data-option') || badge.getAttribute('data') || '').trim().toUpperCase() : '';
-                    let inp = cand.querySelector("input[type='radio'], input[type='checkbox']");
-                    let inpVal = (inp && inp.value ? inp.value.trim().toUpperCase() : '');
-
-                    if (isSingleLetter && visibleLetter) {{
-                        // 优先按屏幕实际显示的字母匹配（彻底解决学习通开启「选项乱序」时 data 与显示字母不一致导致的错位）
-                        matched = (visibleLetter === upper);
-                    }} else if (isSingleLetter && badge && !visibleBadgeText && fallbackBadgeText) {{
-                        matched = (fallbackBadgeText === upper);
-                    }} else if (isTrue && (cand.querySelector('.ri, .icon-duigou') || inpVal === 'TRUE' || (cand.getAttribute('val') || '').toLowerCase() === 'true')) {{
-                        matched = true;
-                    }} else if (isFalse && (cand.querySelector('.wr, .icon-cuowu') || inpVal === 'FALSE' || (cand.getAttribute('val') || '').toLowerCase() === 'false')) {{
-                        matched = true;
-                    }} else {{
-                        let txt = (cand.innerText || "").trim();
-                        matched = regex.test(txt);
-                        if (!matched && isTrue) {{
-                            matched = /(?:^|[\\s\\.、])(对|正确|√)(?:$|[\\s\\.、])/.test(txt);
-                        }} else if (!matched && isFalse) {{
-                            matched = /(?:^|[\\s\\.、])(错|错误|×)(?:$|[\\s\\.、])/.test(txt);
-                        }}
-                        if (!matched && !visibleLetter && !fallbackBadgeText && inpVal && inpVal === upper) {{
-                            matched = true;
-                        }}
-                    }}
-
-                    if (matched) {{
+                    if (matchCandidateForOpt(cand, opt)) {{
                         if (!targetCands.includes(cand)) {{
                             const tokInfo = getCanonicalOptionInfo(cand, opt);
                             targetCands.push(cand);
@@ -2516,7 +3100,7 @@ def build_fill_single_answer_js(q_id: str, opts_list: list[str], card_index: int
             }}
 
             const isMulti = (
-                opts.length > 1
+                effectiveOpts.length > 1
                 || !!qEl.querySelector("input[type='checkbox'], .num_option_dx")
                 || /[（(【\\[]\\s*(多选题|不定项)/.test((qEl.innerText || '').slice(0, 100))
             );
@@ -2560,14 +3144,22 @@ def build_fill_single_answer_js(q_id: str, opts_list: list[str], card_index: int
             if (realAnswerFields.length === 1) {{
                 const ansField = realAnswerFields[0];
                 const expectedVal = isMulti
-                    ? targetTokens.filter(Boolean).sort().join('')
+                    ? (isSortQuestion ? targetTokens.filter(Boolean).join('') : targetTokens.filter(Boolean).sort().join(''))
                     : (targetTokens[0] || '');
                 const allExplicit = targetTokenExplicit.length > 0 && targetTokenExplicit.every(Boolean);
                 const curVal = String(ansField.value || '').trim();
                 const allTargetsSelected = targetCands.length > 0 && targetCands.every(c => isAlreadySelected(c));
+                const judgeAnsField = isJudgeQuestion || isTwoOptionJudge();
+                const judgeNeedsNormalize = Boolean(
+                    judgeAnsField
+                    && expectedVal
+                    && /^(true|false)$/i.test(expectedVal)
+                    && curVal.toUpperCase() !== expectedVal.toUpperCase()
+                );
                 const needFallbackSync = Boolean(
                     expectedVal && (
                         !curVal
+                        || judgeNeedsNormalize
                         || (
                             !isMulti
                             && allExplicit
@@ -4119,11 +4711,214 @@ def build_get_exam_total_count_js() -> str:
     """
 
 
+def build_dismiss_unanswered_subq_modal_js() -> str:
+    """Auto-confirm Chaoxing's '此题目仍有小题未作答，继续作答下一题？' modal by clicking 确定/继续."""
+    return r"""
+    (function() {
+        try {
+            const wins = [];
+            const queue = [{ win: window, depth: 0 }];
+            const seen = new Set([window]);
+            while (queue.length > 0) {
+                const cur = queue.shift();
+                wins.push(cur.win);
+                if (cur.depth >= 4) continue;
+                try {
+                    for (const f of Array.from(cur.win.document.querySelectorAll('iframe, frame'))) {
+                        try {
+                            const cw = f.contentWindow;
+                            if (!cw || seen.has(cw)) continue;
+                            void cw.document.documentElement;
+                            seen.add(cw);
+                            queue.push({ win: cw, depth: cur.depth + 1 });
+                        } catch (e) {}
+                    }
+                } catch (e) {}
+            }
+
+            const keywords = ['仍有小题未作答', '继续作答下一题', '小题未作答'];
+            const isVis = (el, w) => {
+                if (!el) return false;
+                try {
+                    const st = w.getComputedStyle(el);
+                    if (!st || st.display === 'none' || st.visibility === 'hidden' || Number(st.opacity) === 0 || st.pointerEvents === 'none') return false;
+                    const r = el.getBoundingClientRect();
+                    return r.width > 0 && r.height > 0;
+                } catch (e) {
+                    return false;
+                }
+            };
+            const getText = el => (el.innerText || el.textContent || el.value || '').trim().replace(/\s+/g, '');
+            const popupSelectors = '.popDiv, .maskDiv, .layui-layer, .weui-dialog, .weui_dialog, .van-dialog, .mint-msgbox, .confirm_pop, .AlertCon, .wid440, [id*="pop"], [class*="pop"], [class*="dialog"], [class*="modal"], [class*="alert"], [class*="confirm"], [class*="layer"]';
+            const preferTexts = ['确定', '继续', '确认', '继续作答', '确定继续', '是'];
+            const buildModalDiag = (popEl, btn, w) => {
+                let popHtml = '';
+                try {
+                    let container = popEl || null;
+                    if (!container && btn && typeof btn.closest === 'function') {
+                        try { container = btn.closest(popupSelectors); } catch (e) { container = null; }
+                    }
+                    if (!container && btn && btn.parentElement) {
+                        container = btn.parentElement;
+                    }
+                    if (container && typeof container.outerHTML === 'string') {
+                        popHtml = container.outerHTML.slice(0, 800);
+                    }
+                } catch (e) { popHtml = ''; }
+                let btnInfo = null;
+                try {
+                    if (btn) {
+                        let events = [];
+                        try {
+                            const jq = w && (w.jQuery || w.$);
+                            if (jq && typeof jq._data === 'function') {
+                                const ev = jq._data(btn, 'events');
+                                if (ev && typeof ev === 'object') {
+                                    events = Object.keys(ev).filter(k => ev[k]);
+                                }
+                            }
+                        } catch (e) { events = []; }
+                        btnInfo = {
+                            tag: String(btn.tagName || '').toLowerCase(),
+                            className: typeof btn.className === 'string' ? btn.className : String(btn.className || ''),
+                            onclick: typeof btn.getAttribute === 'function' ? (btn.getAttribute('onclick') || '') : String(btn.onclick || ''),
+                            events: events
+                        };
+                    }
+                } catch (e) { btnInfo = null; }
+                return { popHtml: popHtml, btnInfo: btnInfo };
+            };
+            const triggerConfirmClick = (btn, w) => {
+                if (!btn) return;
+                try {
+                    const jq = w && (w.jQuery || w.$);
+                    let events = null;
+                    if (jq && typeof jq._data === 'function') {
+                        try { events = jq._data(btn, 'events'); } catch (e) { events = null; }
+                    }
+                    const hasJqEvent = name => !!(events && events[name] && events[name].length);
+                    const hasTouchEnd = hasJqEvent('touchend');
+                    const hasTap = hasJqEvent('tap');
+                    const hasJqClick = hasJqEvent('click');
+                    const hasInlineOnclick = !!(btn.onclick || (typeof btn.getAttribute === 'function' && btn.getAttribute('onclick')));
+                    if (typeof jq === 'function' && hasTouchEnd && !hasJqClick && !hasInlineOnclick) {
+                        try { jq(btn).trigger('touchend'); } catch (e) {}
+                        return;
+                    }
+                    if (typeof jq === 'function' && hasTap && !hasJqClick && !hasInlineOnclick) {
+                        try { jq(btn).trigger('tap'); } catch (e) {}
+                        return;
+                    }
+                    try { btn.click(); } catch (e) {}
+                    const tag = String(btn.tagName || '').toUpperCase();
+                    if (tag !== 'A' && tag !== 'BUTTON' && tag !== 'INPUT' && !hasInlineOnclick && !hasJqClick) {
+                        try {
+                            const r = btn.getBoundingClientRect ? btn.getBoundingClientRect() : { left: 0, top: 0, width: 0, height: 0 };
+                            const cx = Math.round((r.left || 0) + (r.width || 0) / 2);
+                            const cy = Math.round((r.top || 0) + (r.height || 0) / 2);
+                            const mOpts = { bubbles: true, cancelable: true, view: w, clientX: cx, clientY: cy };
+                            const pOpts = Object.assign({ pointerId: 1, pointerType: 'touch', isPrimary: true }, mOpts);
+                            let touch = null;
+                            try {
+                                if (typeof w.Touch === 'function') {
+                                    touch = new w.Touch({ identifier: Date.now() % 100000, target: btn, clientX: cx, clientY: cy });
+                                }
+                            } catch (e) {}
+                            const makeTouchOpts = touches => ({
+                                bubbles: true,
+                                cancelable: true,
+                                view: w,
+                                touches: touches,
+                                targetTouches: touches,
+                                changedTouches: touch ? [touch] : []
+                            });
+                            const PointerCtor = typeof w.PointerEvent === 'function' ? w.PointerEvent : w.MouseEvent;
+                            try { btn.dispatchEvent(new PointerCtor('pointerdown', pOpts)); } catch (e) {}
+                            try {
+                                if (touch && typeof w.TouchEvent === 'function') {
+                                    btn.dispatchEvent(new w.TouchEvent('touchstart', makeTouchOpts([touch])));
+                                } else {
+                                    btn.dispatchEvent(new w.Event('touchstart', { bubbles: true, cancelable: true }));
+                                }
+                            } catch (e) {}
+                            try {
+                                if (touch && typeof w.TouchEvent === 'function') {
+                                    btn.dispatchEvent(new w.TouchEvent('touchend', makeTouchOpts([])));
+                                } else {
+                                    btn.dispatchEvent(new w.Event('touchend', { bubbles: true, cancelable: true }));
+                                }
+                            } catch (e) {}
+                            try { btn.dispatchEvent(new PointerCtor('pointerup', pOpts)); } catch (e) {}
+                            try { btn.dispatchEvent(new w.MouseEvent('mousedown', mOpts)); } catch (e) {}
+                            try { btn.dispatchEvent(new w.MouseEvent('mouseup', mOpts)); } catch (e) {}
+                            try { btn.dispatchEvent(new w.MouseEvent('click', mOpts)); } catch (e) {}
+                        } catch (e) {}
+                    }
+                } catch (e) {}
+            };
+            const tryClickConfirm = (container, w) => {
+                const btns = Array.from(container.querySelectorAll('a, button, input[type="button"], input[type="submit"], span, div, p, li'));
+                for (const targetText of preferTexts) {
+                    for (const btn of btns) {
+                        if (!isVis(btn, w)) continue;
+                        const t = getText(btn);
+                        if (t !== targetText || t.includes('取消')) continue;
+                        const childSame = Array.from(btn.children || []).some(ch => isVis(ch, w) && getText(ch) === t);
+                        if (childSame) continue;
+                        triggerConfirmClick(btn, w);
+                        return { text: t, btn: btn, pop: container };
+                    }
+                }
+                return null;
+            };
+
+            for (const w of wins) {
+                const d = w.document;
+                const pops = Array.from(d.querySelectorAll(popupSelectors))
+                    .filter(p => isVis(p, w) && keywords.some(k => (p.innerText || p.textContent || '').includes(k)));
+                for (const pop of pops) {
+                    const hit = tryClickConfirm(pop, w);
+                    if (hit) {
+                        const diag = buildModalDiag(hit.pop, hit.btn, w);
+                        return JSON.stringify({ dismissed: true, text: hit.text, popHtml: diag.popHtml, btnInfo: diag.btnInfo });
+                    }
+                }
+                // 兜底：弹窗容器无特征 class 时，点击祖先文本含关键字的可见「确定/继续」按钮
+                const btns = Array.from(d.querySelectorAll('a, button, input[type="button"], input[type="submit"], span, div'));
+                for (const btn of btns) {
+                    if (!isVis(btn, w)) continue;
+                    const t = getText(btn);
+                    if (t !== '确定' && t !== '继续' && t !== '继续作答' && t !== '确定继续' && t !== '确认') continue;
+                    if (t.includes('取消')) continue;
+                    const childSame = Array.from(btn.children || []).some(ch => isVis(ch, w) && getText(ch) === t);
+                    if (childSame) continue;
+                    let anc = btn.parentElement;
+                    let matched = false;
+                    for (let i = 0; i < 6 && anc && anc !== d.body; i++, anc = anc.parentElement) {
+                        const at = anc.innerText || anc.textContent || '';
+                        if (at.length <= 1200 && keywords.some(k => at.includes(k))) { matched = true; break; }
+                    }
+                    if (matched) {
+                        triggerConfirmClick(btn, w);
+                        const diag = buildModalDiag(anc || btn.parentElement, btn, w);
+                        return JSON.stringify({ dismissed: true, text: t, popHtml: diag.popHtml, btnInfo: diag.btnInfo });
+                    }
+                }
+            }
+            return JSON.stringify({ dismissed: false });
+        } catch (e) {
+            return JSON.stringify({ dismissed: false, error: String(e) });
+        }
+    })();
+    """
+
+
 def build_next_question_js(click: bool = True) -> str:
     """Detect (and optionally click) Chaoxing's '下一题' button in single-question exam/homework mode."""
     click_flag = "true" if click else "false"
     return f"""
     (function() {{
+        {OPEN_CONFIRM_HINT_AUTO_PASS_JS}
         try {{
             const doClick = {click_flag};
             const wins = [];
@@ -4152,7 +4947,7 @@ def build_next_question_js(click: bool = True) -> str:
                     const st = w.getComputedStyle(el);
                     if (!st || st.display === 'none' || st.visibility === 'hidden' || Number(st.opacity) === 0 || st.pointerEvents === 'none') return false;
                     const cls = String(el.className || '').toLowerCase();
-                    if (el.disabled || /(?:^|\\s|_|-)(disabled|disable|gray|grey|forbid|noclick|unclick)(?:$|\\s|_|-)/.test(cls)) return false;
+                    if (el.disabled || el.getAttribute('aria-disabled') === 'true' || /(?:^|\\s|_|-)(disabled|disable|gray|grey|forbid|noclick|unclick|noprev|nonext|no-prev|no-next)(?:$|\\s|_|-)/.test(cls)) return false;
                     const r = el.getBoundingClientRect();
                     return r.width > 0 && r.height > 0;
                 }} catch (e) {{
@@ -4160,6 +4955,66 @@ def build_next_question_js(click: bool = True) -> str:
                 }}
             }};
             const getText = el => (el.innerText || el.textContent || el.value || '').trim().replace(/\\s+/g, '');
+
+            const dismissUnansweredSubqModal = () => {{
+                const keywords = ['仍有小题未作答', '继续作答下一题', '小题未作答'];
+                const popupSelectors = '.popDiv, .maskDiv, .layui-layer, .weui-dialog, .weui_dialog, .van-dialog, .mint-msgbox, .confirm_pop, .AlertCon, .wid440, [id*="pop"], [class*="pop"], [class*="dialog"], [class*="modal"], [class*="alert"], [class*="confirm"], [class*="layer"]';
+                const preferTexts = ['确定', '继续', '继续作答', '确定继续', '确认', '是'];
+                const tryClick = (container, w) => {{
+                    const btns = Array.from(container.querySelectorAll('a, button, input[type="button"], input[type="submit"], span, div, p, li'));
+                    for (const targetText of preferTexts) {{
+                        for (const btn of btns) {{
+                            if (!isVis(btn, w)) continue;
+                            const t = getText(btn);
+                            if (t !== targetText || t.includes('取消')) continue;
+                            const childSame = Array.from(btn.children || []).some(ch => isVis(ch, w) && getText(ch) === t);
+                            if (childSame) continue;
+                            try {{ btn.click(); }} catch (e) {{}}
+                            return t;
+                        }}
+                    }}
+                    for (const btn of btns) {{
+                        if (!isVis(btn, w)) continue;
+                        const t = getText(btn);
+                        if (!t || t.includes('取消') || t.length > 8) continue;
+                        if (t.includes('确定') || t.includes('继续')) {{
+                            try {{ btn.click(); }} catch (e) {{}}
+                            return t;
+                        }}
+                    }}
+                    return '';
+                }};
+                for (const w of wins) {{
+                    const d = w.document;
+                    const pops = Array.from(d.querySelectorAll(popupSelectors))
+                        .filter(p => isVis(p, w) && keywords.some(k => (p.innerText || p.textContent || '').includes(k)));
+                    for (const pop of pops) {{
+                        const clicked = tryClick(pop, w);
+                        if (clicked) return clicked;
+                    }}
+                    const btns = Array.from(d.querySelectorAll('a, button, input[type="button"], input[type="submit"], span, div'));
+                    for (const btn of btns) {{
+                        if (!isVis(btn, w)) continue;
+                        const t = getText(btn);
+                        if (t !== '确定' && t !== '继续' && t !== '继续作答' && t !== '确定继续') continue;
+                        if (t.includes('取消')) continue;
+                        let anc = btn.parentElement;
+                        for (let i = 0; i < 6 && anc && anc !== d.body; i++, anc = anc.parentElement) {{
+                            const at = anc.innerText || anc.textContent || '';
+                            if (at.length <= 1200 && keywords.some(k => at.includes(k))) {{
+                                try {{ btn.click(); }} catch (e) {{}}
+                                return t;
+                            }}
+                        }}
+                    }}
+                }}
+                return '';
+            }};
+            const confirmNextIfModalShown = () => {{
+                const immediate = dismissUnansweredSubqModal();
+                try {{ setTimeout(() => {{ try {{ dismissUnansweredSubqModal(); }} catch (e) {{}} }}, 150); }} catch (e) {{}}
+                return immediate;
+            }};
 
             const prioritySelectors = [
                 'a[onclick*="getTheNextQuestion(1)"]',
@@ -4190,8 +5045,13 @@ def build_next_question_js(click: bool = True) -> str:
                         if (matchNext(el, w)) {{
                             const lbl = getText(el) || '下一题';
                             if (doClick) {{
+                                try {{
+                                    neoArmAutoConfirmUnanswered(window);
+                                    neoInstallOpenConfirmHintAutoPass(window);
+                                }} catch (e) {{}}
                                 el.scrollIntoView({{ block: 'center', behavior: 'instant' }});
                                 el.click();
+                                confirmNextIfModalShown();
                             }}
                             return JSON.stringify({{ found: true, clicked: doClick, label: lbl }});
                         }}
@@ -4202,8 +5062,13 @@ def build_next_question_js(click: bool = True) -> str:
                     if (matchNext(el, w)) {{
                         const lbl = getText(el) || '下一题';
                         if (doClick) {{
+                            try {{
+                                neoArmAutoConfirmUnanswered(window);
+                                neoInstallOpenConfirmHintAutoPass(window);
+                            }} catch (e) {{}}
                             el.scrollIntoView({{ block: 'center', behavior: 'instant' }});
                             el.click();
+                            confirmNextIfModalShown();
                         }}
                         return JSON.stringify({{ found: true, clicked: doClick, label: lbl }});
                     }}
@@ -4217,11 +5082,17 @@ def build_next_question_js(click: bool = True) -> str:
     """
 
 
+def build_click_next_question_js(click: bool = True) -> str:
+    """Explicit alias for build_next_question_js (clicks 下一题 and auto-confirms unanswered-subquestion modal)."""
+    return build_next_question_js(click=click)
+
+
 def build_prev_question_js(click: bool = True) -> str:
     """Detect (and optionally click) Chaoxing's '上一题' button in single-question exam/homework mode."""
     click_flag = "true" if click else "false"
     return f"""
     (function() {{
+        {OPEN_CONFIRM_HINT_AUTO_PASS_JS}
         try {{
             const doClick = {click_flag};
             const wins = [];
@@ -4250,7 +5121,15 @@ def build_prev_question_js(click: bool = True) -> str:
                     const st = w.getComputedStyle(el);
                     if (!st || st.display === 'none' || st.visibility === 'hidden' || Number(st.opacity) === 0 || st.pointerEvents === 'none') return false;
                     const cls = String(el.className || '').toLowerCase();
-                    if (el.disabled || /(?:^|\\s|_|-)(disabled|disable|gray|grey|forbid|noclick|unclick)(?:$|\\s|_|-)/.test(cls)) return false;
+                    if (el.disabled || el.getAttribute('aria-disabled') === 'true' || /(?:^|\\s|_|-)(disabled|disable|gray|grey|forbid|noclick|unclick|noprev|nonext|no-prev|no-next)(?:$|\\s|_|-)/.test(cls)) return false;
+                    // 若页面隐藏域 #start 为 0 或空且元素没有可用 onclick，已在第 1 题，不误判存在可用“上一题”
+                    try {{
+                        const startInp = w.document.getElementById('start');
+                        if (startInp && (String(startInp.value || '').trim() === '0' || String(startInp.value || '').trim() === '')) {{
+                            const oc = (el.getAttribute('onclick') || '').trim();
+                            if (!oc || cls.includes('noprev')) return false;
+                        }}
+                    }} catch (e) {{}}
                     const r = el.getBoundingClientRect();
                     return r.width > 0 && r.height > 0;
                 }} catch (e) {{
@@ -4288,6 +5167,10 @@ def build_prev_question_js(click: bool = True) -> str:
                         if (matchPrev(el, w)) {{
                             const lbl = getText(el) || '上一题';
                             if (doClick) {{
+                                try {{
+                                    neoArmAutoConfirmUnanswered(window);
+                                    neoInstallOpenConfirmHintAutoPass(window);
+                                }} catch (e) {{}}
                                 el.scrollIntoView({{ block: 'center', behavior: 'instant' }});
                                 el.click();
                             }}
@@ -4300,6 +5183,10 @@ def build_prev_question_js(click: bool = True) -> str:
                     if (matchPrev(el, w)) {{
                         const lbl = getText(el) || '上一题';
                         if (doClick) {{
+                            try {{
+                                neoArmAutoConfirmUnanswered(window);
+                                neoInstallOpenConfirmHintAutoPass(window);
+                            }} catch (e) {{}}
                             el.scrollIntoView({{ block: 'center', behavior: 'instant' }});
                             el.click();
                         }}
@@ -4784,6 +5671,7 @@ def build_jump_to_question_js(target_index: int) -> str:
     """Jump directly to the Nth question (0-based) via Chaoxing's answer-sheet question number buttons."""
     return f"""
     (function() {{
+        {OPEN_CONFIRM_HINT_AUTO_PASS_JS}
         try {{
             const targetIdx = {int(target_index)};
             const targetLabel = String(targetIdx + 1);
@@ -4808,6 +5696,9 @@ def build_jump_to_question_js(target_index: int) -> str:
             }}
 
             const selectors = [
+                '.answerSheetBox li.nav-revise',
+                '.answerSheetBox .content li.nav-revise',
+                'li.nav-revise',
                 '.answerSheetBox li.nav-revise a',
                 'li.nav-revise a',
                 '.answerSheetBox a',
@@ -4837,20 +5728,111 @@ def build_jump_to_question_js(target_index: int) -> str:
                 }}
             }};
 
+            const armAutoConfirmBeforeClick = () => {{
+                try {{
+                    neoArmAutoConfirmUnanswered(window);
+                    neoInstallOpenConfirmHintAutoPass(window);
+                }} catch (e) {{}}
+            }};
+
+            const extractNavNum = (el) => {{
+                if (!el) return '';
+                try {{
+                    const innerA = el.querySelector ? el.querySelector('a') : null;
+                    const vals = [
+                        (el.innerText || el.textContent || '').trim(),
+                        innerA ? (innerA.innerText || innerA.textContent || '').trim() : '',
+                        String((el.getAttribute && (el.getAttribute('data') || el.getAttribute('data-num') || el.getAttribute('data-index'))) || '').trim()
+                    ];
+                    for (const v of vals) {{
+                        if (!v) continue;
+                        if (/^\\d{{1,3}}$/.test(v)) return v;
+                        const m = v.match(/^(\\d{{1,3}})(?:\\D|$)/);
+                        if (m) return m[1];
+                    }}
+                }} catch (e) {{}}
+                return '';
+            }};
+
+            const triggerNavRevise = (li, w) => {{
+                if (!li) return '';
+                try {{
+                    if (typeof w.revise === 'function' && typeof w.jQuery === 'function') {{
+                        w.revise(w.jQuery(li));
+                        return 'revise';
+                    }}
+                }} catch (e) {{}}
+                try {{
+                    if (typeof w.jQuery === 'function') {{
+                        w.jQuery(li).trigger('click');
+                        return 'jquery-trigger';
+                    }}
+                }} catch (e) {{}}
+                try {{
+                    li.click();
+                    return 'li-click';
+                }} catch (e) {{}}
+                return '';
+            }};
+
             for (const w of wins) {{
                 const d = w.document;
-                // 1. Priority known selectors
+
+                // 0. 手机/网页答题卡：点击事件绑定在 <li class="nav-revise"> 本身，优先定位 li 并触发 jQuery click
+                let navReviseLis = Array.from(d.querySelectorAll('.answerSheetBox li.nav-revise'));
+                if (navReviseLis.length === 0) navReviseLis = Array.from(d.querySelectorAll('li.nav-revise'));
+                const visibleNavLis = navReviseLis.filter(li => {{
+                    if (isVis(li, w)) return true;
+                    const innerA = li.querySelector('a');
+                    return !!(innerA && isVis(innerA, w));
+                }});
+                if (visibleNavLis.length > 0) {{
+                    const exactLi = visibleNavLis.find(li => extractNavNum(li) === targetLabel);
+                    const chosenLi = exactLi || (visibleNavLis.length > targetIdx ? visibleNavLis[targetIdx] : null);
+                    if (chosenLi) {{
+                        armAutoConfirmBeforeClick();
+                        try {{ chosenLi.scrollIntoView({{ block: 'center', inline: 'center' }}); }} catch (e) {{}}
+                        const navVia = triggerNavRevise(chosenLi, w);
+                        return JSON.stringify({{ ok: true, total: visibleNavLis.length, clickedIndex: targetIdx, via: 'li.nav-revise:' + navVia }});
+                    }}
+                }}
+
+                // 1. Priority known selectors (only visible items so closed mobile drawers force opening .answerIcon)
                 for (const sel of selectors) {{
                     const raw = Array.from(d.querySelectorAll(sel));
                     const numBtns = raw.filter(el => {{
+                        if (!isVis(el, w)) return false;
                         const t = (el.innerText || el.textContent || '').trim();
-                        return /^\\d{{1,3}}$/.test(t);
+                        if (/^\\d{{1,3}}$/.test(t)) return true;
+                        try {{
+                            if (el.closest && el.closest('li.nav-revise')) return !!extractNavNum(el.closest('li.nav-revise'));
+                        }} catch (e) {{}}
+                        return false;
                     }});
                     if (numBtns.length === 0) continue;
                     // Prefer exact question number match (1-based) first, then positional index
-                    const exactBtn = numBtns.find(el => (el.innerText || el.textContent || '').trim() === targetLabel);
+                    const readNum = el => {{
+                        const t = (el.innerText || el.textContent || '').trim();
+                        if (/^\\d{{1,3}}$/.test(t)) return t;
+                        try {{
+                            if (el.closest && el.closest('li.nav-revise')) return extractNavNum(el.closest('li.nav-revise'));
+                        }} catch (e) {{}}
+                        return extractNavNum(el);
+                    }};
+                    const exactBtn = numBtns.find(el => readNum(el) === targetLabel);
                     const btn = exactBtn || (numBtns.length > targetIdx ? numBtns[targetIdx] : null);
                     if (btn) {{
+                        let targetLi = null;
+                        try {{
+                            if (btn.matches && btn.matches('li.nav-revise')) targetLi = btn;
+                            else if (btn.closest) targetLi = btn.closest('li.nav-revise');
+                        }} catch (e) {{}}
+                        armAutoConfirmBeforeClick();
+                        if (targetLi) {{
+                            try {{ targetLi.scrollIntoView({{ block: 'center', inline: 'center' }}); }} catch (e) {{}}
+                            const navVia = triggerNavRevise(targetLi, w);
+                            return JSON.stringify({{ ok: true, total: numBtns.length, clickedIndex: targetIdx, via: sel + ':' + navVia }});
+                        }}
                         const clickTarget = btn.querySelector('a, span[onclick]') || btn;
                         try {{ clickTarget.scrollIntoView({{ block: 'center', inline: 'center' }}); }} catch (e) {{}}
                         clickTarget.click();
@@ -4863,6 +5845,10 @@ def build_jump_to_question_js(target_index: int) -> str:
                 const allCandidates = Array.from(d.querySelectorAll('a, li, span, div, button, dd, td, p'));
                 for (const el of allCandidates) {{
                     if (!isVis(el, w)) continue;
+                    // 显式排除倒计时节点（#seconds / #minutes / .countDown *），避免把倒计时数字当成题号 1
+                    try {{
+                        if (el.id === 'seconds' || el.id === 'minutes' || (el.closest && el.closest('#seconds, #minutes, .countDown'))) continue;
+                    }} catch (e) {{ continue; }}
                     // Only leaf-like nodes (avoid parent containers whose text concatenates multiple numbers)
                     if (el.children && el.children.length > 1) continue;
                     const t = (el.innerText || el.textContent || '').trim();
@@ -4882,6 +5868,7 @@ def build_jump_to_question_js(target_index: int) -> str:
                         // Prefer the deepest/most-interactive match (e.g. inside a visible modal/sheet overlay)
                         const chosen = matches[matches.length - 1].el;
                         const clickTarget = chosen.closest('a, button, li, [onclick]') || chosen;
+                        armAutoConfirmBeforeClick();
                         try {{ clickTarget.scrollIntoView({{ block: 'center', inline: 'center' }}); }} catch (e) {{}}
                         clickTarget.click();
                         return JSON.stringify({{ ok: true, total: distinctNums.size, clickedIndex: targetIdx, via: 'visible-grid' }});
@@ -4924,8 +5911,10 @@ def build_jump_to_question_js(target_index: int) -> str:
 
 def build_exam_submit_js() -> str:
     """Click Chaoxing's Exam/Homework submit button (交卷 / 提交) after syncing all UEditors."""
-    return r"""
-    (function() {
+    return (
+        "(function() {\n"
+        + OPEN_CONFIRM_HINT_AUTO_PASS_JS
+        + r"""
         try {
             const wins = [];
             const queue = [{ win: window, depth: 0 }];
@@ -4946,6 +5935,13 @@ def build_exam_submit_js() -> str:
                     }
                 } catch (e) {}
             }
+
+            const armAutoConfirmAll = () => {
+                try {
+                    neoArmAutoConfirmAll(window);
+                    neoInstallOpenConfirmHintAutoPass(window);
+                } catch (e) {}
+            };
 
             // 同步所有可能存在的 UEditor 实例到隐藏表单并触发失焦保存
             for (const w of wins) {
@@ -4978,6 +5974,9 @@ def build_exam_submit_js() -> str:
             const getText = el => (el.innerText || el.textContent || el.value || '').trim().replace(/\s+/g, '');
 
             const prioritySelectors = [
+                '.handPaperBtn.submitExam',
+                'a.submitExam',
+                'a.handPaperBtn',
                 'a[onclick*="btnBlueSubmit"]',
                 'a[onclick*="submitWork"]',
                 'a[onclick*="toSubmit"]',
@@ -5006,26 +6005,217 @@ def build_exam_submit_js() -> str:
                 for (const sel of prioritySelectors) {
                     for (const el of Array.from(d.querySelectorAll(sel))) {
                         if (isGoodSubmit(el, w)) {
+                            armAutoConfirmAll();
                             el.scrollIntoView({ block: 'center', behavior: 'instant' });
                             el.click();
-                            return JSON.stringify({ ok: true, message: `已点击提交按钮 [${getText(el)}]` });
+                            return JSON.stringify({ ok: true, clicked: true, message: `已点击提交按钮 [${getText(el)}]` });
                         }
                     }
                 }
                 for (const el of Array.from(d.querySelectorAll('a, button, input[type="button"], input[type="submit"], span[onclick]'))) {
                     if (isGoodSubmit(el, w)) {
+                        armAutoConfirmAll();
                         el.scrollIntoView({ block: 'center', behavior: 'instant' });
                         el.click();
-                        return JSON.stringify({ ok: true, message: `已点击提交按钮 [${getText(el)}]` });
+                        return JSON.stringify({ ok: true, clicked: true, message: `已点击提交按钮 [${getText(el)}]` });
                     }
                 }
             }
-            return JSON.stringify({ ok: false, message: '未在当前页面找到交卷/提交按钮' });
+            return JSON.stringify({ ok: false, clicked: false, message: '未在当前页面找到交卷/提交按钮' });
         } catch (e) {
-            return JSON.stringify({ ok: false, message: String(e) });
+            return JSON.stringify({ ok: false, clicked: false, message: String(e) });
         }
     })();
     """
+    )
+
+
+def build_enter_exam_preview_js() -> str:
+    """On mobile single-question exam page, enter Chaoxing's phone preview page so the real 交卷 button exists."""
+    return (
+        "(function() {\n"
+        + OPEN_CONFIRM_HINT_AUTO_PASS_JS
+        + r"""
+        try {
+            const wins = [];
+            const queue = [{ win: window, depth: 0 }];
+            const seen = new Set([window]);
+            while (queue.length > 0) {
+                const cur = queue.shift();
+                wins.push(cur.win);
+                if (cur.depth >= 4) continue;
+                try {
+                    for (const f of Array.from(cur.win.document.querySelectorAll('iframe, frame'))) {
+                        try {
+                            const cw = f.contentWindow;
+                            if (!cw || seen.has(cw)) continue;
+                            void cw.document.documentElement;
+                            seen.add(cw);
+                            queue.push({ win: cw, depth: cur.depth + 1 });
+                        } catch (e) {}
+                    }
+                } catch (e) {}
+            }
+
+            // 先开启未作答弹窗自动放行，并安装幂等 openConfirmHint 包装，防止完型填空未作答拦截弹窗阻塞
+            try {
+                neoArmAutoConfirmUnanswered(window);
+                neoInstallOpenConfirmHintAutoPass(window);
+            } catch (e) {}
+
+            const isVis = (el, w) => {
+                if (!el) return false;
+                try {
+                    const st = w.getComputedStyle(el);
+                    if (!st || st.display === 'none' || st.visibility === 'hidden' || Number(st.opacity) === 0) return false;
+                    const r = el.getBoundingClientRect();
+                    return r.width > 0 && r.height > 0;
+                } catch (e) {
+                    return false;
+                }
+            };
+            const getText = el => (el.innerText || el.textContent || el.value || '').trim().replace(/\s+/g, '');
+
+            const clickEl = (el, w) => {
+                if (!el) return false;
+                try { el.scrollIntoView({ block: 'center', behavior: 'instant' }); } catch (e) {}
+                try {
+                    const jq = w && (w.jQuery || w.$);
+                    if (typeof jq === 'function') {
+                        try { jq(el).trigger('click'); return true; } catch (e) {}
+                    }
+                } catch (e) {}
+                try { el.click(); return true; } catch (e) { return false; }
+            };
+
+            const isPreviewText = t => /整卷预览|查看全部|全卷预览|整卷浏览|预览整卷/.test(t || '');
+            const isSubmitText = t => {
+                const s = String(t || '');
+                return s === '交卷' || s === '提交试卷' || s === '提交答卷' || s === '确认交卷';
+            };
+
+            const findVisibleButtons = (w, matcher) => {
+                const d = w.document;
+                if (!d) return [];
+                const nodes = Array.from(d.querySelectorAll('a, button, span, div, input[type="button"], input[type="submit"]'));
+                return nodes.filter(el => {
+                    if (!isVis(el, w)) return false;
+                    const t = getText(el);
+                    if (!t || t.length > 16) return false;
+                    if (!matcher(t)) return false;
+                    const hasChildMatch = Array.from(el.children || []).some(ch => isVis(ch, w) && matcher(getText(ch)));
+                    return !hasChildMatch;
+                });
+            };
+
+            const findAnswerSheetAction = (w) => {
+                const d = w.document;
+                if (!d) return null;
+                const box = d.querySelector('.answerSheetBox');
+                if (!box) return null;
+                const nodes = Array.from(box.querySelectorAll('a, button, li, span, div'));
+                const matches = [];
+                for (const el of nodes) {
+                    if (!isVis(el, w)) continue;
+                    const t = getText(el);
+                    if (!t || t.length > 16) continue;
+                    if (!(isPreviewText(t) || isSubmitText(t))) continue;
+                    const hasChildMatch = Array.from(el.children || []).some(ch => {
+                        if (!isVis(ch, w)) return false;
+                        const ct = getText(ch);
+                        return isPreviewText(ct) || isSubmitText(ct);
+                    });
+                    if (hasChildMatch) continue;
+                    matches.push(el);
+                }
+                const previewCand = matches.find(el => isPreviewText(getText(el)));
+                const chosen = previewCand || matches[0] || null;
+                if (!chosen) return null;
+                return chosen.closest('a, button, li, [onclick]') || chosen;
+            };
+
+            const curHref = String((location && location.href) || '').toLowerCase();
+            if (curHref.includes('/exam/phone/preview') || curHref.includes('questionanswerstatic')) {
+                return JSON.stringify({ ok: true, via: 'already-preview' });
+            }
+
+            // 1. 检查页面是否有「整卷预览」/「查看全部」可见按钮
+            for (const w of wins) {
+                const previewBtns = findVisibleButtons(w, isPreviewText);
+                if (previewBtns.length > 0) {
+                    clickEl(previewBtns[0], w);
+                    return JSON.stringify({ ok: true, via: 'visible-preview-button' });
+                }
+            }
+
+            // 2. 优先尝试点击 .answerSheetBox 里的「整卷预览」/「交卷」链接
+            for (const w of wins) {
+                const sheetAction = findAnswerSheetAction(w);
+                if (sheetAction) {
+                    clickEl(sheetAction, w);
+                    return JSON.stringify({ ok: true, via: 'answerSheetBox-link' });
+                }
+            }
+
+            // 3. 页面已有可见「交卷」按钮时无需强制跳预览页，交由后续 build_exam_submit_js 点击
+            for (const w of wins) {
+                const submitBtns = findVisibleButtons(w, isSubmitText);
+                if (submitBtns.length > 0) {
+                    return JSON.stringify({ ok: true, via: 'visible-submit-button' });
+                }
+            }
+
+            // 4. 无可见交卷按钮：存在 window.toAnswerSheet 时，通过 .answerIcon 打开答题卡后再点预览/交卷，或直接调用 toAnswerSheet()
+            for (const w of wins) {
+                if (typeof w.toAnswerSheet === 'function') {
+                    const answerIcon = w.document.querySelector('.answerIcon, [class*="answerIcon"]');
+                    if (answerIcon && isVis(answerIcon, w)) {
+                        clickEl(answerIcon, w);
+                        try {
+                            w.setTimeout(() => {
+                                try {
+                                    const action = findAnswerSheetAction(w);
+                                    if (action) {
+                                        clickEl(action, w);
+                                        return;
+                                    }
+                                    if (typeof w.toAnswerSheet === 'function') w.toAnswerSheet();
+                                } catch (e) {}
+                            }, 450);
+                            return JSON.stringify({ ok: true, via: 'answerIcon-then-preview' });
+                        } catch (e) {}
+                    }
+                    try {
+                        w.toAnswerSheet();
+                        return JSON.stringify({ ok: true, via: 'toAnswerSheet' });
+                    } catch (e) {}
+                }
+            }
+
+            // 5. 兜底：即使没有 toAnswerSheet，也尝试点击 .answerIcon 打开答题卡后再点预览/交卷链接
+            for (const w of wins) {
+                const answerIcon = w.document.querySelector('.answerIcon, [class*="answerIcon"]');
+                if (answerIcon && isVis(answerIcon, w)) {
+                    clickEl(answerIcon, w);
+                    try {
+                        w.setTimeout(() => {
+                            try {
+                                const action = findAnswerSheetAction(w);
+                                if (action) clickEl(action, w);
+                            } catch (e) {}
+                        }, 450);
+                        return JSON.stringify({ ok: true, via: 'answerIcon-then-preview' });
+                    } catch (e) {}
+                }
+            }
+
+            return JSON.stringify({ ok: false, via: 'not-found' });
+        } catch (e) {
+            return JSON.stringify({ ok: false, via: 'error', error: String(e) });
+        }
+    })();
+    """
+    )
 
 
 def build_exam_submit_verify_js() -> str:

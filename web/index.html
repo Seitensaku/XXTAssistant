@@ -846,7 +846,48 @@
             </div></div>
           </div>
 
-          <!-- 9. 自定义 OpenAI 兼容 API 折叠卡片 -->
+          <!-- 9. MiniMax API 折叠卡片 -->
+          <div class="card ai-card collapsed" data-ai-card="minimax" id="aiCardMinimax">
+            <button type="button" class="ai-card-header" data-ai-toggle="minimax">
+              <div class="ai-card-title-wrap">
+                <span class="ai-card-title">MiniMax API</span>
+              </div>
+              <div class="ai-card-right">
+                <span class="ai-card-summary" id="summaryMinimax">MiniMax-M4</span>
+                <span class="ai-chevron">▸</span>
+              </div>
+            </button>
+            <div class="ai-card-collapse"><div class="ai-card-body">
+              <div class="form-row">
+                <label for="cfgMinimaxRegion">服务区域</label>
+                <select id="cfgMinimaxRegion" class="input">
+                  <option value="cn">国内版（api.minimaxi.com）</option>
+                  <option value="intl">海外国际版（api.minimax.io）</option>
+                </select>
+              </div>
+              <div class="form-row">
+                <label for="cfgMinimaxKey">API Key</label>
+                <input id="cfgMinimaxKey" class="input" type="text" autocomplete="off" placeholder="填写 MiniMax API Key（输入后自动检测）" />
+              </div>
+              <div class="form-row">
+                <label for="cfgMinimaxModel">模型版本</label>
+                <div class="inline-row flex-1">
+                  <select id="cfgMinimaxModel" class="input flex-1"></select>
+                  <button type="button" id="btnRefreshMinimax" class="btn btn-sm">刷新</button>
+                </div>
+              </div>
+              <div class="form-row" id="rowMinimaxEffort">
+                <label for="cfgMinimaxEffort">思考深度</label>
+                <select id="cfgMinimaxEffort" class="input"></select>
+              </div>
+              <div id="statusMinimax" class="status-text">未检测（填写 API Key 后将自动检测连接并拉取可用语言模型）</div>
+              <div class="inline-row">
+                <button type="button" id="btnCheckMinimax" class="btn btn-sm flex-1">检测连接并拉取模型</button>
+              </div>
+            </div></div>
+          </div>
+
+          <!-- 10. 自定义 OpenAI 兼容 API 折叠卡片 -->
           <div class="card ai-card collapsed" data-ai-card="custom" id="aiCardCustom">
             <button type="button" class="ai-card-header" data-ai-toggle="custom">
               <div class="ai-card-title-wrap">

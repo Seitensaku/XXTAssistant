@@ -26,6 +26,7 @@ class ThinkingDefaultTests(unittest.TestCase):
             "qwen": ["qwen-plus", "qwen3-max", "qwen-flash"],
             "zhipu": ["glm-4.5-flash", "glm-4.6", "glm-5"],
             "kimi": ["kimi-k2.5"],
+            "minimax": ["MiniMax-M2.5", "MiniMax-M2.7"],
             "custom": ["deepseek-chat", "glm-4.5", "qwen3-max", "kimi-k2.5"],
         }
         for target, models in cases.items():
@@ -127,10 +128,23 @@ class ThinkingDefaultTests(unittest.TestCase):
         prof = res["model_profiles"]["deepseek-chat"]
         self.assertNotIn(str(prof.get("default") or "").lower(), OFF_VALUES)
 
+    def test_minimax_multi_level_default_is_enabled(self) -> None:
+        for model in ("MiniMax-M3", "MiniMax-M3.1-Flash", "MiniMax-M4", "MiniMax-M4-Highspeed"):
+            with self.subTest(model=model):
+                prof = ai_engine.get_api_model_thinking_profile("minimax", model)
+                self.assertTrue(prof["supported"])
+                self.assertTrue(prof["configurable"])
+                values = _effort_values(prof)
+                self.assertEqual(values, ["low", "medium", "high", "xhigh", "max"])
+                default = str(prof.get("default") or "").strip().lower()
+                self.assertNotIn(default, OFF_VALUES)
+                self.assertIn(default, values)
+
     def test_default_config_efforts_are_not_disabled(self) -> None:
         effort_keys = [k for k in DEFAULT_CONFIG if k.endswith("_reasoning_effort")]
         self.assertIn("custom_reasoning_effort", effort_keys)
-        self.assertGreaterEqual(len(effort_keys), 6)
+        self.assertIn("minimax_reasoning_effort", effort_keys)
+        self.assertGreaterEqual(len(effort_keys), 7)
         for key in effort_keys:
             with self.subTest(key=key):
                 self.assertIn(key, DEFAULT_CONFIG)
@@ -173,6 +187,16 @@ class OnboardingUiTests(unittest.TestCase):
     def test_inline_save_button_next_to_remark(self) -> None:
         self.assertIn('id="btnObSaveAccInline"', self.index_html)
         self.assertIn("保存并继续", self.index_html)
+
+    def test_minimax_card_and_region_select_present(self) -> None:
+        self.assertIn('id="aiCardMinimax"', self.index_html)
+        self.assertIn('id="cfgMinimaxRegion"', self.index_html)
+        self.assertIn('value="cn"', self.index_html)
+        self.assertIn('value="intl"', self.index_html)
+        self.assertIn("api.minimaxi.com", self.index_html)
+        self.assertIn("api.minimax.io", self.index_html)
+        self.assertIn('regionField: "minimax_region"', self.app_js)
+        self.assertIn('regionEl: "cfgMinimaxRegion"', self.app_js)
         remark_row = re.search(
             r'<div class="ob-remark-row flex-1">\s*<input id="obAccRemark"[^>]*>\s*'
             r'<button[^>]*id="btnObSaveAccInline"[^>]*>',

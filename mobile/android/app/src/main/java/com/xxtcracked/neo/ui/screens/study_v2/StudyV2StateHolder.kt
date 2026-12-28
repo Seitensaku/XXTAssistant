@@ -129,6 +129,7 @@ class StudyV2StateHolder(
     private var homeworksJob: Job? = null
     private var inboxJob: Job? = null
     private var auxiliaryCacheJob: Job? = null
+    private var startupSyncJob: Job? = null
     private var detailJob: Job? = null
     private var tabRefreshJob: Job? = null
     private var homeworksCooldownJob: Job? = null
@@ -141,6 +142,7 @@ class StudyV2StateHolder(
     private var homeworksCacheUid: String = ""
     private var inboxCacheUid: String = ""
     private var auxiliaryHydratingUid: String = ""
+    private var accountEpoch: Int = 0
     private var homeworksRequestSeq: Int = 0
     private var inboxRequestSeq: Int = 0
     private var highlightRequestSeq: Long = 0L
@@ -149,6 +151,7 @@ class StudyV2StateHolder(
         // Hydrate SharedPreferences & cached course JSON off the main thread without touching
         // CookieManager.getInstance() (which synchronously loads Chromium WebViewFactory on Frame 1).
         scope.launch {
+            val epochAtStart = accountEpoch
             val (history, startupUid, snapshot) = withContext(Dispatchers.IO) {
                 val loadedHistory = CourseOpenHistoryStore.loadAll(appContext)
                 val uid = StudyCourseCacheStore.getLastActiveUid(appContext)
@@ -160,7 +163,11 @@ class StudyV2StateHolder(
             } else if (history.isNotEmpty()) {
                 openHistory = history + openHistory
             }
-            if (snapshot != null && snapshot.courses.isNotEmpty() && courses.isEmpty()) {
+            if (accountSwitching || epochAtStart != accountEpoch) {
+                initialCacheReady = true
+                return@launch
+            }
+            if (snapshot != null && snapshot.courses.isNotEmpty() && courses.isEmpty() && cachedUid.isBlank()) {
                 cachedUid = startupUid
                 lastCoursesRefreshedAtMs = snapshot.lastRefreshedAtMs
                 courses = snapshot.courses
@@ -169,7 +176,7 @@ class StudyV2StateHolder(
                 coursesError = null
             }
             initialCacheReady = true
-            if (startupUid.isNotBlank()) {
+            if (startupUid.isNotBlank() && (cachedUid.isBlank() || cachedUid == startupUid)) {
                 hydrateAuxiliaryCachesIfNeeded(startupUid)
             }
         }
@@ -295,129 +302,284 @@ class StudyV2StateHolder(
         )
     }
 
+    private fun isHomeworksCacheFreshFor(uid: String): Boolean {
+        if (uid.isBlank() || homeworksCacheUid != uid || lastHomeworksRefreshedAtMs <= 0L) return false
+        val ageMs = System.currentTimeMillis() - lastHomeworksRefreshedAtMs
+        return ageMs in 0L until HOMEWORK_INBOX_AUTO_REFRESH_INTERVAL_MS
+    }
+
+    private fun isInboxCacheFreshFor(uid: String): Boolean {
+        if (uid.isBlank() || inboxCacheUid != uid || lastInboxRefreshedAtMs <= 0L) return false
+        val ageMs = System.currentTimeMillis() - lastInboxRefreshedAtMs
+        return ageMs in 0L until HOMEWORK_INBOX_AUTO_REFRESH_INTERVAL_MS
+    }
+
+    private fun refreshAuxiliaryIfStale(uid: String = cachedUid) {
+        if (accountSwitching || !loggedIn) return
+        val effectiveUid = uid.ifBlank { cachedUid }
+        if (!homeworksLoading && !isHomeworksCacheFreshFor(effectiveUid)) {
+            ensureHomeworksLoaded(force = false)
+        }
+        if (!inboxLoading && !isInboxCacheFreshFor(effectiveUid)) {
+            ensureInboxLoaded(force = false)
+        }
+    }
+
     /**
      * Hydrates cached homeworks and inbox messages off the Main thread without triggering network
-     * requests so the top Homework/Inbox red badges appear immediately on startup even when no
-     * auto-refresh runs.
+     * requests so the top Homework/Inbox red badges appear immediately on startup or account switch.
      */
-    private fun hydrateAuxiliaryCachesIfNeeded(uidHint: String = "") {
+    private fun hydrateAuxiliaryCachesIfNeeded(uidHint: String = "", refreshIfStale: Boolean = false) {
         if (accountSwitching) return
         val knownUid = uidHint.ifBlank { cachedUid }
-        if (knownUid.isNotBlank() && homeworksCacheUid == knownUid && inboxCacheUid == knownUid) return
-        if (auxiliaryCacheJob?.isActive == true && (knownUid.isBlank() || knownUid == auxiliaryHydratingUid)) return
+        if (knownUid.isNotBlank() && homeworksCacheUid == knownUid && inboxCacheUid == knownUid) {
+            if (refreshIfStale) refreshAuxiliaryIfStale(knownUid)
+            return
+        }
+        if (auxiliaryCacheJob?.isActive == true && !refreshIfStale && (knownUid.isBlank() || knownUid == auxiliaryHydratingUid)) {
+            return
+        }
 
+        val epochAtStart = accountEpoch
         auxiliaryCacheJob?.cancel()
         auxiliaryHydratingUid = knownUid
         auxiliaryCacheJob = scope.launch {
             val resolvedUid = knownUid.ifBlank {
                 withContext(Dispatchers.IO) { StudyCourseCacheStore.resolveCurrentChaoxingUid() }
             }
-            if (resolvedUid.isBlank() || accountSwitching) return@launch
+            if (resolvedUid.isBlank() || accountSwitching || epochAtStart != accountEpoch) return@launch
             if (cachedUid.isNotBlank() && cachedUid != resolvedUid) return@launch
-            val needHw = homeworksCacheUid != resolvedUid && !homeworksLoading && lastHomeworksRefreshedAtMs == 0L
-            val needInbox = inboxCacheUid != resolvedUid && !inboxLoading && lastInboxRefreshedAtMs == 0L
-            if (!needHw && !needInbox) return@launch
+            val needHw = homeworksCacheUid != resolvedUid && !homeworksLoading
+            val needInbox = inboxCacheUid != resolvedUid && !inboxLoading
+            if (!needHw && !needInbox) {
+                if (refreshIfStale) refreshAuxiliaryIfStale(resolvedUid)
+                return@launch
+            }
 
             val (hwSnap, inboxSnap) = withContext(Dispatchers.IO) {
                 val hw = if (needHw) StudyHomeworkCacheStore.load(appContext, resolvedUid) else null
                 val inbox = if (needInbox) StudyInboxCacheStore.load(appContext, resolvedUid) else null
                 hw to inbox
             }
-            if (accountSwitching) return@launch
+            if (accountSwitching || epochAtStart != accountEpoch) return@launch
             if (cachedUid.isNotBlank() && cachedUid != resolvedUid) return@launch
             if (cachedUid.isBlank()) {
                 cachedUid = resolvedUid
             }
 
-            if (needHw && !homeworksLoading && lastHomeworksRefreshedAtMs == 0L) {
+            if (needHw && !homeworksLoading) {
                 homeworksCacheUid = resolvedUid
                 if (hwSnap != null) {
                     homeworks = hwSnap.homeworks
                     lastHomeworksRefreshedAtMs = hwSnap.lastRefreshedAtMs
                     homeworksLoadedOnce = true
                     homeworksError = null
+                } else {
+                    homeworks = emptyList()
+                    lastHomeworksRefreshedAtMs = 0L
+                    homeworksLoadedOnce = false
+                    homeworksError = null
                 }
             }
-            if (needInbox && !inboxLoading && lastInboxRefreshedAtMs == 0L) {
+            if (needInbox && !inboxLoading) {
                 inboxCacheUid = resolvedUid
                 if (inboxSnap != null) {
                     inboxMessages = inboxSnap.messages
-                    if (inboxSnap.webUrl.isNotBlank()) inboxWebUrl = inboxSnap.webUrl
+                    inboxWebUrl = inboxSnap.webUrl.ifBlank { DEFAULT_INBOX_WEB_URL }
                     lastInboxRefreshedAtMs = inboxSnap.lastRefreshedAtMs
                     inboxLoadedOnce = true
+                    inboxError = null
+                } else {
+                    inboxMessages = emptyList()
+                    inboxWebUrl = DEFAULT_INBOX_WEB_URL
+                    lastInboxRefreshedAtMs = 0L
+                    inboxLoadedOnce = false
                     inboxError = null
                 }
             }
             if (hwSnap != null || inboxSnap != null) {
                 DebugLogExporter.recordAppEvent(
                     "StudyV2",
-                    "hydrated cached auxiliary data: hw=${hwSnap?.homeworks?.size ?: -1}, inbox=${inboxSnap?.messages?.size ?: -1}",
+                    "hydrated cached auxiliary data(uid=$resolvedUid): hw=${hwSnap?.homeworks?.size ?: -1}, inbox=${inboxSnap?.messages?.size ?: -1}",
                 )
+            }
+            if (refreshIfStale) {
+                refreshAuxiliaryIfStale(resolvedUid)
             }
         }
     }
 
     /**
-     * Cold-start / account-ready course loader:
-     * - Restores the per-account local progress snapshot immediately if available.
-     * - Hydrates cached homeworks & inbox in background for instant top red badges.
-     * - If the last full refresh was less than 30 minutes ago, skips auto network scraping
-     *   (user can still pull-to-refresh or open any course to refresh that single course).
-     * - If there is no local cache or last refresh was >= 30 minutes ago, automatically refreshes.
+     * Cold-start / account-ready course & auxiliary loader:
+     * - Verifies the live Chaoxing Cookie UID when available so switching accounts (in-app or in WebView)
+     *   never displays the previous account's stale cache.
+     * - Restores the target account's local course, homework, and inbox snapshots immediately.
+     * - Auto-refreshes courses if missing or >= 30 minutes stale, and auto-checks homeworks/inbox
+     *   in the background if missing or >= 10 minutes stale so top red badges stay accurate without
+     *   requiring the user to tap into the Homework tab first.
      */
-    fun ensureCoursesLoadedOnStartup() {
-        if (coursesLoading || progressLoading) return
-        scope.launch {
-            val resolvedUid = cachedUid.ifBlank {
-                withContext(Dispatchers.IO) {
-                    StudyCourseCacheStore.getLastActiveUid(appContext)
-                        .ifBlank { StudyCourseCacheStore.resolveCurrentChaoxingUid() }
+    fun ensureCoursesLoadedOnStartup(
+        explicitUid: String = "",
+        fromAccountSwitch: Boolean = false,
+    ) {
+        if (!fromAccountSwitch && (coursesLoading || progressLoading || startupSyncJob?.isActive == true)) return
+        val epochAtStart = accountEpoch
+        startupSyncJob?.cancel()
+        startupSyncJob = scope.launch {
+            val resolvedUid = withContext(Dispatchers.IO) {
+                val explicit = explicitUid.trim()
+                if (explicit.isNotBlank()) {
+                    StudyCourseCacheStore.setLastActiveUid(appContext, explicit)
+                    return@withContext explicit
+                }
+                var liveUid = StudyCourseCacheStore.resolveCurrentChaoxingUid()
+                if (fromAccountSwitch && liveUid.isBlank()) {
+                    // Wait briefly for CookieManager to flush the newly logged-in session cookies
+                    repeat(4) {
+                        delay(150L)
+                        liveUid = StudyCourseCacheStore.resolveCurrentChaoxingUid()
+                        if (liveUid.isNotBlank()) return@repeat
+                    }
+                }
+                if (liveUid.isNotBlank()) {
+                    StudyCourseCacheStore.setLastActiveUid(appContext, liveUid)
+                    liveUid
+                } else if (fromAccountSwitch) {
+                    // Never fall back to the previous account's last_active_uid right after switching accounts
+                    ""
+                } else {
+                    cachedUid.ifBlank { StudyCourseCacheStore.getLastActiveUid(appContext) }
                 }
             }
+            if (accountSwitching || epochAtStart != accountEpoch) return@launch
+
+            // If live session UID differs from what was hydrated on cold start, reset stale in-memory data first
+            if (resolvedUid.isNotBlank() && cachedUid.isNotBlank() && cachedUid != resolvedUid) {
+                DebugLogExporter.recordAppEvent(
+                    "StudyV2",
+                    "detected active UID change ($cachedUid -> $resolvedUid), switching cached account data",
+                )
+                coursesJob?.cancel()
+                progressJob?.cancel()
+                detailJob?.cancel()
+                tabRefreshJob?.cancel()
+                coursesLoading = false
+                progressLoading = false
+                courseDetailLoading = false
+                courseTabRefreshing = false
+                clearAllRefreshCooldowns()
+                detailCache.clear()
+                courses = emptyList()
+                coursesLoadedOnce = false
+                coursesError = null
+                cachedUid = ""
+                lastCoursesRefreshedAtMs = 0L
+                resetHomeworksAndInboxState()
+            }
+
             if (resolvedUid.isNotBlank()) {
-                hydrateAuxiliaryCachesIfNeeded(resolvedUid)
-            }
-            if (coursesLoading || progressLoading) return@launch
-            if (courses.isEmpty() && resolvedUid.isNotBlank()) {
-                val snapshot = withContext(Dispatchers.IO) {
-                    StudyCourseCacheStore.load(appContext, resolvedUid)
+                val needCoursesSnap = courses.isEmpty() || cachedUid != resolvedUid
+                val needHwSnap = homeworksCacheUid != resolvedUid && !homeworksLoading
+                val needInboxSnap = inboxCacheUid != resolvedUid && !inboxLoading
+                val (courseSnap, hwSnap, inboxSnap) = withContext(Dispatchers.IO) {
+                    val c = if (needCoursesSnap) StudyCourseCacheStore.load(appContext, resolvedUid) else null
+                    val h = if (needHwSnap) StudyHomeworkCacheStore.load(appContext, resolvedUid) else null
+                    val i = if (needInboxSnap) StudyInboxCacheStore.load(appContext, resolvedUid) else null
+                    Triple(c, h, i)
                 }
-                if (snapshot != null && snapshot.courses.isNotEmpty()) {
-                    cachedUid = resolvedUid
-                    lastCoursesRefreshedAtMs = snapshot.lastRefreshedAtMs
-                    courses = snapshot.courses
-                    loggedIn = true
-                    coursesLoadedOnce = true
-                    coursesError = null
+                if (accountSwitching || epochAtStart != accountEpoch) return@launch
+
+                cachedUid = resolvedUid
+                if (needCoursesSnap) {
+                    if (courseSnap != null && courseSnap.courses.isNotEmpty()) {
+                        lastCoursesRefreshedAtMs = courseSnap.lastRefreshedAtMs
+                        courses = courseSnap.courses
+                        loggedIn = true
+                        coursesLoadedOnce = true
+                        coursesError = null
+                    } else {
+                        courses = emptyList()
+                        lastCoursesRefreshedAtMs = 0L
+                        coursesLoadedOnce = false
+                    }
+                }
+                if (needHwSnap && !homeworksLoading) {
+                    homeworksCacheUid = resolvedUid
+                    if (hwSnap != null) {
+                        homeworks = hwSnap.homeworks
+                        lastHomeworksRefreshedAtMs = hwSnap.lastRefreshedAtMs
+                        homeworksLoadedOnce = true
+                        homeworksError = null
+                    } else {
+                        homeworks = emptyList()
+                        lastHomeworksRefreshedAtMs = 0L
+                        homeworksLoadedOnce = false
+                        homeworksError = null
+                    }
+                }
+                if (needInboxSnap && !inboxLoading) {
+                    inboxCacheUid = resolvedUid
+                    if (inboxSnap != null) {
+                        inboxMessages = inboxSnap.messages
+                        inboxWebUrl = inboxSnap.webUrl.ifBlank { DEFAULT_INBOX_WEB_URL }
+                        lastInboxRefreshedAtMs = inboxSnap.lastRefreshedAtMs
+                        inboxLoadedOnce = true
+                        inboxError = null
+                    } else {
+                        inboxMessages = emptyList()
+                        inboxWebUrl = DEFAULT_INBOX_WEB_URL
+                        lastInboxRefreshedAtMs = 0L
+                        inboxLoadedOnce = false
+                        inboxError = null
+                    }
                 }
             }
             initialCacheReady = true
-            if (courses.isNotEmpty()) {
-                val now = System.currentTimeMillis()
-                val ageMs = if (lastCoursesRefreshedAtMs > 0L) now - lastCoursesRefreshedAtMs else Long.MAX_VALUE
-                if (ageMs in 0L until AUTO_REFRESH_INTERVAL_MS) {
-                    DebugLogExporter.recordAppEvent(
-                        "StudyV2",
-                        "loaded cached courses: count=${courses.size}, age=${ageMs / 1000L}s (<1800s), skip auto refresh",
-                    )
-                    return@launch
+
+            val coursesFresh = courses.isNotEmpty() && run {
+                val ageMs = if (lastCoursesRefreshedAtMs > 0L) {
+                    System.currentTimeMillis() - lastCoursesRefreshedAtMs
+                } else {
+                    Long.MAX_VALUE
                 }
+                ageMs in 0L until AUTO_REFRESH_INTERVAL_MS
+            }
+            if (coursesFresh) {
+                val ageSec = (System.currentTimeMillis() - lastCoursesRefreshedAtMs) / 1000L
                 DebugLogExporter.recordAppEvent(
                     "StudyV2",
-                    "cached courses stale: count=${courses.size}, age=${ageMs / 1000L}s (>=1800s), triggering auto refresh",
+                    "loaded cached courses(uid=$resolvedUid): count=${courses.size}, age=${ageSec}s (<1800s), skip auto refresh",
+                )
+                refreshAuxiliaryIfStale(resolvedUid)
+                return@launch
+            }
+            if (courses.isNotEmpty()) {
+                val ageSec = (System.currentTimeMillis() - lastCoursesRefreshedAtMs) / 1000L
+                DebugLogExporter.recordAppEvent(
+                    "StudyV2",
+                    "cached courses stale(uid=$resolvedUid): count=${courses.size}, age=${ageSec}s (>=1800s), triggering auto refresh",
                 )
             }
-            refreshCourses(forceProgress = true)
+            refreshCourses(forceProgress = true, checkAuxiliaryAfter = true)
         }
     }
 
-    fun refreshCourses(forceProgress: Boolean = true, userInitiated: Boolean = false) {
+    fun refreshCourses(
+        forceProgress: Boolean = true,
+        userInitiated: Boolean = false,
+        checkAuxiliaryAfter: Boolean = false,
+    ) {
         if (userInitiated && !isCoursesPullRefreshEnabled) return
+        val epochAtStart = accountEpoch
         coursesJob?.cancel()
         coursesJob = scope.launch {
             coursesLoading = true
             coursesError = null
             val raw = PythonBackendManager.fetchStudyCoursesJson(clearRateLimit = userInitiated)
+            if (accountSwitching || epochAtStart != accountEpoch) {
+                coursesLoading = false
+                return@launch
+            }
             val obj = runCatching { JSONObject(raw) }.getOrNull()
             if (obj == null) {
                 coursesError = "课程数据解析失败"
@@ -436,14 +598,22 @@ class StudyV2StateHolder(
                 return@launch
             }
 
-            val uid = StudyCourseCacheStore.resolveCurrentChaoxingUid()
+            val uid = withContext(Dispatchers.IO) {
+                StudyCourseCacheStore.resolveCurrentChaoxingUid().also { live ->
+                    if (live.isNotBlank()) StudyCourseCacheStore.setLastActiveUid(appContext, live)
+                }
+            }
+            if (accountSwitching || epochAtStart != accountEpoch) {
+                coursesLoading = false
+                return@launch
+            }
+            val uidChanged = uid.isNotBlank() && cachedUid.isNotBlank() && cachedUid != uid
             if (uid.isNotBlank()) {
                 cachedUid = uid
-                hydrateAuxiliaryCachesIfNeeded(uid)
             }
 
-            // Preserve any already-known progress while refreshing so cards never flash 0/0
-            val prevByKey = courses.associateBy { it.key }
+            // Preserve any already-known progress only when staying on the same account
+            val prevByKey = if (uidChanged) emptyMap() else courses.associateBy { it.key }
             val parsed = obj.optJSONArray("courses").toList { StudyCourse.fromJson(it) }.map { c ->
                 val prev = prevByKey[c.key]
                 if (prev != null && prev.progressLoaded) {
@@ -462,6 +632,11 @@ class StudyV2StateHolder(
             }
             courses = parsed
             coursesLoadedOnce = true
+            if (uid.isNotBlank()) {
+                hydrateAuxiliaryCachesIfNeeded(uid, refreshIfStale = checkAuxiliaryAfter || uidChanged)
+            } else if (checkAuxiliaryAfter) {
+                refreshAuxiliaryIfStale()
+            }
             val willLoadProgress = parsed.isNotEmpty() && (forceProgress || parsed.any { !it.progressLoaded })
             if (willLoadProgress) {
                 persistCoursesSnapshot()
@@ -1503,18 +1678,15 @@ class StudyV2StateHolder(
                 if (returnedFromLogin) {
                     val liveUid = StudyCourseCacheStore.resolveCurrentChaoxingUid()
                     if (liveUid != cachedUid || !loggedIn || courses.isEmpty()) {
+                        accountEpoch++
+                        startupSyncJob?.cancel()
                         detailCache.clear()
                         courses = emptyList()
                         coursesLoadedOnce = false
                         cachedUid = ""
                         lastCoursesRefreshedAtMs = 0L
                         resetHomeworksAndInboxState()
-                        ensureCoursesLoadedOnStartup()
-                        when (homeSubTab) {
-                            StudyHomeSubTab.HOMEWORK -> ensureHomeworksLoaded()
-                            StudyHomeSubTab.INBOX -> ensureInboxLoaded()
-                            StudyHomeSubTab.COURSES -> Unit
-                        }
+                        ensureCoursesLoadedOnStartup(explicitUid = liveUid, fromAccountSwitch = true)
                     }
                 } else if (!loggedIn || courses.isEmpty()) {
                     ensureCoursesLoadedOnStartup()
@@ -1566,6 +1738,9 @@ class StudyV2StateHolder(
     }
 
     fun prepareForAccountSwitch() {
+        accountEpoch++
+        startupSyncJob?.cancel()
+        startupSyncJob = null
         coursesJob?.cancel()
         progressJob?.cancel()
         detailJob?.cancel()
@@ -1595,13 +1770,17 @@ class StudyV2StateHolder(
         route = StudyV2Route.Home
     }
 
-    fun onAccountSwitchCompleted() {
+    fun onAccountSwitchCompleted(switchedUid: String = "") {
         prepareForAccountSwitch()
         accountSwitching = false
+        loggedIn = true
         homeSubTab = StudyHomeSubTab.COURSES
         route = StudyV2Route.Home
-        DebugLogExporter.recordAppEvent("StudyV2", "accountSwitchCompleted -> loading courses on Home")
-        ensureCoursesLoadedOnStartup()
+        DebugLogExporter.recordAppEvent(
+            "StudyV2",
+            "accountSwitchCompleted(uid=$switchedUid) -> restoring account cache & checking freshness",
+        )
+        ensureCoursesLoadedOnStartup(explicitUid = switchedUid, fromAccountSwitch = true)
     }
 
     companion object {

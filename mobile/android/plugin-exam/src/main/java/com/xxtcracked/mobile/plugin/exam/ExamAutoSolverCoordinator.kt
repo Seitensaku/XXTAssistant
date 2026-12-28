@@ -3,6 +3,7 @@ package com.xxtcracked.mobile.plugin.exam
 import android.content.Context
 import android.graphics.Bitmap
 import android.os.Build
+import android.os.PowerManager
 import android.util.Log
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -26,7 +27,6 @@ object ExamAutoSolverCoordinator {
 
     private const val TAG = "ExamAutoSolver"
     private const val MAX_AUTO_QUESTIONS = 200
-    private const val CAPTURE_HIDE_DELAY_MS = 120L
     private const val PAGE_CHANGE_TIMEOUT_MS = 3500L
     private const val PAGE_CHANGE_POLL_MS = 250L
     private const val PAGE_CHANGE_SETTLE_MS = 750L
@@ -114,6 +114,49 @@ object ExamAutoSolverCoordinator {
     @Volatile
     private var pendingQuestionType: String = ""
 
+    @Volatile
+    private var activeBatchJobId: String = ""
+
+    private val wakeLockGuard = Any()
+    @Volatile
+    private var screenWakeLock: PowerManager.WakeLock? = null
+
+    @Suppress("DEPRECATION")
+    private fun acquireScreenWakeLock(context: Context) {
+        synchronized(wakeLockGuard) {
+            releaseScreenWakeLockLocked()
+            runCatching {
+                val pm = context.applicationContext.getSystemService(Context.POWER_SERVICE) as? PowerManager
+                    ?: return
+                val wl = pm.newWakeLock(
+                    PowerManager.SCREEN_BRIGHT_WAKE_LOCK or PowerManager.ON_AFTER_RELEASE,
+                    "XxtExamPlugin:AutoSolveKeepScreenOn",
+                )
+                wl.setReferenceCounted(false)
+                wl.acquire(10 * 60 * 1000L) // Safety 10-min auto-release ceiling
+                screenWakeLock = wl
+                Log.d(TAG, "Acquired temporary screen-on wake lock for full-auto run")
+            }.onFailure { err ->
+                Log.w(TAG, "Failed to acquire screen wake lock: ${err.message}")
+            }
+        }
+    }
+
+    private fun releaseScreenWakeLock() {
+        synchronized(wakeLockGuard) {
+            releaseScreenWakeLockLocked()
+        }
+    }
+
+    private fun releaseScreenWakeLockLocked() {
+        val wl = screenWakeLock ?: return
+        screenWakeLock = null
+        runCatching {
+            if (wl.isHeld) wl.release()
+            Log.d(TAG, "Released screen-on wake lock")
+        }
+    }
+
     fun startSingle(context: Context) {
         startInternal(context.applicationContext, autoMode = false)
     }
@@ -156,20 +199,31 @@ object ExamAutoSolverCoordinator {
             var solvedCount = snapshotState.solvedCount
             var finalStatus = "已填入本题答案"
             var finalError = ""
-
-            clearPendingActions()
-            publishState(
-                appContext,
-                snapshotState.copy(
-                    running = true,
-                    autoMode = false,
-                    statusText = "正在填入本题答案...",
-                    errorText = "",
-                    canApplyPendingActions = false,
-                ),
-            )
+            var keepPendingOnFailure = false
 
             try {
+                // Collapse the Live Update card / notification shade BEFORE posting the running
+                // notification update; otherwise an active HeadsUpManager snooze (from a prior
+                // manual swipe-up) causes the update to trigger an async HEADS_UP_DISAPPEAR
+                // animation that races with Stage 2A's chip tap and re-opens the card.
+                val shadeCleared = service.dismissNotificationShadeAndWait()
+                if (!shadeCleared) {
+                    keepPendingOnFailure = true
+                    finalStatus = "未能自动收起通知栏"
+                    finalError = "请手动收起通知栏后再试"
+                    return@launch
+                }
+                publishState(
+                    appContext,
+                    snapshotState.copy(
+                        running = true,
+                        autoMode = false,
+                        statusText = "正在填入本题答案...",
+                        errorText = "",
+                        canApplyPendingActions = false,
+                    ),
+                )
+                clearPendingActions()
                 val execResult = executeActions(service, actions, nodes)
                 if (execResult.ranFillAction) {
                     service.dismissSoftKeyboardIfVisible()
@@ -188,18 +242,16 @@ object ExamAutoSolverCoordinator {
                 finalStatus = "填入异常"
                 finalError = t.message ?: t.javaClass.simpleName
             } finally {
+                releaseScreenWakeLock()
                 withContext(NonCancellable) {
                     ExamAccessibilityService.instance?.setSoftKeyboardHidden(false)
-                    withContext(Dispatchers.Main.immediate) {
-                        ExamOverlayController.setTemporarilyHidden(false)
-                    }
                     val doneState = _state.value.copy(
                         running = false,
                         autoMode = false,
                         statusText = finalStatus,
                         solvedCount = solvedCount,
                         errorText = finalError,
-                        canApplyPendingActions = false,
+                        canApplyPendingActions = keepPendingOnFailure,
                     )
                     publishState(appContext, doneState)
                 }
@@ -208,10 +260,18 @@ object ExamAutoSolverCoordinator {
         }
     }
 
-    fun stop() {
+    fun stop(context: Context? = null) {
+        val jobToCancel = activeBatchJobId
+        activeBatchJobId = ""
         activeJob?.cancel()
         activeJob = null
+        releaseScreenWakeLock()
         ExamAccessibilityService.instance?.setSoftKeyboardHidden(false)
+        if (jobToCancel.isNotBlank() && context != null) {
+            scope.launch {
+                ExamBackendClient.cancelBatchSolve(context.applicationContext, jobToCancel)
+            }
+        }
         val current = _state.value
         if (current.running) {
             val stopped = current.copy(
@@ -220,10 +280,17 @@ object ExamAutoSolverCoordinator {
                 statusText = "已停止",
             )
             _state.value = stopped
-            scope.launch(Dispatchers.Main.immediate) {
-                ExamOverlayController.updateState(stopped)
-            }
         }
+    }
+
+    fun resetSessionState() {
+        activeBatchJobId = ""
+        activeJob?.cancel()
+        activeJob = null
+        releaseScreenWakeLock()
+        clearPendingActions()
+        ExamAccessibilityService.instance?.setSoftKeyboardHidden(false)
+        _state.value = SolverUiState()
     }
 
     private fun clearPendingActions() {
@@ -278,6 +345,17 @@ object ExamAutoSolverCoordinator {
 
             try {
                 val modeLabel = if (autoMode) "全自动作答" else "单题识别"
+                // Collapse the Live Update card / notification shade BEFORE updating the notification
+                // to "启动中...", avoiding Android 16 HeadsUpManager snooze auto-dismiss racing with
+                // Stage 2A's status-bar chip toggle tap.
+                val shadeCleared = initialService.dismissNotificationShadeAndWait()
+                if (!currentCoroutineContext().isActive) return@launch
+                if (!shadeCleared) {
+                    finalStatus = "未能自动收起通知栏"
+                    finalError = "请手动收起通知栏后再试"
+                    return@launch
+                }
+
                 publishState(
                     appContext,
                     SolverUiState(
@@ -293,8 +371,44 @@ object ExamAutoSolverCoordinator {
                     ),
                 )
 
-                val maxSteps = if (autoMode) MAX_AUTO_QUESTIONS else 1
-                val modeStr = if (autoMode) "auto" else "single"
+                // Auto mode: Scan entire exam -> Batch AI (reusing main app ai_engine) -> Unified Fill Back.
+                if (autoMode) {
+                    acquireScreenWakeLock(appContext)
+                    val batchRes = ExamBatchAutoSolver.runFullExamBatch(
+                        appContext = appContext,
+                        service = initialService,
+                        onStatus = { msg, doneCnt, needAttention ->
+                            solvedCount = doneCnt
+                            publishState(
+                                appContext,
+                                _state.value.copy(
+                                    running = true,
+                                    autoMode = true,
+                                    statusText = msg,
+                                    solvedCount = doneCnt,
+                                    errorText = "",
+                                    canApplyPendingActions = false,
+                                    manualRequired = needAttention,
+                                ),
+                            )
+                        },
+                        onJobStarted = { jid ->
+                            activeBatchJobId = jid
+                        },
+                    )
+                    activeBatchJobId = ""
+                    solvedCount = batchRes.solvedCount
+                    lastSummary = batchRes.summary
+                    lastExplanation = batchRes.explanation
+                    finalStatus = batchRes.statusText
+                    finalError = batchRes.errorText
+                    finalCanApply = false
+                    finalManualRequired = false
+                    return@launch
+                }
+
+                val maxSteps = 1
+                val modeStr = "single"
 
                 for (step in 1..maxSteps) {
                     if (!currentCoroutineContext().isActive) break
@@ -365,36 +479,31 @@ object ExamAutoSolverCoordinator {
                     val nodeMap = nodes.associateBy { it.id }
 
                     val isNonQuestion = resp.questionType.contains("非答题")
-                    val manualRequired = resp.manualRequired ||
-                        (resp.questionType.isNotBlank() && !isNonQuestion && !isAutoFillableQuestionType(resp.questionType))
+                    val safePending = resp.actions.filter { action ->
+                        val target = nodeMap[action.nodeId]
+                        target == null || !isForbiddenSubmitNode(target)
+                    }
+                    val manualRequired = resp.manualRequired && safePending.isEmpty() && !isNonQuestion
 
                     if (!autoMode) {
-                        // Single-question mode: NEVER auto-execute actions; display explanation + optional 1-tap apply.
-                        val safePending = if (manualRequired) {
-                            emptyList()
-                        } else {
-                            resp.actions.filter { action ->
-                                val target = nodeMap[action.nodeId]
-                                target == null || !isForbiddenSubmitNode(target)
-                            }
-                        }
-
+                        // Single-question mode: NEVER auto-execute actions; display explanation + optional 1-tap apply
+                        // (including subjective/calculation questions whenever AI returned valid fill actions).
                         lastExplanation = resp.explanation.trim().ifBlank { resp.summary.trim() }
                         lastSummary = resp.summary.ifBlank {
                             if (resp.questionType.isNotBlank()) resp.questionType else "识别完成"
                         }
                         finalManualRequired = manualRequired
-                        if (!manualRequired && safePending.isNotEmpty()) {
+                        if (safePending.isNotEmpty()) {
                             pendingActions = safePending
                             pendingNodes = nodes
                             pendingQuestionType = resp.questionType
                             finalCanApply = true
-                            finalStatus = "识别完成（可点下方「一键填入本题」）"
+                            finalStatus = "识别完成（可点「填入」）"
                         } else {
                             clearPendingActions()
                             finalCanApply = false
                             finalStatus = if (manualRequired) {
-                                "${resp.questionType.ifBlank { "计算/主观题" }}：仅展示解析（不自动填）"
+                                "${resp.questionType.ifBlank { "本题" }}：仅展示解析"
                             } else {
                                 resp.summary.ifBlank { "识别完成" }
                             }
@@ -521,11 +630,9 @@ object ExamAutoSolverCoordinator {
                 finalStatus = "运行异常"
                 finalError = t.message ?: t.javaClass.simpleName
             } finally {
+                releaseScreenWakeLock()
                 withContext(NonCancellable) {
                     ExamAccessibilityService.instance?.setSoftKeyboardHidden(false)
-                    withContext(Dispatchers.Main.immediate) {
-                        ExamOverlayController.setTemporarilyHidden(false)
-                    }
                     val doneState = SolverUiState(
                         running = false,
                         autoMode = false,
@@ -538,15 +645,6 @@ object ExamAutoSolverCoordinator {
                         manualRequired = finalManualRequired,
                     )
                     publishState(appContext, doneState)
-                    if (shouldExpandExplanation) {
-                        withContext(Dispatchers.Main.immediate) {
-                            if (!autoMode) {
-                                ExamOverlayController.notifySingleResultReady()
-                            } else {
-                                ExamOverlayController.expandForExplanation()
-                            }
-                        }
-                    }
                 }
                 activeJob = null
             }
@@ -605,7 +703,16 @@ object ExamAutoSolverCoordinator {
                         break
                     }
                     ranFillAction = true
-                    if (service.fillNodeById(action.nodeId, action.text)) {
+                    val cleanFillText = ExamReadableTextFormatter.toReadablePlainText(action.text)
+                        .ifBlank { action.text }
+                    if (service.fillEditableAtBounds(
+                            targetNode.left,
+                            targetNode.top,
+                            targetNode.right,
+                            targetNode.bottom,
+                            cleanFillText,
+                        )
+                    ) {
                         executedCount++
                     }
                 }
@@ -634,32 +741,22 @@ object ExamAutoSolverCoordinator {
             return null
         }
 
-        withContext(Dispatchers.Main.immediate) {
-            ExamOverlayController.setTemporarilyHidden(true)
+        if (canUseA11yShot) {
+            val a11yBmp = service.takeScreenshotBitmap()
+            if (a11yBmp != null) {
+                ExamScreenCaptureHolder.lastGeometry = null
+                Log.i(TAG, "Captured frame via AccessibilityService.takeScreenshot (${a11yBmp.width}x${a11yBmp.height})")
+                return a11yBmp
+            }
         }
-        return try {
-            delay(CAPTURE_HIDE_DELAY_MS)
-            if (canUseA11yShot) {
-                val a11yBmp = service.takeScreenshotBitmap()
-                if (a11yBmp != null) {
-                    ExamScreenCaptureHolder.lastGeometry = null
-                    Log.i(TAG, "Captured frame via AccessibilityService.takeScreenshot (${a11yBmp.width}x${a11yBmp.height})")
-                    return a11yBmp
-                }
+        return if (ExamScreenCaptureHolder.isReady()) {
+            val mpBmp = ExamScreenCaptureHolder.captureFrame()
+            if (mpBmp != null) {
+                Log.i(TAG, "Captured frame via MediaProjection fallback (${mpBmp.width}x${mpBmp.height})")
             }
-            if (ExamScreenCaptureHolder.isReady()) {
-                val mpBmp = ExamScreenCaptureHolder.captureFrame()
-                if (mpBmp != null) {
-                    Log.i(TAG, "Captured frame via MediaProjection fallback (${mpBmp.width}x${mpBmp.height})")
-                }
-                mpBmp
-            } else {
-                null
-            }
-        } finally {
-            withContext(Dispatchers.Main.immediate + NonCancellable) {
-                ExamOverlayController.setTemporarilyHidden(false)
-            }
+            mpBmp
+        } else {
+            null
         }
     }
 
@@ -863,44 +960,62 @@ object ExamAutoSolverCoordinator {
             }
         }
 
-        val yRef = rowNode ?: letterNode ?: targetNode
+        val yRef = letterNode ?: rowNode ?: targetNode
         val safeY = ((yRef.top + yRef.bottom) / 2f).coerceAtLeast(1f)
 
-        val safeX: Float
+        // Find any image node sitting on the same option row so safeX NEVER crosses into it.
+        val rowBoundsRef = rowNode ?: targetNode
+        val rowImageLeft = allNodes
+            .filter { cand ->
+                verticalOverlapRatio(rowBoundsRef, cand) > 0.35f &&
+                    (cand.className.endsWith(".Image") ||
+                        cand.className.endsWith(".ImageView") ||
+                        (cand.clickable && cand.contentDesc.length >= 24 && cand.left > (letterNode?.right ?: rowBoundsRef.left)))
+            }
+            .minOfOrNull { it.left }
+
+        val leftFloor = when {
+            rowNode != null -> max(22f, rowNode.left + 12f)
+            letterNode != null -> max(22f, letterNode.left - 16f)
+            else -> 22f
+        }
+        val imageSafeCeiling = if (rowImageLeft != null && rowImageLeft > leftFloor + 16f) {
+            rowImageLeft - 18f
+        } else if (isImageNode && targetNode.left > leftFloor + 16f) {
+            targetNode.left - 18f
+        } else {
+            Float.MAX_VALUE
+        }
+
+        val rawSafeX: Float
         val retryX: Float
         when {
-            rowNode != null && letterNode != null && rowNode.left < letterNode.left -> {
-                val midX = (rowNode.left + letterNode.left) / 2f
-                safeX = max(rowNode.left + 12f, min(midX, letterNode.left - 16f))
-                retryX = max(22f, rowNode.left + 10f)
+            letterNode != null && letterNode.right > letterNode.left -> {
+                rawSafeX = (letterNode.left + letterNode.right) / 2f
+                retryX = max(22f, (rowNode?.left ?: (letterNode.left - 24)) + 16f)
             }
 
             rowNode != null && (rowNode.right - rowNode.left) > 350 -> {
                 val widthF = (rowNode.right - rowNode.left).toFloat()
-                safeX = rowNode.left + min(24f, widthF * 0.05f)
-                retryX = max(22f, rowNode.left + 10f)
+                rawSafeX = rowNode.left + min(44f, widthF * 0.06f)
+                retryX = max(22f, rowNode.left + 16f)
             }
 
             (targetNode.right - targetNode.left) > 350 && !isImageNode -> {
                 val widthF = (targetNode.right - targetNode.left).toFloat()
-                safeX = targetNode.left + min(24f, widthF * 0.05f)
-                retryX = max(22f, targetNode.left + 10f)
-            }
-
-            letterNode != null -> {
-                safeX = max(20f, letterNode.left - 12f)
-                retryX = max(22f, min(safeX - 6f, letterNode.left - 18f))
+                rawSafeX = targetNode.left + min(44f, widthF * 0.06f)
+                retryX = max(22f, targetNode.left + 16f)
             }
 
             else -> {
-                // Fallback for image node with no detected letter/row: click far-left margin of that row.
                 val fallbackMargin = if (screenWidth > 0) min(42f, screenWidth * 0.04f) else 28f
-                safeX = max(22f, min(targetNode.left - 16f, fallbackMargin))
+                rawSafeX = max(22f, min(targetNode.left - 16f, fallbackMargin))
                 retryX = 22f
             }
         }
+        val safeX = min(rawSafeX, imageSafeCeiling).coerceAtLeast(leftFloor)
 
-        return SafeOptionClickPlan(safeX = safeX, safeY = safeY, retryX = retryX)
+        return SafeOptionClickPlan(safeX = safeX, safeY = safeY, retryX = min(retryX, imageSafeCeiling).coerceAtLeast(22f))
     }
 
     private suspend fun clickOptionSafely(
@@ -921,23 +1036,63 @@ object ExamAutoSolverCoordinator {
         delay(OPTION_PREVIEW_CHECK_DELAY_MS)
 
         val afterNodes = service.snapshotVisibleNodes()
-        if (!isImagePreviewOpened(beforeNodes, afterNodes)) {
+        val isWebLightbox = isWebViewImageLightboxOpen(afterNodes, screenWidth, screenHeight)
+        if (!isWebLightbox && !isImagePreviewOpened(beforeNodes, afterNodes)) {
             return clicked
         }
 
-        Log.w(TAG, "Image preview detected after option click; dismissing and retrying far-left margin")
-        service.dismissOverlayBack()
-        delay(380L)
-
-        val recoveredNodes = service.snapshotVisibleNodes()
-        if (hasExamAnchors(beforeNodes) && !hasExamAnchors(recoveredNodes)) {
-            service.clickPoint(screenWidth / 2f, screenHeight / 2f)
-            delay(300L)
+        if (isWebLightbox) {
+            Log.w(TAG, "WebView image lightbox detected after option click; closing via backdrop tap")
+            val backdropY = (screenHeight * 0.22f).coerceIn(280f, 560f)
+            service.clickPoint(screenWidth / 2f, backdropY)
+            delay(340L)
+            if (isWebViewImageLightboxOpen(service.snapshotVisibleNodes(), screenWidth, screenHeight)) {
+                service.clickPoint(screenWidth / 2f, screenHeight / 2f)
+                delay(300L)
+            }
+        } else {
+            Log.w(TAG, "Native image preview detected after option click; dismissing via BACK")
+            service.dismissOverlayBack()
+            delay(380L)
+            val recoveredNodes = service.snapshotVisibleNodes()
+            if (hasExamAnchors(beforeNodes) && !hasExamAnchors(recoveredNodes)) {
+                service.clickPoint(screenWidth / 2f, screenHeight / 2f)
+                delay(300L)
+            }
         }
 
         val retryClicked = service.clickPoint(plan.retryX, plan.safeY)
         delay(OPTION_PREVIEW_CHECK_DELAY_MS)
+        if (isWebViewImageLightboxOpen(service.snapshotVisibleNodes(), screenWidth, screenHeight)) {
+            service.clickPoint(screenWidth / 2f, (screenHeight * 0.22f).coerceIn(280f, 560f))
+            delay(260L)
+        }
         return retryClicked || clicked
+    }
+
+    private fun isWebViewImageLightboxOpen(
+        nodes: List<UiNodeInfo>,
+        screenWidth: Int,
+        screenHeight: Int,
+    ): Boolean {
+        if (nodes.isEmpty() || screenWidth <= 0 || screenHeight <= 0) return false
+        val hasTextModal = nodes.any {
+            it.text.contains("离开考试提示") || it.text.contains("仍有小题未作答")
+        }
+        if (hasTextModal) return false
+        val hasFullscreenDialog = nodes.any { n ->
+            (n.className.endsWith(".AlertDialog") || n.className.endsWith(".Dialog")) &&
+                (n.right - n.left) >= (screenWidth * 0.85f).toInt() &&
+                (n.bottom - n.top) >= (screenHeight * 0.60f).toInt()
+        }
+        if (!hasFullscreenDialog) return false
+        val hasBottomCounter = nodes.any { n ->
+            n.top >= (screenHeight * 0.72f).toInt() && Regex("^\\d+/\\d+$").matches(n.text.trim())
+        }
+        return hasBottomCounter || nodes.any { n ->
+            (n.className.endsWith(".Image") || n.className.endsWith(".ImageView")) &&
+                (n.right - n.left) >= (screenWidth * 0.78f).toInt()
+        }
     }
 
     private fun verticalOverlapRatio(a: UiNodeInfo, b: UiNodeInfo): Float {
@@ -1017,9 +1172,6 @@ object ExamAutoSolverCoordinator {
 
     private fun publishState(appContext: Context, newState: SolverUiState) {
         _state.value = newState
-        scope.launch(Dispatchers.Main.immediate) {
-            ExamOverlayController.updateState(newState)
-        }
         scope.launch(Dispatchers.IO) {
             runCatching {
                 ExamBackendClient.postTelemetry(appContext, newState)

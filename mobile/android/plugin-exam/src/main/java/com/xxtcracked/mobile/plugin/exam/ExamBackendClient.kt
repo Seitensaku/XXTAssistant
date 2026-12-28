@@ -16,10 +16,15 @@ object ExamBackendClient {
 
     private val BRIDGE_URI: Uri = Uri.parse("content://com.XxtAssistant.mobile.exam.bridge")
     private const val PATH_SOLVE = "/api/exam_overlay/solve"
+    private const val PATH_SOLVE_BATCH_START = "/api/exam_overlay/solve_batch_start"
+    private const val PATH_SOLVE_BATCH_STATUS = "/api/exam_overlay/solve_batch_status"
+    private const val PATH_SOLVE_BATCH_CANCEL = "/api/exam_overlay/solve_batch_cancel"
     private const val PATH_TELEMETRY = "/api/exam_overlay/telemetry"
     private const val PATH_AI_STATUS = "/api/exam_overlay/ai_status"
     private const val CONNECT_TIMEOUT_MS = 5_000
     private const val SOLVE_READ_TIMEOUT_MS = 260_000
+    private const val BATCH_START_READ_TIMEOUT_MS = 30_000
+    private const val BATCH_POLL_READ_TIMEOUT_MS = 15_000
     private const val TELEMETRY_READ_TIMEOUT_MS = 5_000
     private const val AI_STATUS_READ_TIMEOUT_MS = 20_000
 
@@ -175,6 +180,164 @@ object ExamBackendClient {
                     error = err.message?.takeIf { it.isNotBlank() } ?: "连接主程序后端失败",
                 )
             },
+        )
+    }
+
+    suspend fun startBatchSolve(
+        context: Context,
+        questions: List<ScannedExamQuestion>,
+    ): BatchStartResponse = withContext(Dispatchers.IO) {
+        val appContext = context.applicationContext
+        val arr = JSONArray()
+        for (q in questions) {
+            arr.put(
+                JSONObject().apply {
+                    put("id", q.id)
+                    put("type", q.type)
+                    put("text", q.text)
+                    val imgs = q.imagesB64.filter { it.isNotBlank() }.ifEmpty {
+                        if (q.imageB64.isNotBlank()) listOf(q.imageB64) else emptyList()
+                    }
+                    if (imgs.isNotEmpty()) {
+                        put("image_b64", imgs.first())
+                        if (imgs.size > 1) {
+                            val imgArr = JSONArray()
+                            for (b in imgs.take(3)) imgArr.put(b)
+                            put("images_b64", imgArr)
+                        }
+                    }
+                    if (q.hasFontSecret) {
+                        put("hasFontSecret", true)
+                    }
+                },
+            )
+        }
+        val payload = JSONObject().apply {
+            put("questions", arr)
+        }.toString()
+
+        val result = postWithAutoRehandshake(
+            context = appContext,
+            path = PATH_SOLVE_BATCH_START,
+            jsonBody = payload,
+            readTimeoutMs = BATCH_START_READ_TIMEOUT_MS,
+        )
+        return@withContext result.fold(
+            onSuccess = { resp -> parseBatchStartResponse(resp.statusCode, resp.body) },
+            onFailure = { err ->
+                BatchStartResponse(
+                    ok = false,
+                    error = err.message?.takeIf { it.isNotBlank() } ?: "启动批量作答失败",
+                )
+            },
+        )
+    }
+
+    suspend fun pollBatchSolveStatus(
+        context: Context,
+        jobId: String,
+    ): BatchStatusResponse = withContext(Dispatchers.IO) {
+        val encoded = Uri.encode(jobId)
+        val result = getWithAutoRehandshake(
+            context = context.applicationContext,
+            path = "$PATH_SOLVE_BATCH_STATUS?job_id=$encoded",
+            readTimeoutMs = BATCH_POLL_READ_TIMEOUT_MS,
+        )
+        return@withContext result.fold(
+            onSuccess = { resp -> parseBatchStatusResponse(resp.statusCode, resp.body) },
+            onFailure = { err ->
+                BatchStatusResponse(
+                    ok = false,
+                    jobId = jobId,
+                    status = "error",
+                    error = err.message?.takeIf { it.isNotBlank() } ?: "查询批量作答进度失败",
+                )
+            },
+        )
+    }
+
+    suspend fun cancelBatchSolve(context: Context, jobId: String) {
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val payload = JSONObject().apply {
+                    put("job_id", jobId)
+                }.toString()
+                postWithAutoRehandshake(
+                    context = context.applicationContext,
+                    path = PATH_SOLVE_BATCH_CANCEL,
+                    jsonBody = payload,
+                    readTimeoutMs = TELEMETRY_READ_TIMEOUT_MS,
+                )
+            }
+        }
+    }
+
+    private fun parseBatchStartResponse(statusCode: Int, rawBody: String): BatchStartResponse {
+        val obj = runCatching { JSONObject(rawBody) }.getOrNull()
+            ?: return BatchStartResponse(ok = false, error = "后端返回非 JSON 响应 (HTTP $statusCode)")
+        val ok = obj.optBoolean("ok", false)
+        if (!ok) {
+            return BatchStartResponse(
+                ok = false,
+                error = obj.optString("error", "启动批量作答失败 (HTTP $statusCode)").ifBlank { "启动批量作答失败" },
+            )
+        }
+        return BatchStartResponse(
+            ok = true,
+            jobId = obj.optString("job_id", ""),
+            totalQuestions = obj.optInt("total_questions", 0),
+            totalBatches = obj.optInt("total_batches", 1),
+            statusText = obj.optString("status_text", ""),
+        )
+    }
+
+    private fun parseBatchStatusResponse(statusCode: Int, rawBody: String): BatchStatusResponse {
+        val obj = runCatching { JSONObject(rawBody) }.getOrNull()
+            ?: return BatchStatusResponse(ok = false, status = "error", error = "后端返回非 JSON 响应 (HTTP $statusCode)")
+        val ok = obj.optBoolean("ok", false)
+        if (!ok) {
+            return BatchStatusResponse(
+                ok = false,
+                status = "error",
+                error = obj.optString("error", "查询进度失败 (HTTP $statusCode)").ifBlank { "查询进度失败" },
+            )
+        }
+        val answersMap = LinkedHashMap<String, List<String>>()
+        val ansObj = obj.optJSONObject("answers")
+        if (ansObj != null) {
+            val keys = ansObj.keys()
+            while (keys.hasNext()) {
+                val k = keys.next()
+                val rawVal = ansObj.opt(k)
+                val list = mutableListOf<String>()
+                when (rawVal) {
+                    is JSONArray -> {
+                        for (i in 0 until rawVal.length()) {
+                            val s = rawVal.optString(i, "").trim()
+                            if (s.isNotEmpty()) list.add(s)
+                        }
+                    }
+                    else -> {
+                        val s = rawVal?.toString()?.trim().orEmpty()
+                        if (s.isNotEmpty()) list.add(s)
+                    }
+                }
+                if (list.isNotEmpty()) {
+                    answersMap[k] = list
+                }
+            }
+        }
+        return BatchStatusResponse(
+            ok = true,
+            jobId = obj.optString("job_id", ""),
+            status = obj.optString("status", ""),
+            totalQuestions = obj.optInt("total_questions", 0),
+            totalBatches = obj.optInt("total_batches", 1),
+            doneBatches = obj.optInt("done_batches", 0),
+            answeredCount = obj.optInt("answered_count", answersMap.size),
+            statusText = obj.optString("status_text", ""),
+            answers = answersMap,
+            error = obj.optString("error", ""),
         )
     }
 

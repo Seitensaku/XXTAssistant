@@ -19,6 +19,9 @@ import android.os.Build
 import android.os.Bundle
 import android.os.PowerManager
 import android.provider.Settings
+import android.text.SpannableStringBuilder
+import android.text.Spanned
+import android.text.style.StyleSpan
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.View
@@ -43,12 +46,12 @@ import kotlinx.coroutines.launch
 class ExamSetupActivity : Activity() {
 
     companion object {
-        private const val REQ_OVERLAY = 1001
         private const val REQ_MEDIA_PROJECTION = 1002
-        private const val REQ_POST_NOTIFICATIONS = 1003
+        private const val REQ_POST_NOTIFICATIONS_CAPTURE = 1003
+        private const val REQ_POST_NOTIFICATIONS_LIVE = 1004
         private const val CHAOXING_PKG = "com.chaoxing.mobile"
         private const val PREFS_SETUP = "exam_setup_prefs"
-        private const val KEY_HAS_LAUNCHED_ONCE = "has_launched_overlay_once"
+        private const val KEY_HAS_LAUNCHED_ONCE = "has_launched_live_once"
         private val HOST_PACKAGES = listOf("com.XxtAssistant.mobile")
     }
 
@@ -92,6 +95,9 @@ class ExamSetupActivity : Activity() {
 
     private lateinit var step1Badge: TextView
     private lateinit var step1Btn: TextView
+    private var step1WarnBox: LinearLayout? = null
+    private var step1WarnText: TextView? = null
+    private var step1GuideText: TextView? = null
 
     private lateinit var step2Badge: TextView
     private lateinit var step2Btn: TextView
@@ -99,12 +105,11 @@ class ExamSetupActivity : Activity() {
     private lateinit var step3BatteryBadge: TextView
     private lateinit var step3BatteryBtn: TextView
 
-    private lateinit var step3Badge: TextView
-    private lateinit var step3Btn: TextView
-    private var step3AutoReadyPill: TextView? = null
+    private lateinit var step5CaptureBadge: TextView
+    private lateinit var step5CaptureBtn: TextView
 
     private lateinit var launchBtn: TextView
-    private lateinit var overlayOnlyBtn: TextView
+    private lateinit var liveOnlyBtn: TextView
 
     private var warnBox: LinearLayout? = null
     private var warnHeaderTitleView: TextView? = null
@@ -115,15 +120,7 @@ class ExamSetupActivity : Activity() {
     private var warnAnimator: ValueAnimator? = null
     private var pendingA11yReturnCheck = false
 
-    private var colorPreviewView: NativeColorPickerDialog.BubblePreviewView? = null
-    private var ringColorRow: LinearLayout? = null
-    private var ringColorSwatch: View? = null
-    private var ringColorHexText: TextView? = null
-    private var ringColorActionText: TextView? = null
-    private var checkColorRow: LinearLayout? = null
-    private var checkColorSwatch: View? = null
-    private var checkColorHexText: TextView? = null
-    private var checkColorActionText: TextView? = null
+    private val densityButtons = LinkedHashMap<ExamLiveUpdatePrefs.DensityPreset, TextView>()
 
     private val themedCards = mutableListOf<LinearLayout>()
     private val themedTitles = mutableListOf<TextView>()
@@ -135,7 +132,8 @@ class ExamSetupActivity : Activity() {
     private var currentPalette: SetupPalette = buildPalette(
         ExamBackendClient.HostThemeSpec(mode = "light"),
     )
-    private var lastOverlayOk = false
+    private var lastNotifBasicOk = false
+    private var lastLivePromotedOk = false
     private var lastA11yOk = false
     private var lastA11ySystemOnly = false
     private var lastHostBatteryOk = false
@@ -163,8 +161,7 @@ class ExamSetupActivity : Activity() {
     override fun onResume() {
         super.onResume()
         refreshPermissionStates()
-        refreshColorCardUi()
-        ExamOverlayController.refreshAppearanceColors(this)
+        refreshDensityCardUi()
         val shouldCheckReturn = pendingA11yReturnCheck
         if (shouldCheckReturn) {
             pendingA11yReturnCheck = false
@@ -178,11 +175,7 @@ class ExamSetupActivity : Activity() {
                 }
             }
         } else if (shouldCheckReturn) {
-            if (!lastA11yOk) {
-                setWarnExpanded(true, animate = true)
-            } else {
-                setWarnExpanded(false, animate = true)
-            }
+            setWarnExpanded(!lastA11yOk, animate = true)
         }
         refreshHostBridgeAndTheme()
     }
@@ -190,6 +183,7 @@ class ExamSetupActivity : Activity() {
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
         applyThemeSpec(ExamBackendClient.resolveCachedOrSystemThemeSpec(this))
+        refreshDensityCardUi()
         refreshHostBridgeAndTheme()
     }
 
@@ -222,8 +216,6 @@ class ExamSetupActivity : Activity() {
                 Toast.makeText(this, "未授予屏幕截图权限，将回退到纯节点识别模式", Toast.LENGTH_SHORT).show()
             }
             refreshPermissionStates()
-        } else if (requestCode == REQ_OVERLAY) {
-            refreshPermissionStates()
         }
     }
 
@@ -233,13 +225,23 @@ class ExamSetupActivity : Activity() {
         grantResults: IntArray,
     ) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
-        if (requestCode == REQ_POST_NOTIFICATIONS) {
-            requestMediaProjection()
+        when (requestCode) {
+            REQ_POST_NOTIFICATIONS_CAPTURE -> requestMediaProjection()
+            REQ_POST_NOTIFICATIONS_LIVE -> {
+                refreshPermissionStates()
+                if (ExamLiveUpdateBrandHelper.isNativeLiveUpdateSupported(this) &&
+                    !ExamLiveUpdateBrandHelper.canPostPromotedNotifications(this)
+                ) {
+                    ExamLiveUpdateBrandHelper.openNotificationSettings(this)
+                }
+            }
         }
     }
 
     private fun buildContentView(): View {
         val isApi30Plus = Build.VERSION.SDK_INT >= Build.VERSION_CODES.R
+        val brandInfo = ExamLiveUpdateBrandHelper.detectBrandInfo(this)
+
         val scroll = ScrollView(this).apply {
             isFillViewport = true
         }
@@ -265,11 +267,7 @@ class ExamSetupActivity : Activity() {
         root.addView(headerTitleView)
 
         headerSubtitleView = TextView(this).apply {
-            text = if (isApi30Plus) {
-                "三步完成配置后即可在学习通答题页呼出悬浮 AI 助手（与主程序权限完全隔离，绝不自动点击交卷）"
-            } else {
-                "四步完成配置后即可在学习通答题页呼出悬浮 AI 助手（与主程序权限完全隔离，绝不自动点击交卷）"
-            }
+            text = "通过系统实时窗识题与填入，不自动交卷"
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
             setLineSpacing(dpF(2), 1.12f)
         }
@@ -307,9 +305,9 @@ class ExamSetupActivity : Activity() {
             )
 
             aiEngineSummaryText = TextView(this@ExamSetupActivity).apply {
-                text = "AI 引擎：检测中..."
+                text = "AI 引擎：检测中...\n思考深度：检测中..."
                 setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
-                setLineSpacing(dpF(2), 1.1f)
+                setLineSpacing(dpF(2), 1.15f)
             }
             addView(aiEngineSummaryText)
 
@@ -323,25 +321,53 @@ class ExamSetupActivity : Activity() {
         bridgeCardView = bridgeCard
         root.addView(bridgeCard, lpMarginTop(14))
 
-        // Step 1: Overlay
+        // Step 1: Notification & Android 16+ Live Updates permission
         val step1Card = makeStepCard(
             stepNum = "1",
-            title = "悬浮窗权限",
-            desc = "用于在学习通界面上方显示轻量悬浮球与单题/全自动控制栏，且绝不抢占答题输入框焦点。",
-            btnText = "前往开启悬浮窗",
-            onClick = { openOverlaySettings() },
+            title = "通知与实时窗权限",
+            desc = "用于在顶部胶囊和实时窗中显示识题结果与操作按钮。",
+            btnText = "去开启",
+            onClick = { onRequestLiveUpdatePermission() },
         ) { badge, btn ->
             step1Badge = badge
             step1Btn = btn
+        }
+        val s1WarnBox = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(12), dp(9), dp(12), dp(9))
+            background = GradientDrawable().apply {
+                cornerRadius = dpF(12)
+            }
+        }
+        val s1WarnTv = TextView(this).apply {
+            text = "⚠ 切勿上滑收起实时窗！\n收起卡片请再点一次顶部胶囊，上滑会触发系统冷却，60 秒内无法常驻。"
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
+            typeface = Typeface.DEFAULT_BOLD
+            setLineSpacing(dpF(2), 1.15f)
+        }
+        s1WarnBox.addView(s1WarnTv)
+        step1WarnBox = s1WarnBox
+        step1WarnText = s1WarnTv
+        step1Card.addView(s1WarnBox, lpMarginTop(10))
+
+        if (brandInfo.brandKey in setOf("samsung", "honor", "oppo", "xiaomi", "vivo")) {
+            val guideTv = TextView(this).apply {
+                text = brandInfo.shortHint
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
+                setLineSpacing(dpF(2), 1.14f)
+            }
+            themedDescs.add(guideTv)
+            step1GuideText = guideTv
+            step1Card.addView(guideTv, lpMarginTop(8))
         }
         root.addView(step1Card, lpMarginTop(12))
 
         // Step 2: Accessibility + Android 13+ Restricted Settings Hint
         val step2Card = makeStepCard(
             stepNum = "2",
-            title = "无障碍服务权限",
-            desc = "用于读取学习通题目节点并模拟自然点击与填词操作，内置交卷按钮硬拦截保护。",
-            btnText = "前往开启无障碍",
+            title = "无障碍权限",
+            desc = "用于读取当前题目并代点选项。",
+            btnText = "去开启",
             onClick = { openAccessibilitySettings() },
         ) { badge, btn ->
             step2Badge = badge
@@ -365,7 +391,7 @@ class ExamSetupActivity : Activity() {
                 gravity = Gravity.CENTER_VERTICAL
             }
             val wTitle = TextView(this@ExamSetupActivity).apply {
-                text = "受限提示"
+                text = "开关灰显无法开启？"
                 setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
                 typeface = Typeface.DEFAULT_BOLD
             }
@@ -385,19 +411,17 @@ class ExamSetupActivity : Activity() {
                 visibility = View.GONE
             }
             val wTv = TextView(this@ExamSetupActivity).apply {
-                text = "若无障碍开关灰显或提示受限无法开启，请先点击上方尝试开启一次无障碍，再按机型操作：\n" +
-                    "• 小米系：打开应用信息 → 权限管理 → 右上角「⋮」→ 允许受限制的设置\n" +
-                    "• 荣耀：尝试开启无障碍时，点击上方红色提示 → 解除受限\n" +
-                    "• 三星 / Pixel：打开应用信息 → 右上角「⋮」→ 允许受限制的设置\n" +
-                    "• OPPO系：打开应用信息 → 权限管理 → 右上角「⋮」→ 允许受限制的设置\n" +
-                    "• vivo系：打开应用信息 → 右上角「⋮」→ 允许受限设置"
+                text = buildRestrictedSettingsGuideText()
                 setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
                 setLineSpacing(dpF(2), 1.18f)
             }
             wDetails.addView(wTv)
-            wDetails.addView(makeSecondaryButton("打开应用信息") {
-                openAppDetailsSettings()
-            }, lpMarginTop(8))
+            wDetails.addView(
+                makeSecondaryButton("打开应用信息") {
+                    openAppDetailsSettings()
+                },
+                lpMarginTop(8),
+            )
             wBox.addView(
                 wDetails,
                 LinearLayout.LayoutParams(
@@ -419,9 +443,9 @@ class ExamSetupActivity : Activity() {
         // Step 3: Main app unrestricted battery policy
         val step3BatteryCard = makeStepCard(
             stepNum = "3",
-            title = "主程序电池策略（无限制）",
-            desc = "使用 XXT考试助手 期间，必须将「XXT助手」主程序的电池策略改为「无限制」，否则系统容易杀后台导致识题失败；使用完 XXT考试助手 后可随时改回原电池策略。",
-            btnText = "前往设置主程序电池策略",
+            title = "主程序后台保活",
+            desc = "将「XXT助手」电池设为无限制，防止识题时被杀后台。",
+            btnText = "去设置",
             onClick = { openHostBatterySettings() },
         ) { badge, btn ->
             step3BatteryBadge = badge
@@ -429,28 +453,28 @@ class ExamSetupActivity : Activity() {
         }
         root.addView(step3BatteryCard, lpMarginTop(12))
 
-        // Step 4: Floating bubble color customization
-        val step4ColorCard = makeColorCustomizationCard()
-        root.addView(step4ColorCard, lpMarginTop(12))
+        // Step 4: Live Update pagination density & test preview
+        val step4DensityCard = makeDensitySettingsCard()
+        root.addView(step4DensityCard, lpMarginTop(12))
 
-        // Step 5: MediaProjection fallback (hidden on API 30+ where AccessibilityService.takeScreenshot() is used)
-        val step3Card = makeStepCard(
+        // Step 5: MediaProjection fallback (API < 30 only)
+        val step5CaptureCard = makeStepCard(
             stepNum = "5",
-            title = "屏幕截图授权",
-            desc = "用于在识别时截取当前题目画面并叠加编号框发送给 AI（仅截取画面，不采集任何音频）。",
-            btnText = "授权屏幕截图",
-            onClick = { startStep3Flow() },
+            title = "屏幕截图权限",
+            desc = "用于截取当前题目画面。",
+            btnText = "去授权",
+            onClick = { startCapturePermissionFlow() },
         ) { badge, btn ->
-            step3Badge = badge
-            step3Btn = btn
+            step5CaptureBadge = badge
+            step5CaptureBtn = btn
         }.apply {
             visibility = if (isApi30Plus) View.GONE else View.VISIBLE
         }
-        root.addView(step3Card, lpMarginTop(12))
+        root.addView(step5CaptureCard, lpMarginTop(12))
 
         // Primary Launch Button
         launchBtn = TextView(this).apply {
-            text = "启动悬浮窗并打开学习通"
+            text = "启动实时窗并打开学习通"
             gravity = Gravity.CENTER
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 15.5f)
             typeface = Typeface.DEFAULT_BOLD
@@ -462,8 +486,8 @@ class ExamSetupActivity : Activity() {
         }
         root.addView(launchBtn, lpMarginTop(18))
 
-        overlayOnlyBtn = TextView(this).apply {
-            text = "仅启动悬浮窗（稍后手动切换学习通）"
+        liveOnlyBtn = TextView(this).apply {
+            text = "仅启动实时窗"
             gravity = Gravity.CENTER
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
             typeface = Typeface.DEFAULT_BOLD
@@ -473,7 +497,7 @@ class ExamSetupActivity : Activity() {
             }
             setOnClickListener { onLaunchClicked(openChaoxing = false) }
         }
-        root.addView(overlayOnlyBtn, lpMarginTop(10))
+        root.addView(liveOnlyBtn, lpMarginTop(10))
 
         val hasLaunchedOnce = getSharedPreferences(PREFS_SETUP, MODE_PRIVATE)
             .getBoolean(KEY_HAS_LAUNCHED_ONCE, false)
@@ -481,6 +505,111 @@ class ExamSetupActivity : Activity() {
 
         scroll.addView(root)
         return scroll
+    }
+
+    private fun makeDensitySettingsCard(): LinearLayout {
+        val card = makeCard()
+        val headerRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+
+        val numView = TextView(this).apply {
+            text = "4"
+            gravity = Gravity.CENTER
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
+            typeface = Typeface.DEFAULT_BOLD
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+            }
+        }
+        themedStepNums.add(numView)
+        headerRow.addView(
+            numView,
+            LinearLayout.LayoutParams(dp(24), dp(24)).apply {
+                marginEnd = dp(8)
+            },
+        )
+
+        val titleView = TextView(this).apply {
+            text = "每页显示行数"
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 15.5f)
+            typeface = Typeface.DEFAULT_BOLD
+        }
+        themedTitles.add(titleView)
+        headerRow.addView(titleView, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        card.addView(headerRow)
+
+        val descView = TextView(this).apply {
+            text = "实时窗文字显示不全时可调小一档。"
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
+            setLineSpacing(dpF(2), 1.12f)
+        }
+        themedDescs.add(descView)
+        card.addView(descView, lpMarginTop(6))
+
+        val presetRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        densityButtons.clear()
+        val presets = ExamLiveUpdatePrefs.DensityPreset.entries
+        presets.forEachIndexed { idx, preset ->
+            val btn = TextView(this).apply {
+                text = preset.label
+                gravity = Gravity.CENTER
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
+                typeface = Typeface.DEFAULT_BOLD
+                setPadding(dp(8), dp(9), dp(8), dp(9))
+                background = GradientDrawable().apply {
+                    cornerRadius = dpF(12)
+                }
+                setOnClickListener {
+                    ExamLiveUpdatePrefs.setDensityPreset(this@ExamSetupActivity, preset)
+                    refreshDensityCardUi()
+                    ExamLiveUpdateService.refreshLayoutIfRunning(this@ExamSetupActivity)
+                }
+            }
+            densityButtons[preset] = btn
+            presetRow.addView(
+                btn,
+                LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                    if (idx < presets.lastIndex) marginEnd = dp(8)
+                },
+            )
+        }
+        card.addView(presetRow, lpMarginTop(10))
+
+        val previewBtn = makeSecondaryButton("发送测试实时窗") {
+            if (!ExamLiveUpdateBrandHelper.areBasicNotificationsEnabled(this)) {
+                onRequestLiveUpdatePermission()
+                Toast.makeText(this, "请先允许通知权限", Toast.LENGTH_SHORT).show()
+                return@makeSecondaryButton
+            }
+            ExamLiveUpdateService.postPreview(applicationContext)
+            Toast.makeText(this, "已发送测试实时窗", Toast.LENGTH_SHORT).show()
+        }
+        card.addView(previewBtn, lpMarginTop(10))
+
+        refreshDensityCardUi()
+        return card
+    }
+
+    private fun refreshDensityCardUi() {
+        val current = ExamLiveUpdatePrefs.getDensityPreset(this)
+        val p = currentPalette
+        for ((preset, btn) in densityButtons) {
+            val selected = preset == current
+            btn.setTextColor(if (selected) p.onPrimary else p.onPrimaryContainer)
+            (btn.background as? GradientDrawable)?.apply {
+                setColor(if (selected) p.primary else p.primaryContainer)
+                if (selected) {
+                    setStroke(0, Color.TRANSPARENT)
+                } else {
+                    setStroke(dp(1), p.cardStroke)
+                }
+            }
+        }
     }
 
     private fun makeCard(): LinearLayout = LinearLayout(this).apply {
@@ -515,9 +644,12 @@ class ExamSetupActivity : Activity() {
             }
         }
         themedStepNums.add(numView)
-        headerRow.addView(numView, LinearLayout.LayoutParams(dp(24), dp(24)).apply {
-            marginEnd = dp(8)
-        })
+        headerRow.addView(
+            numView,
+            LinearLayout.LayoutParams(dp(24), dp(24)).apply {
+                marginEnd = dp(8)
+            },
+        )
 
         val titleView = TextView(this).apply {
             text = title
@@ -713,6 +845,14 @@ class ExamSetupActivity : Activity() {
             (btn.background as? GradientDrawable)?.setColor(p.primaryContainer)
         }
 
+        step1WarnBox?.let { box ->
+            (box.background as? GradientDrawable)?.apply {
+                setColor(p.warnBg)
+                setStroke(dp(1), p.warnStroke)
+            }
+        }
+        step1WarnText?.setTextColor(p.warnText)
+
         warnBox?.let { box ->
             (box.background as? GradientDrawable)?.apply {
                 setColor(p.warnBg)
@@ -723,23 +863,9 @@ class ExamSetupActivity : Activity() {
         warnChevronView?.setTextColor(p.warnText)
         warnTextView?.setTextColor(p.warnText)
 
-        val rowBgColor = if (p.isDark) 0xFF252833.toInt() else 0xFFF3F6FB.toInt()
-        listOfNotNull(ringColorRow, checkColorRow).forEach { row ->
-            (row.background as? GradientDrawable)?.apply {
-                setColor(rowBgColor)
-                setStroke(dp(1), p.cardStroke)
-            }
-        }
-        ringColorHexText?.setTextColor(p.titleColor)
-        checkColorHexText?.setTextColor(p.titleColor)
-        ringColorActionText?.setTextColor(p.bodyColor)
-        checkColorActionText?.setTextColor(p.bodyColor)
-        refreshColorCardUi()
+        liveOnlyBtn.setTextColor(p.onPrimaryContainer)
+        (liveOnlyBtn.background as? GradientDrawable)?.setColor(p.primaryContainer)
 
-        overlayOnlyBtn.setTextColor(p.onPrimaryContainer)
-        (overlayOnlyBtn.background as? GradientDrawable)?.setColor(p.primaryContainer)
-
-        // Edge-to-edge system bar icon contrast
         @Suppress("DEPRECATION")
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.VANILLA_ICE_CREAM) {
             window.statusBarColor = Color.TRANSPARENT
@@ -750,11 +876,13 @@ class ExamSetupActivity : Activity() {
             isAppearanceLightNavigationBars = !p.isDark
         }
 
+        refreshDensityCardUi()
         reapplyDynamicBadgesAndStatus()
     }
 
     private fun refreshPermissionStates() {
-        lastOverlayOk = Settings.canDrawOverlays(this)
+        lastNotifBasicOk = ExamLiveUpdateBrandHelper.areBasicNotificationsEnabled(this)
+        lastLivePromotedOk = ExamLiveUpdateBrandHelper.canPostPromotedNotifications(this)
         lastA11yOk = ExamAccessibilityService.isConnected()
         lastA11ySystemOnly = !lastA11yOk && ExamAccessibilityService.isEnabledInSystemSettings(this)
         val isApi30Plus = Build.VERSION.SDK_INT >= Build.VERSION_CODES.R
@@ -765,15 +893,21 @@ class ExamSetupActivity : Activity() {
         }.getOrDefault(false)
         lastCaptureOk = isApi30Plus || ExamScreenCaptureHolder.isReady()
 
-        step1Btn.text = if (lastOverlayOk) "悬浮窗权限已就绪（可点此查看）" else "前往开启悬浮窗"
-        step2Btn.text = when {
-            lastA11yOk -> "无障碍服务已连接（可点此查看）"
-            lastA11ySystemOnly -> "连接已断开，请先关闭再重新开启"
-            else -> "前往开启无障碍"
+        val nativeLiveSupported = ExamLiveUpdateBrandHelper.isNativeLiveUpdateSupported(this)
+        step1Btn.text = when {
+            lastLivePromotedOk -> "已就绪（查看设置）"
+            lastNotifBasicOk && !nativeLiveSupported -> "已就绪（通知栏）"
+            lastNotifBasicOk && ExamLiveUpdateBrandHelper.isAndroid16Plus() -> "去开启实时更新"
+            else -> "去开启"
         }
-        step3BatteryBtn.text = if (lastHostBatteryOk) "主程序电池已设为无限制（可点此查看）" else "前往设置主程序电池策略"
+        step2Btn.text = when {
+            lastA11yOk -> "已连接（查看设置）"
+            lastA11ySystemOnly -> "连接断开，重新开启"
+            else -> "去开启"
+        }
+        step3BatteryBtn.text = if (lastHostBatteryOk) "已设置（查看设置）" else "去设置"
         if (!isApi30Plus) {
-            step3Btn.text = if (lastCaptureOk) "屏幕采集已运行（重新授权）" else "授权屏幕截图"
+            step5CaptureBtn.text = if (lastCaptureOk) "已授权（重新授权）" else "去授权"
         }
 
         reapplyDynamicBadgesAndStatus()
@@ -781,7 +915,15 @@ class ExamSetupActivity : Activity() {
 
     private fun reapplyDynamicBadgesAndStatus() {
         val p = currentPalette
-        applyBadgeStyle(step1Badge, lastOverlayOk, "已授权", "待开启", p)
+        val nativeLiveSupported = ExamLiveUpdateBrandHelper.isNativeLiveUpdateSupported(this)
+        val step1Ok = lastLivePromotedOk || (lastNotifBasicOk && !nativeLiveSupported)
+        val step1OkLabel = if (lastLivePromotedOk) "已就绪" else "通知栏就绪"
+        val step1PendingLabel = if (lastNotifBasicOk && nativeLiveSupported) {
+            "需开实时窗"
+        } else {
+            "待开启"
+        }
+        applyBadgeStyle(step1Badge, step1Ok, step1OkLabel, step1PendingLabel, p)
         applyBadgeStyle(
             step2Badge,
             lastA11yOk,
@@ -790,18 +932,10 @@ class ExamSetupActivity : Activity() {
             p,
         )
         applyBadgeStyle(step3BatteryBadge, lastHostBatteryOk, "已无限制", "建议设置", p)
-        val step3OkLabel = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            "已自动就绪"
-        } else {
-            "已就绪"
-        }
-        applyBadgeStyle(step3Badge, lastCaptureOk, step3OkLabel, "待授权", p)
-        step3AutoReadyPill?.let { pill ->
-            pill.setTextColor(p.okText)
-            (pill.background as? GradientDrawable)?.setColor(p.okContainer)
-        }
+        val step5OkLabel = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) "已自动就绪" else "已就绪"
+        applyBadgeStyle(step5CaptureBadge, lastCaptureOk, step5OkLabel, "待授权", p)
 
-        val allCoreReady = lastOverlayOk && lastA11yOk
+        val allCoreReady = lastNotifBasicOk && lastA11yOk
         (launchBtn.background as? GradientDrawable)?.setColor(
             if (allCoreReady) p.readyCtaBg else p.primary,
         )
@@ -851,7 +985,7 @@ class ExamSetupActivity : Activity() {
                 bridgeStatusText.text = "主程序桥接状态：已连接（后端就绪）"
                 openHostBtn.visibility = View.GONE
                 lastAiEngineOk = null
-                aiEngineSummaryText.text = "AI 引擎：检测中..."
+                aiEngineSummaryText.text = "AI 引擎：检测中...\n思考深度：检测中..."
                 aiEngineStateText.text = "引擎状态：检测中..."
                 reapplyDynamicBadgesAndStatus()
 
@@ -860,11 +994,11 @@ class ExamSetupActivity : Activity() {
                     val prov = aiRes.provider.ifBlank { "未选择" }
                     val modelPart = if (aiRes.model.isNotBlank()) "（${aiRes.model}）" else ""
                     val effortPart = aiRes.effortLabel.ifBlank { "未获取" }
-                    aiEngineSummaryText.text = "AI 引擎：$prov$modelPart · 思考深度：$effortPart"
+                    aiEngineSummaryText.text = "AI 引擎：$prov$modelPart\n思考深度：$effortPart"
                     aiEngineStateText.text = "引擎状态：${aiRes.statusText.ifBlank { if (aiRes.engineOk) "正常" else "异常" }}"
                     lastAiEngineOk = aiRes.engineOk
                 } else {
-                    aiEngineSummaryText.text = "AI 引擎：未获取"
+                    aiEngineSummaryText.text = "AI 引擎：未获取\n思考深度：未获取"
                     aiEngineStateText.text = "引擎状态：${aiRes.statusText.ifBlank { "异常" }}"
                     lastAiEngineOk = false
                 }
@@ -873,25 +1007,38 @@ class ExamSetupActivity : Activity() {
                 bridgeStatusText.text = "主程序桥接：${res.error}"
                 openHostBtn.visibility = View.VISIBLE
                 lastAiEngineOk = false
-                aiEngineSummaryText.text = "AI 引擎：未获取"
+                aiEngineSummaryText.text = "AI 引擎：未获取\n思考深度：未获取"
                 aiEngineStateText.text = "引擎状态：异常（主程序未连接）"
             }
             reapplyDynamicBadgesAndStatus()
         }
     }
 
-    private fun isAccessibilityEnabled(): Boolean = ExamAccessibilityService.isConnected()
-
-    @Suppress("DEPRECATION")
-    private fun openOverlaySettings() {
-        val intent = Intent(
-            Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
-            Uri.parse("package:$packageName"),
-        )
-        runCatching { startActivityForResult(intent, REQ_OVERLAY) }
-            .onFailure {
-                runCatching { startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName"))) }
+    private fun onRequestLiveUpdatePermission() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) {
+            requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), REQ_POST_NOTIFICATIONS_LIVE)
+            return
+        }
+        val info = ExamLiveUpdateBrandHelper.detectBrandInfo(this)
+        if (info.brandKey == "samsung" && ExamLiveUpdateBrandHelper.areBasicNotificationsEnabled(this)) {
+            val dialogTheme = if (currentPalette.isDark) {
+                android.R.style.Theme_DeviceDefault_Dialog_Alert
+            } else {
+                android.R.style.Theme_DeviceDefault_Light_Dialog_Alert
             }
+            AlertDialog.Builder(this, dialogTheme)
+                .setTitle("三星实时窗开启步骤")
+                .setMessage(info.shortHint)
+                .setPositiveButton("打开通知设置") { _, _ ->
+                    ExamLiveUpdateBrandHelper.openNotificationSettings(this)
+                }
+                .setNegativeButton("知道了", null)
+                .show()
+            return
+        }
+        ExamLiveUpdateBrandHelper.openNotificationSettings(this)
     }
 
     private fun setWarnExpanded(expanded: Boolean, animate: Boolean) {
@@ -1025,217 +1172,24 @@ class ExamSetupActivity : Activity() {
         }
     }
 
-    private fun makeColorCustomizationCard(): LinearLayout {
-        val card = makeCard()
-        val headerRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-        }
-
-        val numView = TextView(this).apply {
-            text = "4"
-            gravity = Gravity.CENTER
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
-            typeface = Typeface.DEFAULT_BOLD
-            background = GradientDrawable().apply {
-                shape = GradientDrawable.OVAL
+    private fun buildRestrictedSettingsGuideText(): CharSequence {
+        val sb = SpannableStringBuilder("先点上方尝试开启一次，再按机型解除受限：\n\n")
+        val groups = listOf(
+            "小米 / OPPO：" to "应用信息 → 权限管理 → 右上角「⋮」→ 允许受限制的设置",
+            "三星 / vivo / 原生 / Pixel：" to "应用信息 → 右上角「⋮」→ 允许受限制的设置",
+            "荣耀：" to "开启无障碍时，点页面上方红字解除受限",
+        )
+        groups.forEachIndexed { idx, (brand, steps) ->
+            val start = sb.length
+            sb.append(brand)
+            sb.setSpan(StyleSpan(Typeface.BOLD), start, sb.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+            sb.append('\n')
+            sb.append(steps)
+            if (idx < groups.lastIndex) {
+                sb.append("\n\n")
             }
         }
-        themedStepNums.add(numView)
-        headerRow.addView(numView, LinearLayout.LayoutParams(dp(24), dp(24)).apply {
-            marginEnd = dp(8)
-        })
-
-        val titleView = TextView(this).apply {
-            text = "悬浮窗颜色调整"
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 15.5f)
-            typeface = Typeface.DEFAULT_BOLD
-        }
-        themedTitles.add(titleView)
-        headerRow.addView(titleView, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
-        card.addView(headerRow)
-
-        val descView = TextView(this).apply {
-            text = "自定义收起态悬浮球的外环与对勾颜色，修改后实时生效（默认学习通蓝 #0199FE）。"
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
-            setLineSpacing(dpF(2), 1.12f)
-        }
-        themedDescs.add(descView)
-        card.addView(descView, lpMarginTop(6))
-
-        // Combined preview row
-        val previewRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-        }
-        val preview = NativeColorPickerDialog.BubblePreviewView(this)
-        colorPreviewView = preview
-        previewRow.addView(preview, LinearLayout.LayoutParams(dp(30), dp(30)).apply {
-            marginEnd = dp(10)
-        })
-        val previewLabel = TextView(this).apply {
-            text = "当前效果预览（外环 + 对勾）"
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
-        }
-        themedDescs.add(previewLabel)
-        previewRow.addView(previewLabel)
-        card.addView(previewRow, lpMarginTop(10))
-
-        // Ring color row
-        val ringRow = makeColorPickerRow("外环颜色") { swatch, hexTv, actionTv ->
-            ringColorSwatch = swatch
-            ringColorHexText = hexTv
-            ringColorActionText = actionTv
-        }.apply {
-            setOnClickListener { openBubbleColorPicker(editingRing = true) }
-        }
-        ringColorRow = ringRow
-        card.addView(ringRow, lpMarginTop(10))
-
-        // Checkmark color row
-        val checkRow = makeColorPickerRow("对勾颜色") { swatch, hexTv, actionTv ->
-            checkColorSwatch = swatch
-            checkColorHexText = hexTv
-            checkColorActionText = actionTv
-        }.apply {
-            setOnClickListener { openBubbleColorPicker(editingRing = false) }
-        }
-        checkColorRow = checkRow
-        card.addView(checkRow, lpMarginTop(8))
-
-        // Reset button with confirmation dialog
-        val resetBtn = makeSecondaryButton("恢复学习通（下一题）蓝") {
-            confirmResetBubbleColors()
-        }
-        card.addView(resetBtn, lpMarginTop(10))
-
-        refreshColorCardUi()
-        return card
-    }
-
-    private fun makeColorPickerRow(
-        label: String,
-        bind: (swatch: View, hexTv: TextView, actionTv: TextView) -> Unit,
-    ): LinearLayout {
-        val row = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(12), dp(10), dp(12), dp(10))
-            background = GradientDrawable().apply {
-                cornerRadius = dpF(12)
-            }
-            isClickable = true
-            isFocusable = true
-        }
-        val labelTv = TextView(this).apply {
-            text = label
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
-            typeface = Typeface.DEFAULT_BOLD
-        }
-        themedTitles.add(labelTv)
-        row.addView(labelTv, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
-
-        val swatch = View(this).apply {
-            background = GradientDrawable().apply {
-                shape = GradientDrawable.OVAL
-                setColor(ExamOverlayColorPrefs.DEFAULT_CHAOXING_BLUE)
-                setStroke(dp(1), currentPalette.cardStroke)
-            }
-        }
-        row.addView(swatch, LinearLayout.LayoutParams(dp(20), dp(20)).apply {
-            marginEnd = dp(8)
-        })
-
-        val hexTv = TextView(this).apply {
-            text = ExamOverlayColorPrefs.DEFAULT_CHAOXING_BLUE_HEX
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
-            typeface = Typeface.MONOSPACE
-        }
-        row.addView(hexTv, LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.WRAP_CONTENT,
-            LinearLayout.LayoutParams.WRAP_CONTENT,
-        ).apply {
-            marginEnd = dp(8)
-        })
-
-        val actionTv = TextView(this).apply {
-            text = "修改 ›"
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
-        }
-        row.addView(actionTv)
-
-        bind(swatch, hexTv, actionTv)
-        return row
-    }
-
-    private fun refreshColorCardUi() {
-        val ring = ExamOverlayColorPrefs.getRingColor(this)
-        val check = ExamOverlayColorPrefs.getCheckColor(this)
-        val stroke = currentPalette.cardStroke
-
-        colorPreviewView?.let { pv ->
-            pv.ringColor = ring
-            pv.checkColor = check
-        }
-        (ringColorSwatch?.background as? GradientDrawable)?.apply {
-            setColor(ring)
-            setStroke(dp(1), stroke)
-        }
-        ringColorHexText?.text = ExamOverlayColorPrefs.formatHexRgb(ring)
-
-        (checkColorSwatch?.background as? GradientDrawable)?.apply {
-            setColor(check)
-            setStroke(dp(1), stroke)
-        }
-        checkColorHexText?.text = ExamOverlayColorPrefs.formatHexRgb(check)
-    }
-
-    private fun openBubbleColorPicker(editingRing: Boolean) {
-        val ring = ExamOverlayColorPrefs.getRingColor(this)
-        val check = ExamOverlayColorPrefs.getCheckColor(this)
-        val p = currentPalette
-        NativeColorPickerDialog.show(
-            context = this,
-            title = if (editingRing) "调整外环颜色" else "调整对勾颜色",
-            initialColor = if (editingRing) ring else check,
-            otherRingOrCheckColor = if (editingRing) check else ring,
-            editingRing = editingRing,
-            theme = NativeColorPickerDialog.PickerTheme(
-                isDark = p.isDark,
-                bgColor = p.cardBg,
-                cardStroke = p.cardStroke,
-                titleColor = p.titleColor,
-                bodyColor = p.bodyColor,
-                accentColor = p.primary,
-            ),
-        ) { selectedColor ->
-            if (editingRing) {
-                ExamOverlayColorPrefs.setRingColor(this, selectedColor)
-            } else {
-                ExamOverlayColorPrefs.setCheckColor(this, selectedColor)
-            }
-            refreshColorCardUi()
-            ExamOverlayController.refreshAppearanceColors(this)
-        }
-    }
-
-    private fun confirmResetBubbleColors() {
-        val dialogTheme = if (currentPalette.isDark) {
-            android.R.style.Theme_DeviceDefault_Dialog_Alert
-        } else {
-            android.R.style.Theme_DeviceDefault_Light_Dialog_Alert
-        }
-        AlertDialog.Builder(this, dialogTheme)
-            .setTitle("恢复默认颜色")
-            .setMessage("确定要将悬浮窗外环颜色和对勾颜色恢复为默认学习通（下一题）蓝（#0199FE）吗？")
-            .setNegativeButton("取消", null)
-            .setPositiveButton("确认恢复") { _, _ ->
-                ExamOverlayColorPrefs.resetToDefault(this)
-                refreshColorCardUi()
-                ExamOverlayController.refreshAppearanceColors(this)
-                Toast.makeText(this, "已恢复学习通（下一题）蓝（#0199FE）", Toast.LENGTH_SHORT).show()
-            }
-            .show()
+        return sb
     }
 
     private fun openAccessibilitySettings() {
@@ -1273,11 +1227,11 @@ class ExamSetupActivity : Activity() {
         }
     }
 
-    private fun startStep3Flow() {
+    private fun startCapturePermissionFlow() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
             checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
         ) {
-            requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), REQ_POST_NOTIFICATIONS)
+            requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), REQ_POST_NOTIFICATIONS_CAPTURE)
             return
         }
         requestMediaProjection()
@@ -1310,8 +1264,8 @@ class ExamSetupActivity : Activity() {
             val insertIdx = if (bridgeIdx >= 0) bridgeIdx + 1 else 0
             rootContainer.addView(launchBtn, insertIdx, lpMarginTop(12))
         } else {
-            val overlayIdx = rootContainer.indexOfChild(overlayOnlyBtn)
-            val insertIdx = if (overlayIdx >= 0) overlayIdx else rootContainer.childCount
+            val liveIdx = rootContainer.indexOfChild(liveOnlyBtn)
+            val insertIdx = if (liveIdx >= 0) liveIdx else rootContainer.childCount
             rootContainer.addView(launchBtn, insertIdx, lpMarginTop(18))
         }
     }
@@ -1331,8 +1285,10 @@ class ExamSetupActivity : Activity() {
                 },
             )
         }
-        if (!lastOverlayOk) {
-            issues.add("• 悬浮窗权限未开启（未开启时系统将无法绘制悬浮窗）")
+        if (!lastNotifBasicOk) {
+            issues.add("• 通知权限未开启（未开启将无法显示实时窗）")
+        } else if (ExamLiveUpdateBrandHelper.isAndroid16Plus() && !lastLivePromotedOk) {
+            issues.add("• 实时更新（Live Updates）开关未开启，状态栏胶囊可能不会置顶显示")
         }
         if (!lastA11yOk) {
             issues.add(
@@ -1361,27 +1317,27 @@ class ExamSetupActivity : Activity() {
                 .setMessage(
                     "以下项目尚未就绪：\n" +
                         issues.joinToString("\n") +
-                        "\n\n确定要继续打开悬浮窗吗？",
+                        "\n\n确定要继续启动实时窗吗？",
                 )
                 .setNegativeButton("取消", null)
-                .setPositiveButton("继续打开") { _, _ ->
-                    proceedLaunchOverlay(openChaoxing)
+                .setPositiveButton("继续启动") { _, _ ->
+                    proceedLaunchLiveUpdate(openChaoxing)
                 }
                 .show()
             return
         }
 
-        proceedLaunchOverlay(openChaoxing)
+        proceedLaunchLiveUpdate(openChaoxing)
     }
 
-    private fun proceedLaunchOverlay(openChaoxing: Boolean) {
-        if (!Settings.canDrawOverlays(this)) {
-            Toast.makeText(this, "悬浮窗权限未开启，系统无法绘制悬浮窗，请先授予悬浮窗权限", Toast.LENGTH_LONG).show()
-            openOverlaySettings()
+    private fun proceedLaunchLiveUpdate(openChaoxing: Boolean) {
+        if (!ExamLiveUpdateBrandHelper.areBasicNotificationsEnabled(this)) {
+            Toast.makeText(this, "通知权限未开启，请先允许通知", Toast.LENGTH_LONG).show()
+            onRequestLiveUpdatePermission()
             return
         }
 
-        ExamOverlayController.show(applicationContext)
+        ExamLiveUpdateService.start(applicationContext)
         getSharedPreferences(PREFS_SETUP, MODE_PRIVATE)
             .edit()
             .putBoolean(KEY_HAS_LAUNCHED_ONCE, true)
@@ -1397,12 +1353,12 @@ class ExamSetupActivity : Activity() {
             } else {
                 Toast.makeText(
                     this,
-                    "悬浮窗已启动，未检测到学习通（$CHAOXING_PKG），请手动打开",
+                    "实时窗已启动，未检测到学习通（$CHAOXING_PKG），请手动打开",
                     Toast.LENGTH_LONG,
                 ).show()
             }
         } else {
-            Toast.makeText(this, "悬浮窗已启动", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, "实时窗已启动", Toast.LENGTH_SHORT).show()
         }
     }
 

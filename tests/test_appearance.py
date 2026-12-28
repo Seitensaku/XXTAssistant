@@ -175,7 +175,8 @@ class AppearanceRegression(unittest.TestCase):
 
     def test_bootstrap_retains_all_eight_providers_and_new_assets(self):
         data = json.loads(self.request("/api/bootstrap")[2])
-        self.assertEqual(len(data["presets"]["ai_providers"]), 8)
+        self.assertGreaterEqual(len(data["presets"]["ai_providers"]), 8)
+        self.assertIn("MiniMax API", data["presets"]["ai_providers"])
         for path in ["/", "/appearance.css", "/wallpaper.js", "/wallpaper.html", "/vendor/webwallgl.global.min.js", "/vendor/LICENSE-webwallgl.txt"]:
             self.assertEqual(self.request(path)[0], 200, path)
         self.assertIn("wallpaper_current", data)

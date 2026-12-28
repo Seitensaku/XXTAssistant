@@ -98,6 +98,28 @@ const API_PROVIDER_SPECS = {
     checkBtn: "btnCheckKimi",
     preferFlashOnCheck: false,
   },
+  minimax: {
+    target: "minimax",
+    providerName: "MiniMax API",
+    displayName: "MiniMax API",
+    regionField: "minimax_region",
+    regionEl: "cfgMinimaxRegion",
+    defaultRegion: "cn",
+    keyField: "minimax_api_key",
+    modelField: "minimax_model",
+    effortField: "minimax_reasoning_effort",
+    presetKey: "minimax_models",
+    defaultModel: "MiniMax-M4",
+    keyEl: "cfgMinimaxKey",
+    modelEl: "cfgMinimaxModel",
+    effortEl: "cfgMinimaxEffort",
+    effortRowEl: "rowMinimaxEffort",
+    summaryEl: "summaryMinimax",
+    statusEl: "statusMinimax",
+    refreshBtn: "btnRefreshMinimax",
+    checkBtn: "btnCheckMinimax",
+    preferFlashOnCheck: false,
+  },
   custom: {
     target: "custom",
     providerName: "自定义 API",
@@ -137,12 +159,12 @@ const state = {
   bootstrapped: false,
   config: {},
   presets: {},
-  apiModels: { deepseek: [], qwen: [], zhipu: [], doubao: [], kimi: [], custom: [] },
-  apiModelProfiles: { deepseek: {}, qwen: {}, zhipu: {}, doubao: {}, kimi: {}, custom: {} },
+  apiModels: { deepseek: [], qwen: [], zhipu: [], doubao: [], kimi: [], minimax: [], custom: [] },
+  apiModelProfiles: { deepseek: {}, qwen: {}, zhipu: {}, doubao: {}, kimi: {}, minimax: {}, custom: {} },
   probingApiProfile: {},
-  checkingApi: { deepseek: false, qwen: false, zhipu: false, doubao: false, kimi: false, custom: false },
-  lastCheckedApiKey: { deepseek: "", qwen: "", zhipu: "", doubao: "", kimi: "", custom: "" },
-  apiAutoCheckTimer: { deepseek: null, qwen: null, zhipu: null, doubao: null, kimi: null, custom: null },
+  checkingApi: { deepseek: false, qwen: false, zhipu: false, doubao: false, kimi: false, minimax: false, custom: false },
+  lastCheckedApiKey: { deepseek: "", qwen: "", zhipu: "", doubao: "", kimi: "", minimax: "", custom: "" },
+  apiAutoCheckTimer: { deepseek: null, qwen: null, zhipu: null, doubao: null, kimi: null, minimax: null, custom: null },
   agyOrder: [],
   agyGroups: {},
   cliModels: { agy: { order: [], groups: {} }, claude: [], codex: [] },
@@ -505,6 +527,7 @@ function getAvailableProviders() {
         "智谱 API",
         "豆包 API",
         "Kimi API",
+        "MiniMax API",
         "Claude Code (Claude)",
         "自定义 API",
       ];
@@ -535,6 +558,9 @@ async function probeApiModelThinkingProfile(target, model, { forceRefresh = fals
   const baseUrl = spec.baseUrlEl
     ? String($(spec.baseUrlEl)?.value || state.config?.[spec.baseUrlField] || "").trim()
     : "";
+  const regionVal = spec.regionEl
+    ? String($(spec.regionEl)?.value || state.config?.[spec.regionField] || spec.defaultRegion || "cn").trim().toLowerCase()
+    : "";
   if (!key) return null;
   if (t === "custom" && !baseUrl) return null;
 
@@ -553,13 +579,18 @@ async function probeApiModelThinkingProfile(target, model, { forceRefresh = fals
     syncActiveAiSelectCard();
     try {
       const prevEff = String($(spec.effortEl)?.value || state.config?.[spec.effortField] || "").trim().toLowerCase();
-      const res = await api("/api/models/thinking-profile", "POST", {
+      const payload = {
         target: t,
         model: mid,
         api_key: key,
         base_url: baseUrl || undefined,
+        region: regionVal || undefined,
         force_refresh: Boolean(forceRefresh),
-      });
+      };
+      if (spec.regionField && regionVal) {
+        payload[spec.regionField] = regionVal;
+      }
+      const res = await api("/api/models/thinking-profile", "POST", payload);
       if (res && res.ok && res.profile && typeof res.profile === "object") {
         if (!state.apiModelProfiles[t]) state.apiModelProfiles[t] = {};
         state.apiModelProfiles[t][mid] = res.profile;
@@ -669,8 +700,18 @@ function getClientApiModelThinkingProfile(target, modelId) {
     if (m.startsWith("kimi-k2.5")) return toggle("enabled");
     return none();
   }
+  if (t === "minimax") {
+    if (m.startsWith("minimax-m4") || m.startsWith("minimax-m3")) {
+      return multi(["low", "medium", "high", "xhigh", "max"], "medium");
+    }
+    if (m.startsWith("minimax-m2") || m.startsWith("minimax-m1") || m.includes("thinking") || m.includes("reasoner")) {
+      return toggle("enabled");
+    }
+    return none();
+  }
   if (/^(?:openai\/)?(?:o1|o3|o4-mini)(?:$|[-_])/.test(m)) return multi(["low", "medium", "high"], "medium");
   if (/^(?:openai\/)?gpt-5(?:$|[-_.])/.test(m)) return multi(["minimal", "low", "medium", "high"], "medium");
+  if (/(?:^|\/)minimax-m[34]/.test(m)) return multi(["low", "medium", "high", "xhigh", "max"], "medium");
   if (m.includes("reasoner") || /(?:^|\/)qwq/.test(m) || m.includes("-thinking") || /(?:^|\/)glm-z1/.test(m)) {
     return fixedOn();
   }
@@ -678,6 +719,7 @@ function getClientApiModelThinkingProfile(target, modelId) {
     /(?:^|\/)deepseek-chat/.test(m) ||
     /(?:^|\/)glm-4\.[567]/.test(m) ||
     /(?:^|\/)kimi-k2\.5/.test(m) ||
+    /(?:^|\/)minimax-m[12]/.test(m) ||
     (/(?:^|\/)qwen3/.test(m) && !m.includes("-instruct"))
   ) {
     return toggle("enabled");
@@ -1622,9 +1664,19 @@ function updateEngineDetail() {
     const spec = API_PROVIDER_SPECS[apiTarget];
     const m = state.config[spec.modelField] || spec.defaultModel;
     const prof = getClientApiModelThinkingProfile(apiTarget, m);
-    const efText = !prof.supported
-      ? "不支持调节"
-      : (!prof.configurable ? (prof.fixed_label || "固定开启思考") : formatEffortDisplay(state.config[spec.effortField] || prof.default));
+    let efText = "不支持调节";
+    if (prof.supported) {
+      if (!prof.configurable) {
+        efText = prof.fixed_label || "固定开启思考";
+      } else {
+        const rawEff = String(state.config[spec.effortField] || "").trim().toLowerCase();
+        const efforts = Array.isArray(prof.efforts) ? prof.efforts : [];
+        const matched = efforts.find((o) => o.value === rawEff)
+          || efforts.find((o) => o.value === prof.default)
+          || efforts[0];
+        efText = matched ? (matched.label || formatEffortDisplay(matched.value)) : formatEffortDisplay(rawEff || prof.default);
+      }
+    }
     lbl.textContent = `模型: ${m} | 思考深度: ${efText}`;
   } else if (p === "Antigravity (Gemini)") {
     const mid = state.config.agy_model || (state.agyOrder[0] || "未获取");
@@ -2086,6 +2138,9 @@ function collectConfigFromForm() {
     if (spec.baseUrlField && spec.baseUrlEl) {
       next[spec.baseUrlField] = ($(spec.baseUrlEl)?.value || "").trim();
     }
+    if (spec.regionField && spec.regionEl) {
+      next[spec.regionField] = ($(spec.regionEl)?.value || spec.defaultRegion || "cn").trim().toLowerCase();
+    }
     next[spec.keyField] = ($(spec.keyEl)?.value || "").trim();
     next[spec.modelField] = ($(spec.modelEl)?.value || "").trim() || spec.defaultModel;
     const effHidden = spec.effortRowEl ? $(spec.effortRowEl)?.classList.contains("hidden") : false;
@@ -2115,6 +2170,9 @@ function applyConfigToUi(cfg) {
     const spec = API_PROVIDER_SPECS[t];
     if (spec.baseUrlField && spec.baseUrlEl && $(spec.baseUrlEl)) {
       $(spec.baseUrlEl).value = cfg[spec.baseUrlField] || "";
+    }
+    if (spec.regionField && spec.regionEl && $(spec.regionEl)) {
+      $(spec.regionEl).value = cfg[spec.regionField] || spec.defaultRegion || "cn";
     }
     if ($(spec.keyEl)) $(spec.keyEl).value = cfg[spec.keyField] || "";
     if (spec.visionField && spec.visionEl && $(spec.visionEl)) {
@@ -2368,6 +2426,9 @@ async function checkApiProviderStatus(target, { preferFlash = false, silent = fa
   if (!spec) return null;
   const key = ($(spec.keyEl)?.value || "").trim();
   const baseUrl = spec.baseUrlEl ? ($(spec.baseUrlEl)?.value || "").trim() : "";
+  const regionVal = spec.regionEl
+    ? ($(spec.regionEl)?.value || state.config?.[spec.regionField] || spec.defaultRegion || "cn").trim().toLowerCase()
+    : "";
   if (target === "custom" && !baseUrl) {
     state.lastCheckedApiKey[target] = "";
     updateApiStatusLabel(target, false, "请先填写自定义 API 地址（Base URL，例如 https://api.openai.com/v1）");
@@ -2401,17 +2462,22 @@ async function checkApiProviderStatus(target, { preferFlash = false, silent = fa
   const timeoutId = setTimeout(() => ac.abort(), CLI_CHECK_TIMEOUT_MS);
 
   try {
+    const statusPayload = {
+      target,
+      api_key: key,
+      base_url: baseUrl || undefined,
+      region: regionVal || undefined,
+      model: ($(spec.modelEl)?.value || "").trim() || state.config[spec.modelField] || "",
+      // 始终要求后端强制刷新：检测 / 刷新按钮都应拉取最新模型列表与思考深度
+      force_refresh: true,
+    };
+    if (spec.regionField && regionVal) {
+      statusPayload[spec.regionField] = regionVal;
+    }
     const res = await api(
       "/api/provider/status",
       "POST",
-      {
-        target,
-        api_key: key,
-        base_url: baseUrl || undefined,
-        model: ($(spec.modelEl)?.value || "").trim() || state.config[spec.modelField] || "",
-        // 始终要求后端强制刷新：检测 / 刷新按钮都应拉取最新模型列表与思考深度
-        force_refresh: true,
-      },
+      statusPayload,
       ac.signal
     );
     const st = res.status || {};
@@ -2704,7 +2770,7 @@ function bindEvents() {
   });
 
   // Settings collapsible sub-page cards (accordion)
-  const AI_ENGINE_CARD_KEYS = new Set(["account-add", "android-theme", "exam-plugin", "ai-select", "deepseek", "agy", "codex", "qwen", "zhipu", "doubao", "kimi", "claude", "custom"]);
+  const AI_ENGINE_CARD_KEYS = new Set(["account-add", "android-theme", "exam-plugin", "ai-select", "deepseek", "agy", "codex", "qwen", "zhipu", "doubao", "kimi", "minimax", "claude", "custom"]);
 
   $("btnOpenAiSettings")?.addEventListener("click", () => openAiSettingsSubView());
   $("btnAiSettingsBack")?.addEventListener("click", () => closeAiSettingsSubView());
@@ -3069,6 +3135,15 @@ function bindEvents() {
   // OpenAI-compatible HTTP API model/effort selects
   for (const t of API_PROVIDER_TARGETS) {
     const spec = API_PROVIDER_SPECS[t];
+    if (spec.regionEl && $(spec.regionEl)) {
+      $(spec.regionEl).onchange = () => {
+        state.lastCheckedApiKey[t] = "";
+        saveConfigQuiet(false).catch(() => {});
+        if (($(spec.keyEl)?.value || "").trim()) {
+          checkApiProviderStatus(t, { preferFlash: spec.preferFlashOnCheck, silent: false });
+        }
+      };
+    }
     if ($(spec.modelEl)) {
       $(spec.modelEl).onchange = () => {
         const val = $(spec.modelEl).value;
@@ -6431,6 +6506,7 @@ async function init() {
       zhipu: { ...(presetProfiles.zhipu || {}), ...(serverCachedProfiles.zhipu || {}) },
       doubao: { ...(presetProfiles.doubao || {}), ...(serverCachedProfiles.doubao || {}) },
       kimi: { ...(presetProfiles.kimi || {}), ...(serverCachedProfiles.kimi || {}) },
+      minimax: { ...(presetProfiles.minimax || {}), ...(serverCachedProfiles.minimax || {}) },
       custom: { ...(presetProfiles.custom || {}), ...(serverCachedProfiles.custom || {}) },
     };
     state.codexDefaults = (state.presets.codex_defaults && typeof state.presets.codex_defaults === "object")

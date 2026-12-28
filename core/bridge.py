@@ -24,7 +24,7 @@ import webbrowser
 import zlib
 from dataclasses import dataclass
 from typing import Any
-from urllib.parse import unquote
+from urllib.parse import parse_qs, unquote, urlparse
 
 from .ai_engine import provider_needs_screenshots, run_ai_inference
 from .config import get_auto_login_credentials, load_config, set_last_login_account
@@ -41,7 +41,9 @@ from .scripts import (
     build_collapse_answer_sheet_js,
     build_detect_logged_in_account_js,
     build_detect_page_mode_js,
+    build_dismiss_unanswered_subq_modal_js,
     build_document_complete_js,
+    build_enter_exam_preview_js,
     build_exam_completion_check_js,
     build_exam_submit_js,
     build_exam_submit_verify_js,
@@ -330,7 +332,12 @@ class PipelineController:
         self._logged_in = False
         self._active_uid = ""
         self._active_display_name = ""
+        self._consecutive_blank_captures = 0
+        self._blank_skip_logged = False
         self._current_url = CHAOXING_HOME_URL
+        self._exam_entry_urls: dict[tuple[str, str], str] = {}
+        self._dismiss_subq_modal_last_ts = 0.0
+        self._dismiss_subq_modal_diag_logged = False
         self._page_mode: dict[str, Any] = {
             "mode": "other",
             "label": "浏览模式",
@@ -430,6 +437,167 @@ class PipelineController:
         n = min(48, len(a), len(b))
         return n >= 16 and a[:n] == b[:n]
 
+    @staticmethod
+    def _parse_exam_url_identity(url: str) -> tuple[str, str, str | None]:
+        """Return (tId, id, start_value_or_None) parsed from an exam URL query."""
+        try:
+            q = parse_qs(urlparse(str(url or "")).query, keep_blank_values=True)
+            tid = str((q.get("tId") or [""])[0]).strip()
+            qid = str((q.get("id") or [""])[0]).strip()
+            start_raw = q.get("start")
+            start_val = str(start_raw[0]).strip() if start_raw else None
+            return tid, qid, start_val
+        except Exception:
+            return "", "", None
+
+    def _record_exam_entry_url(self, url: str) -> None:
+        """Remember exam entry URL (no start= or start=0) so we can reopen Q1 by direct URL navigation."""
+        try:
+            u = str(url or "")
+            if "reVersionTestStartNew" not in u:
+                return
+            tid, qid, start_val = self._parse_exam_url_identity(u)
+            if not tid or not qid:
+                return
+            if start_val is not None and start_val != "0":
+                return
+            entry_urls = getattr(self, "_exam_entry_urls", None)
+            if not isinstance(entry_urls, dict):
+                entry_urls = {}
+                self._exam_entry_urls = entry_urls
+            key = (tid, qid)
+            existing = entry_urls.get(key)
+            # Prefer the true no-start entry URL over a start=0 variant already in the map
+            if start_val == "0" and existing and "start=" not in existing:
+                return
+            entry_urls[key] = u
+        except Exception:
+            pass
+
+    @staticmethod
+    def _replace_url_start_param(url: str, replacement: str | None) -> str:
+        """Replace `start=` query value with `replacement`, or remove the param when replacement is None."""
+        raw = str(url or "")
+        if not raw:
+            return ""
+        hash_idx = raw.find("#")
+        base = raw if hash_idx < 0 else raw[:hash_idx]
+        frag = "" if hash_idx < 0 else raw[hash_idx:]
+        q_idx = base.find("?")
+        if q_idx < 0:
+            return raw
+        prefix = base[: q_idx + 1]
+        query = base[q_idx + 1 :]
+        parts = query.split("&")
+        out: list[str] = []
+        found = False
+        for part in parts:
+            if part == "start" or part.startswith("start="):
+                found = True
+                if replacement is not None:
+                    out.append(f"start={replacement}")
+            else:
+                out.append(part)
+        if not found:
+            return raw
+        new_query = "&".join(p for p in out if p)
+        if not new_query:
+            return base[:q_idx] + frag
+        return prefix + new_query + frag
+
+    @staticmethod
+    def _is_login_or_error_url(url: str) -> bool:
+        low = str(url or "").strip().lower()
+        if not low:
+            return False
+        try:
+            host = (urlparse(low).hostname or "")
+        except Exception:
+            host = ""
+        if "passport2.chaoxing.com" in host or host.startswith("passport"):
+            return True
+        if "/mlogin" in low or "/login" in low:
+            return True
+        if re.search(r"/(?:404|403|500|error|not[-_]?found|exception)(?:[/?#]|$)", low):
+            return True
+        return False
+
+    def _jump_to_first_by_url(self, mode_label: str) -> bool:
+        """Jump back to Q1 by directly navigating URL (avoids unanswered-subquestion DOM modal)."""
+        if self._stop_requested:
+            return False
+        try:
+            url_before = str(self.bridge.get_url() or getattr(self, "_current_url", "") or "")
+        except Exception:
+            url_before = str(getattr(self, "_current_url", "") or "")
+        if not url_before:
+            return False
+        _, sig_before = self._peek_questions_snapshot()
+
+        candidates: list[tuple[str, str]] = []
+        tid, qid, _ = self._parse_exam_url_identity(url_before)
+        entry_urls = getattr(self, "_exam_entry_urls", None)
+        if tid and qid and isinstance(entry_urls, dict):
+            entry_url = str(entry_urls.get((tid, qid)) or "")
+            if entry_url:
+                candidates.append(("入口URL", entry_url))
+        if re.search(r"[?&]start=\d+(?:&|#|$)", url_before):
+            zero_url = self._replace_url_start_param(url_before, "0")
+            if zero_url and zero_url != url_before:
+                candidates.append(("start=0", zero_url))
+            stripped_url = self._replace_url_start_param(url_before, None)
+            if stripped_url and stripped_url != url_before:
+                candidates.append(("去start参数", stripped_url))
+
+        seen: set[str] = set()
+        for cand_type, cand_url in candidates:
+            if self._stop_requested:
+                return False
+            if not cand_url or cand_url in seen:
+                continue
+            seen.add(cand_url)
+            try:
+                self.bridge.navigate(cand_url)
+            except Exception as exc:
+                event_bus.emit_log(
+                    f"[{mode_label}] 地址直跳第 1 题失败（候选类型：{cand_type}，navigate 异常: {exc}），继续尝试下一候选...",
+                    level="warning",
+                )
+                continue
+            try:
+                self._wait_for_question_change(sig_before, max_wait=8.0, prev_url=url_before)
+            except Exception:
+                pass
+
+            idx: int | None = None
+            prev_found_absent = False
+            sig_changed = False
+            cur_url = ""
+            try:
+                cur_url = str(self.bridge.get_url() or "")
+                idx = self._get_url_question_index()
+                raw_p = self.bridge.eval_js(build_prev_question_js(click=False), frame_id=None, timeout=4.0)
+                p = parse_js_json(raw_p)
+                prev_found_absent = isinstance(p, dict) and not p.get("found")
+                _, sig_after = self._peek_questions_snapshot()
+                sig_changed = bool(sig_after) and not self._sigs_match(sig_after, sig_before)
+            except Exception:
+                prev_found_absent = False
+                sig_changed = False
+            if (
+                idx in (0, None)
+                and prev_found_absent
+                and sig_changed
+                and not self._is_login_or_error_url(cur_url)
+            ):
+                event_bus.emit_log(f"[{mode_label}] 已通过地址直接跳回第 1 题")
+                return True
+            event_bus.emit_log(
+                f"[{mode_label}] 地址直跳第 1 题未生效（候选类型：{cand_type}），继续尝试下一候选...",
+                level="warning",
+            )
+        return False
+
     def _jump_via_answer_sheet(
         self,
         target_step: int,
@@ -451,6 +619,7 @@ class PipelineController:
             j = parse_js_json(raw_j)
             if isinstance(j, dict):
                 if j.get("ok"):
+                    self._dismiss_unanswered_subq_modal()
                     return True
                 if j.get("diag"):
                     last_diag = str(j.get("diag"))
@@ -467,6 +636,7 @@ class PipelineController:
                     via_open = op.get("via") or op.get("label") or "答题卡"
                     event_bus.emit_log(f"[{mode_label}] 已打开答题卡（{via_open}），正在直接跳转至第 {target_step + 1} 题...")
                     for _ in range(8):
+                        self._dismiss_unanswered_subq_modal()
                         if not self._sleep_cancelable(0.35):
                             return False
                         if _try_click_num():
@@ -482,15 +652,44 @@ class PipelineController:
 
         self._wait_for_question_change(
             sig_before,
-            max_wait=8.0,
+            max_wait=4.0,
             expected_sig=expected_sig,
             prev_url=url_before,
         )
         cur_start = self._get_url_question_index()
+        if cur_start is not None and cur_start != target_step:
+            self._dismiss_unanswered_subq_modal()
+            for _ in range(1):
+                if self._stop_requested:
+                    return False
+                if not self._sleep_cancelable(0.3):
+                    return False
+                try:
+                    self.bridge.eval_js(build_open_answer_sheet_js(), frame_id=None, timeout=4.0)
+                    self._sleep_cancelable(0.35)
+                except Exception:
+                    pass
+                _, retry_sig_before = self._peek_questions_snapshot()
+                retry_url_before = self.bridge.get_url()
+                if not _try_click_num():
+                    continue
+                self._wait_for_question_change(
+                    retry_sig_before,
+                    max_wait=4.0,
+                    expected_sig=expected_sig,
+                    prev_url=retry_url_before,
+                )
+                cur_start = self._get_url_question_index()
+                if cur_start == target_step:
+                    break
         if cur_start is not None:
             return cur_start == target_step
         _, landed_sig = self._peek_questions_snapshot()
-        return bool(not expected_sig or self._sigs_match(landed_sig, expected_sig))
+        if not landed_sig or self._sigs_match(landed_sig, sig_before):
+            return False
+        if expected_sig and not self._sigs_match(landed_sig, expected_sig):
+            return False
+        return True
 
     def _ensure_on_expected_question(
         self,
@@ -764,12 +963,14 @@ class PipelineController:
 
     def on_url_changed(self, url: str) -> None:
         self._current_url = url or ""
+        self._record_exam_entry_url(self._current_url)
         if "passport2.chaoxing.com" not in self._current_url:
             self._auto_login_attempted = False
         event_bus.publish("url", {"url": self._current_url})
 
     def on_page_loaded(self, url: str) -> None:
         self._current_url = url or self._current_url
+        self._record_exam_entry_url(self._current_url)
         cfg = load_config()
         auto_u, auto_p = get_auto_login_credentials(cfg)
         if (
@@ -1422,6 +1623,39 @@ class PipelineController:
             if not self._sleep_cancelable(0.18):
                 return
 
+    def _dismiss_unanswered_subq_modal(self) -> bool:
+        """Auto-click 确定 on '此题目仍有小题未作答，继续作答下一题？' modal when present."""
+        try:
+            if not hasattr(self.bridge, "eval_js"):
+                return False
+            raw = self.bridge.eval_js(build_dismiss_unanswered_subq_modal_js(), frame_id=None, timeout=1.5)
+            res = parse_js_json(raw)
+            if isinstance(res, dict) and res.get("dismissed"):
+                now = time.monotonic()
+                last_log_ts = getattr(self, "_dismiss_subq_modal_log_ts", 0.0)
+                if now - last_log_ts >= 2.0:
+                    self._dismiss_subq_modal_log_ts = now
+                    event_bus.emit_log("  [翻页] 检测到「此题目仍有小题未作答」弹窗，已自动点击「确定」继续。")
+                last_det_ts = getattr(self, "_dismiss_subq_modal_last_ts", 0.0)
+                if last_det_ts and (now - last_det_ts) <= 1.5:
+                    if not getattr(self, "_dismiss_subq_modal_diag_logged", False):
+                        self._dismiss_subq_modal_diag_logged = True
+                        pop_html = str(res.get("popHtml") or "")[:800]
+                        btn_info = res.get("btnInfo")
+                        btn_info_str = btn_info if isinstance(btn_info, str) else str(btn_info)
+                        event_bus.emit_log(
+                            f"[弹窗诊断] 弹窗点击疑似无效，popHtml={pop_html} | btnInfo={btn_info_str}",
+                            level="warning",
+                        )
+                self._dismiss_subq_modal_last_ts = now
+                self._sleep_cancelable(0.3)
+                return True
+            if isinstance(res, dict):
+                self._dismiss_subq_modal_last_ts = 0.0
+        except Exception:
+            pass
+        return False
+
     def _wait_for_question_change(
         self,
         prev_sig: str,
@@ -1440,6 +1674,7 @@ class PipelineController:
         while (time.monotonic() - t0) < max_wait:
             if not self._sleep_cancelable(0.22):
                 return ""
+            self._dismiss_unanswered_subq_modal()
             elapsed = time.monotonic() - t0
             allow_inter = elapsed >= 1.4
             if not self._is_page_dom_ready(allow_interactive=allow_inter):
@@ -1529,6 +1764,10 @@ class PipelineController:
             except Exception:
                 pass
 
+        if not hasattr(self, "_consecutive_blank_captures"):
+            self._consecutive_blank_captures = 0
+        if not hasattr(self, "_blank_skip_logged"):
+            self._blank_skip_logged = False
         fid = None if target_frame.is_main else target_frame.frame_id
         captured_count = 0
         max_slices_per_question = 5
@@ -1687,7 +1926,19 @@ class PipelineController:
                             bad_reason = "题干顶部被裁剪"
 
                     capture_invalid_reason = bad_reason
+                    if bad_reason == "空白/未渲染帧":
+                        self._consecutive_blank_captures += 1
+                    else:
+                        self._consecutive_blank_captures = 0
                     if not bad_reason or capture_attempt >= 2:
+                        break
+                    if bad_reason == "空白/未渲染帧" and self._consecutive_blank_captures >= 2:
+                        if not self._blank_skip_logged:
+                            self._blank_skip_logged = True
+                            event_bus.emit_log(
+                                "  [截图跳过] 连续空白帧（疑似关屏/后台未渲染），跳过重截并仅保留文本题干。",
+                                level="warning",
+                            )
                         break
                     event_bus.emit_log(
                         f"  [截图校验] 第 {item['id']} 题截图疑似{bad_reason}，重新滚动重截 ({capture_attempt + 1}/2)...",
@@ -1696,7 +1947,8 @@ class PipelineController:
                     if not self._sleep_cancelable(0.45):
                         return captured_count
 
-                if not paused_here and not self._paused and final_png:
+                is_blank_capture = bool(capture_invalid_reason and "空白/未渲染帧" in capture_invalid_reason)
+                if not paused_here and not self._paused and final_png and not is_blank_capture:
                     img_path = IMG_DIR / f"q_{item['id']}.png"
                     img_path.write_bytes(final_png)
                     item["image"] = str(img_path)
@@ -1711,6 +1963,11 @@ class PipelineController:
                     captured_this = True
                     if final_slices_count > 1:
                         event_bus.emit_log(f"  [长图拼接] 第 {item['id']} 题超出一屏，已自动拼接 {final_slices_count} 段完整截图")
+                elif not paused_here and not self._paused and is_blank_capture:
+                    item.pop("image", None)
+                    item.pop("image_b64", None)
+                    item["capture_invalid"] = True
+                    item["capture_invalid_reason"] = capture_invalid_reason
             except Exception as e:
                 event_bus.emit_log(f"  [提示] 第 {item['id']} 题截图跳过: {e}", level="warning")
             finally:
@@ -1761,9 +2018,46 @@ class PipelineController:
             except Exception:
                 pass
 
-        sub_js = build_chapter_quiz_submit_js(card_index=card_index) if mode_code == "chapter" else build_exam_submit_js()
-        raw_sub = self.bridge.eval_js(sub_js, frame_id=fid if mode_code == "chapter" else None)
-        sub_res = parse_js_json(raw_sub)
+        if mode_code == "chapter":
+            sub_js = build_chapter_quiz_submit_js(card_index=card_index)
+            raw_sub = self.bridge.eval_js(sub_js, frame_id=fid)
+            sub_res = parse_js_json(raw_sub)
+            clicked = bool(isinstance(sub_res, dict) and sub_res.get("ok"))
+        else:
+            raw_sub = self.bridge.eval_js(build_exam_submit_js(), frame_id=None)
+            sub_res = parse_js_json(raw_sub)
+            clicked = bool(isinstance(sub_res, dict) and (sub_res.get("clicked") or sub_res.get("ok")))
+            if not clicked:
+                try:
+                    low_url = str(self.bridge.get_url() or "").lower()
+                    if "isphone=true" in low_url and "/exam/phone/preview" not in low_url:
+                        event_bus.emit_log("  [手机端交卷] 当前答题页未找到交卷按钮，正在进入整卷预览/交卷页...")
+                        try:
+                            enter_raw = self.bridge.eval_js(build_enter_exam_preview_js(), frame_id=None, timeout=8.0)
+                            enter_res = parse_js_json(enter_raw)
+                            if isinstance(enter_res, dict) and enter_res.get("via"):
+                                event_bus.emit_log(f"  [手机端交卷] 已触发进入预览页（{enter_res.get('via')}）")
+                        except Exception:
+                            pass
+                        entered_preview = False
+                        t0 = time.monotonic()
+                        while (time.monotonic() - t0) < 5.0:
+                            if self._stop_requested:
+                                return False, "已取消提交"
+                            cur_low = str(self.bridge.get_url() or "").lower()
+                            if "preview" in cur_low or "questionanswerstatic" in cur_low:
+                                entered_preview = True
+                                break
+                            if not self._sleep_cancelable(0.25):
+                                return False, "已取消提交"
+                        if entered_preview:
+                            self._wait_for_page_dom_ready(max_wait=2.0)
+                        raw_sub = self.bridge.eval_js(build_exam_submit_js(), frame_id=None)
+                        sub_res = parse_js_json(raw_sub)
+                        clicked = bool(isinstance(sub_res, dict) and (sub_res.get("clicked") or sub_res.get("ok")))
+                except Exception as exc:
+                    event_bus.emit_log(f"  [手机端交卷] 进入整卷预览/交卷页异常: {exc}", level="warning")
+
         if not (isinstance(sub_res, dict) and sub_res.get("ok")):
             msg = sub_res.get("message") if isinstance(sub_res, dict) else str(raw_sub)
             return False, str(msg or "未找到提交按钮")
@@ -2024,6 +2318,8 @@ class PipelineController:
         """
         cfg = load_config()
         scan_t0 = time.time()
+        self._consecutive_blank_captures = 0
+        self._blank_skip_logged = False
         self._emit_task_state(
             True,
             stage="scanning",
@@ -2033,26 +2329,59 @@ class PipelineController:
             started_at=start_wall,
         )
         # 1. 若当前不在第 1 题（存在“上一题”按钮），先通过答题卡直接跳回第 1 题以采集全卷所有题目
+        def _is_at_first_question() -> bool:
+            try:
+                if self._get_url_question_index() == 0:
+                    return True
+                raw_p = self.bridge.eval_js(build_prev_question_js(click=False), frame_id=None, timeout=4.0)
+                p = parse_js_json(raw_p)
+                if isinstance(p, dict):
+                    return not p.get("found")
+            except Exception:
+                pass
+            return False
+
+        def _fallback_prev_to_first() -> None:
+            # 兜底：连续点击上一题回到第 1 题
+            for _ in range(100):
+                if self._stop_requested:
+                    return
+                ok_p, _ = self._wait_if_paused()
+                if not ok_p:
+                    return
+                _, cur_s = self._peek_questions_snapshot()
+                rp = parse_js_json(self.bridge.eval_js(build_prev_question_js(click=True), frame_id=None, timeout=5.0))
+                if not (isinstance(rp, dict) and rp.get("clicked")):
+                    break
+                self._dismiss_unanswered_subq_modal()
+                if not self._wait_for_question_change(cur_s, max_wait=3.0):
+                    break
+
         try:
             raw_prev = self.bridge.eval_js(build_prev_question_js(click=False), frame_id=None, timeout=4.0)
             hp = parse_js_json(raw_prev)
             if isinstance(hp, dict) and hp.get("found"):
-                event_bus.emit_log(f"[{mode_label}] 当前不在第 1 题，正在通过答题卡直接跳回第 1 题以浏览全卷...")
+                event_bus.emit_log(f"[{mode_label}] 当前不在第 1 题，正在尝试优先通过答题卡直接跳回第 1 题以浏览全卷...")
                 jumped = self._jump_via_answer_sheet(0, "", mode_label)
+                if not jumped and "isphone=true" not in (self.bridge.get_url() or "").lower():
+                    jumped = self._jump_to_first_by_url(mode_label)
                 if not jumped:
-                    # 兜底：连续点击上一题回到第 1 题
-                    for _ in range(100):
-                        if self._stop_requested:
-                            return
-                        ok_p, _ = self._wait_if_paused()
-                        if not ok_p:
-                            return
-                        _, cur_s = self._peek_questions_snapshot()
-                        rp = parse_js_json(self.bridge.eval_js(build_prev_question_js(click=True), frame_id=None, timeout=5.0))
-                        if not (isinstance(rp, dict) and rp.get("clicked")):
-                            break
-                        if not self._wait_for_question_change(cur_s, max_wait=3.0):
-                            break
+                    _fallback_prev_to_first()
+                if self._stop_requested:
+                    return
+                at_first = _is_at_first_question()
+                if not at_first:
+                    _fallback_prev_to_first()
+                    if self._stop_requested:
+                        return
+                    at_first = _is_at_first_question()
+                if not at_first:
+                    event_bus.emit_log(
+                        "未能回到第 1 题，已停止全卷扫描以避免题号错位，请手动回到第 1 题后重试",
+                        level="warning",
+                    )
+                    return
+                event_bus.emit_log("已回到第 1 题")
         except Exception:
             pass
 
@@ -2970,6 +3299,8 @@ class PipelineController:
         """Scan, screenshot, AI-think (with live stopwatch), fill, and optionally auto-submit (chapter quiz only)."""
         cfg = load_config()
         step_t0 = time.time()
+        self._consecutive_blank_captures = 0
+        self._blank_skip_logged = False
         frames = self.bridge.list_frames()
         card_hint = f"（定位任务卡 #{card_index + 1}）" if card_index is not None else ""
         self._emit_task_state(

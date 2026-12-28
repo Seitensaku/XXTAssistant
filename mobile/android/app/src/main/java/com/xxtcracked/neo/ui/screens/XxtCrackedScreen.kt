@@ -252,12 +252,15 @@ fun XxtCrackedScreen(
         PythonBackendManager.accountSwitchEvents.collect { payload ->
             when {
                 payload.startsWith("done:") -> {
-                    val user = payload.removePrefix("done:").trim()
+                    val rawDone = payload.removePrefix("done:")
+                    val parts = rawDone.split("|", limit = 2)
+                    val user = parts.getOrNull(0)?.trim().orEmpty()
+                    val uid = parts.getOrNull(1)?.trim().orEmpty()
                     studyConsoleExpanded = false
-                    studyV2State.onAccountSwitchCompleted()
+                    studyV2State.onAccountSwitchCompleted(switchedUid = uid)
                     activeTabKey = AppTab.STUDY.key
                     snackbarHostState.showSnackbar(
-                        if (user.isNotBlank()) "已切换至账号 $user，正在刷新课程" else "账号切换完成，正在刷新课程",
+                        if (user.isNotBlank()) "已切换至账号 $user，正在加载数据" else "账号切换完成，正在加载数据",
                     )
                 }
                 payload.startsWith("auth_error:") -> {

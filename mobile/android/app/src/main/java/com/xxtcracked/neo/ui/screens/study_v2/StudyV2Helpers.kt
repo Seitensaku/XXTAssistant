@@ -112,6 +112,18 @@ object StudyCourseCacheStore {
         return bestUid
     }
 
+    fun setLastActiveUid(context: Context, uid: String) {
+        val clean = uid.trim()
+        if (clean.isBlank()) return
+        runCatching {
+            context.applicationContext
+                .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .edit()
+                .putString(KEY_LAST_ACTIVE_UID, clean)
+                .apply()
+        }
+    }
+
     fun resolveCurrentChaoxingUid(): String {
         val cm = runCatching { CookieManager.getInstance() }.getOrNull() ?: return ""
         val urls = listOf(

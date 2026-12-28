@@ -28,6 +28,7 @@ from .config import (
     DEEPSEEK_PRESET_MODELS,
     DOUBAO_PRESET_MODELS,
     KIMI_PRESET_MODELS,
+    MINIMAX_PRESET_MODELS,
     load_codex_models,
     parse_claude_models_payload,
     parse_codex_models_payload,
@@ -102,6 +103,30 @@ OPENAI_API_SPECS: dict[str, dict[str, Any]] = {
         "thinking_mode": "thinking_obj",
         "presets": KIMI_PRESET_MODELS,
     },
+    "minimax": {
+        "provider_name": "MiniMax API",
+        "display_name": "MiniMax API",
+        "chat_url": "https://api.minimaxi.com/v1/chat/completions",
+        "models_url": "https://api.minimaxi.com/v1/models",
+        "region_urls": {
+            "cn": (
+                "https://api.minimaxi.com/v1/chat/completions",
+                "https://api.minimaxi.com/v1/models",
+            ),
+            "intl": (
+                "https://api.minimax.io/v1/chat/completions",
+                "https://api.minimax.io/v1/models",
+            ),
+        },
+        "region_field": "minimax_region",
+        "default_region": "cn",
+        "key_field": "minimax_api_key",
+        "model_field": "minimax_model",
+        "effort_field": "minimax_reasoning_effort",
+        "default_model": "MiniMax-M4",
+        "thinking_mode": "openai_compat",
+        "presets": MINIMAX_PRESET_MODELS,
+    },
     "custom": {
         "provider_name": "自定义 API",
         "display_name": "自定义 API",
@@ -129,6 +154,8 @@ PROVIDER_TO_API_TARGET: dict[str, str] = {
     "Doubao API": "doubao",
     "Kimi API": "kimi",
     "Moonshot API": "kimi",
+    "MiniMax API": "minimax",
+    "MiniMax": "minimax",
     "自定义 API": "custom",
     "Custom API": "custom",
 }
@@ -137,6 +164,15 @@ PROVIDER_TO_API_TARGET: dict[str, str] = {
 def _resolve_openai_api_urls(target: str, config: dict[str, Any]) -> tuple[str, str]:
     """Resolve (chat_url, models_url) for built-in or OpenAI-compatible custom providers."""
     spec = OPENAI_API_SPECS[target]
+    region_urls = spec.get("region_urls")
+    region_field = spec.get("region_field")
+    if isinstance(region_urls, dict) and region_field:
+        reg = str(config.get(region_field) or spec.get("default_region") or "cn").strip().lower()
+        if reg in ("global", "overseas", "io"):
+            reg = "intl"
+        pair = region_urls.get(reg) or region_urls.get(spec.get("default_region") or "cn")
+        if pair:
+            return pair[0], pair[1]
     if target != "custom":
         return spec["chat_url"], spec["models_url"]
     raw_base = (config.get("custom_base_url") or "").strip().rstrip("/")
@@ -163,6 +199,7 @@ _NON_CHAT_MODEL_MARKERS = (
     "bge-",
     "gte-",
     "rerank",
+    "embo-",
     # Image / video generation & editing
     "wanx",
     "wan2",
@@ -185,6 +222,9 @@ _NON_CHAT_MODEL_MARKERS = (
     "gpt-image",
     "qwen-image",
     "z-image",
+    "image-01",
+    "video-01",
+    "hailuo",
     "image-generation",
     "text-to-image",
     "img2img",
@@ -197,6 +237,8 @@ _NON_CHAT_MODEL_MARKERS = (
     # Audio / speech / TTS / ASR / realtime
     "whisper",
     "tts",
+    "t2a-",
+    "music-",
     "asr",
     "paraformer",
     "cosyvoice",
@@ -435,7 +477,7 @@ def _parse_reasoning_effort_error(err_body: str) -> list[str]:
         return []
 
     indicator = re.search(
-        r"(?:expected\s+one\s+of|must\s+be\s+one\s+of|must\s+be\s+in|one\s+of\s*:?|allowed\s+values?\s*:?|supported\s+values?\s*:?|valid\s+values?\s*:?)",
+        r"(?:expected\s+one\s+of|must\s+be\s+one\s+of|must\s+be\s+in|one\s+of\s*:?|allowed\s+values?\s*:?|supported\s+values?\s*:?|valid\s+values?\s*:?|allowed\s*:|supported\s*:|valid\s*:)",
         msg,
         re.IGNORECASE,
     )
@@ -443,12 +485,14 @@ def _parse_reasoning_effort_error(err_body: str) -> list[str]:
         return []
 
     tail = msg[indicator.end() :]
-    # Stop at common trailing metadata markers such as "at line 1" or "(request_id:"
-    stop = re.search(r"\bat\s+line\s+\d|\(request_id:", tail, re.IGNORECASE)
+    # Stop at closing parenthesis or common trailing metadata markers such as "at line 1" or "(request_id:"
+    stop = re.search(r"\)|\bat\s+line\s+\d|\(request_id:", tail, re.IGNORECASE)
     if stop:
         tail = tail[: stop.start()]
 
     raw_tokens = re.findall(r"[`'\"]\s*([a-zA-Z0-9_-]+)\s*[`'\"]", tail)
+    if not raw_tokens:
+        raw_tokens = re.findall(r"[a-zA-Z0-9_-]+", tail)
     if not raw_tokens:
         return []
 
@@ -611,6 +655,12 @@ def _response_has_reasoning_content(body: str) -> bool:
         val = msg.get(k)
         if isinstance(val, str) and val.strip():
             return True
+    details = msg.get("reasoning_details")
+    if (isinstance(details, list) and details) or (isinstance(details, str) and details.strip()):
+        return True
+    content = msg.get("content")
+    if isinstance(content, str) and "<think>" in content.lower():
+        return True
     return False
 
 
@@ -804,11 +854,20 @@ def get_api_model_thinking_profile(
             return _profile_toggle("enabled")
         return _profile_none()
 
+    if t == "minimax":
+        if m.startswith(("minimax-m4", "minimax-m3")):
+            return _profile_efforts(["low", "medium", "high", "xhigh", "max"], default="medium")
+        if m.startswith(("minimax-m2", "minimax-m1")) or "thinking" in m or "reasoner" in m:
+            return _profile_toggle("enabled")
+        return _profile_none()
+
     # custom (OpenAI-compatible)
     if re.match(r"^(?:openai/)?(?:o1|o3|o4-mini)(?:$|[-_])", m):
         return _profile_efforts(["low", "medium", "high"], default="medium")
     if re.match(r"^(?:openai/)?gpt-5(?:$|[-_.])", m):
         return _profile_efforts(["minimal", "low", "medium", "high"], default="medium")
+    if re.search(r"(?:^|/)minimax-m[34]", m):
+        return _profile_efforts(["low", "medium", "high", "xhigh", "max"], default="medium")
     if (
         "reasoner" in m
         or re.search(r"(?:^|/)qwq", m)
@@ -820,6 +879,7 @@ def get_api_model_thinking_profile(
         re.search(r"(?:^|/)deepseek-chat", m)
         or re.search(r"(?:^|/)glm-4\.[567]", m)
         or re.search(r"(?:^|/)kimi-k2\.5", m)
+        or re.search(r"(?:^|/)minimax-m[12]", m)
         or (re.search(r"(?:^|/)qwen3", m) and "-instruct" not in m)
     ):
         return _profile_toggle("enabled")
@@ -831,6 +891,10 @@ def extract_json_object(content: str) -> dict[str, Any]:
     text = (content or "").strip()
     if not text:
         raise ValueError("模型返回内容为空")
+
+    stripped = re.sub(r"<think>[\s\S]*?</think>", "", text, flags=re.IGNORECASE).strip()
+    if stripped:
+        text = stripped
 
     fence_match = re.search(r"```(?:json)?\s*([\s\S]*?)\s*```", text, re.IGNORECASE)
     if fence_match:
@@ -873,21 +937,57 @@ def extract_json_object(content: str) -> dict[str, Any]:
     raise ValueError(f"未能从模型输出中提取有效 JSON：\n{text[:300]}")
 
 
+def _get_question_image_paths(q: dict[str, Any]) -> list[str]:
+    paths: list[str] = []
+    raw_list = q.get("images")
+    if isinstance(raw_list, list):
+        for p in raw_list:
+            s = str(p or "").strip()
+            if s and s not in paths:
+                paths.append(s)
+    single = str(q.get("image") or "").strip()
+    if single and single not in paths:
+        paths.insert(0, single)
+    return paths
+
+
+def _get_question_images_b64(q: dict[str, Any]) -> list[str]:
+    out: list[str] = []
+    raw_list = q.get("images_b64")
+    if isinstance(raw_list, list):
+        for item in raw_list:
+            s = str(item or "").strip()
+            if s and s not in out:
+                out.append(s)
+    single_b64 = str(q.get("image_b64") or "").strip()
+    if single_b64 and single_b64 not in out:
+        out.insert(0, single_b64)
+    if not out:
+        for img_path in _get_question_image_paths(q):
+            p = Path(img_path)
+            if p.exists():
+                out.append(base64.b64encode(p.read_bytes()).decode("ascii"))
+    return out
+
+
 def build_text_prompt(questions: list[dict[str, Any]], include_local_images: bool = True) -> str:
     lines = [
         "请分析并解答以下练习条目，严格只输出一个纯 JSON 对象，不要包含 Markdown 代码块标记或多余解释。",
         '格式示例：{"1": ["A"], "2": ["A", "C"], "3": ["对"], "4": ["第一空答案", "第二空答案"], "5": ["解：详细推导步骤...最终结果"]}',
-        "规则：1. 单选题数组放1个选项字母；2. 多选题放多个选项字母；3. 判断题放[\"对\"]或[\"错\"]；4. 填空题按空的顺序放对应数量的简洁最终答案（不要写“解：”或推导步骤，不要用 $ 符号或 LaTeX 命令包裹，分数写如 -4/9、幂写如 e^6、坐标写如 (1,0)、乘法尽量省略 * 如 2xsin(x^4)，直接输出最简标准文本形式）；5. 计算题/简答题数组内放完整推导步骤与答案字符串。",
+        "规则：1. 单选题数组放1个选项字母；2. 多选题放多个选项字母；3. 判断题放[\"对\"]或[\"错\"]；4. 填空题按空的顺序放对应数量的简洁最终答案（不要写“解：”或推导步骤，不要用 $ 符号或 LaTeX 命令包裹，分数写如 -4/9、幂写如 e^6、坐标写如 (1,0)、乘法尽量省略 * 如 2xsin(x^4)，直接输出最简标准文本形式）；5. 计算题/简答题数组内放完整推导步骤与答案字符串；6. 完型填空/阅读理解/材料分析等含多小题的复合题按小题顺序在数组中返回与小题数完全一致的元素数量（单选小题放单个字母如 \"A\"，多选小题将正确字母合并为一个元素如 \"ACD\"，判断小题放 \"对\"/\"错\"，填空或简答小题直接放答案文本）；7. 排序题按正确先后顺序返回单个字母组成的数组（如 [A,D,B,C]，不要用箭头连成一个字符串）；8. 选词填空优先返回选项字母（如 [C] 或按空顺序返回字母）；9. 连线题/匹配题按左列顺序返回配对数组（如 [\"1-B\", \"2-A\", \"3-C\"]）。",
         "条目列表如下：",
     ]
     for q in questions:
         block = f"第 {q['id']} 项（类型：{q['type']}）：\n"
-        if include_local_images and q.get("image") and q.get("hasFontSecret"):
-            block += f"[本题页面启用了特殊显示字体，提取的文本已失真省略，请直接完整阅读本地题目截图作答: {q['image']}]"
+        img_paths = _get_question_image_paths(q)
+        if include_local_images and img_paths and q.get("hasFontSecret"):
+            joined = ", ".join(img_paths)
+            block += f"[本题页面启用了特殊显示字体，提取的文本已失真省略，请直接完整阅读本地题目截图作答: {joined}]"
         else:
             block += str(q["text"])
-            if include_local_images and q.get("image"):
-                block += f"\n[请读取本地图片文件获取完整题干与公式: {q['image']}]"
+            if include_local_images and img_paths:
+                joined = ", ".join(img_paths)
+                block += f"\n[请读取本地图片文件获取完整题干与公式: {joined}]"
         lines.append(block)
     return "\n\n".join(lines)
 
@@ -899,29 +999,28 @@ def _build_deepseek_multimodal_content(questions: list[dict[str, Any]]) -> list[
             "text": (
                 "请分析并解答以下练习条目（包含附带的题目高清截图），严格只输出一个纯 JSON 对象，不要包含 Markdown 代码块标记或多余解释。\n"
                 '格式示例：{"1": ["A"], "2": ["A", "C"], "3": ["对"], "4": ["第一空答案", "第二空答案"], "5": ["解：详细推导步骤...最终结果"]}\n'
-                "规则：1. 单选题数组放1个选项字母；2. 多选题放多个选项字母；3. 判断题放[\"对\"]或[\"错\"]；4. 填空题按空的顺序放对应数量的简洁最终答案（不要写“解：”或推导步骤，不要用 $ 符号或 LaTeX 命令包裹，分数写如 -4/9、幂写如 e^6、坐标写如 (1,0)、乘法尽量省略 * 如 2xsin(x^4)，直接输出最简标准文本形式）；5. 计算题/简答题数组内放完整推导步骤与答案字符串。"
+                "规则：1. 单选题数组放1个选项字母；2. 多选题放多个选项字母；3. 判断题放[\"对\"]或[\"错\"]；4. 填空题按空的顺序放对应数量的简洁最终答案（不要写“解：”或推导步骤，不要用 $ 符号或 LaTeX 命令包裹，分数写如 -4/9、幂写如 e^6、坐标写如 (1,0)、乘法尽量省略 * 如 2xsin(x^4)，直接输出最简标准文本形式）；5. 计算题/简答题数组内放完整推导步骤与答案字符串；6. 完型填空/阅读理解/材料分析等含多小题的复合题按小题顺序在数组中返回与小题数完全一致的元素数量（单选小题放单个字母如 \"A\"，多选小题将正确字母合并为一个元素如 \"ACD\"，判断小题放 \"对\"/\"错\"，填空或简答小题直接放答案文本）；7. 排序题按正确先后顺序返回单个字母组成的数组（如 [A,D,B,C]，不要用箭头连成一个字符串）；8. 选词填空优先返回选项字母（如 [C] 或按空顺序返回字母）；9. 连线题/匹配题按左列顺序返回配对数组（如 [\"1-B\", \"2-A\", \"3-C\"]）。"
             ),
         }
     ]
     for q in questions:
-        b64_data = q.get("image_b64")
-        if not b64_data and q.get("image"):
-            p = Path(q["image"])
-            if p.exists():
-                b64_data = base64.b64encode(p.read_bytes()).decode("ascii")
+        b64_list = _get_question_images_b64(q)
 
-        if q.get("hasFontSecret") and b64_data:
+        if q.get("hasFontSecret") and b64_list:
             # 字体混淆题不附带乱码原文，避免干扰多模态视觉识别
             text_block = f"\n第 {q['id']} 项（类型：{q['type']}）：[本题文字经过网页字体混淆，请直接完整阅读下方题目截图中的题干与选项并作答]"
         else:
             text_block = f"\n第 {q['id']} 项（类型：{q['type']}）：\n{q['text']}"
+            if len(b64_list) > 1:
+                text_block += f"\n（本题内容较长，共附带 {len(b64_list)} 张自上而下的连续截图，请综合阅读）"
         parts.append({"type": "text", "text": text_block})
 
-        if b64_data:
+        for b64_data in b64_list:
+            mime = "image/jpeg" if b64_data.startswith("/9j/") else "image/png"
             parts.append(
                 {
                     "type": "image_url",
-                    "image_url": {"url": f"data:image/png;base64,{b64_data}"},
+                    "image_url": {"url": f"data:{mime};base64,{b64_data}"},
                 }
             )
     return parts
@@ -1030,7 +1129,10 @@ def _call_openai_api(
         # 用户显式选择「关闭思考」(none / off) 时原样尊重，不走此回退。
         effort = str(thinking_profile.get("default") or "").strip().lower()
     allow_vision = bool(config.get("custom_vision", True)) if target == "custom" else True
-    has_images = allow_vision and any(q.get("image_b64") or q.get("image") for q in questions)
+    has_images = allow_vision and any(
+        q.get("images_b64") or q.get("image_b64") or q.get("images") or q.get("image")
+        for q in questions
+    )
 
     def make_payload(user_content: Any) -> tuple[dict[str, Any], int]:
         payload: dict[str, Any] = {
@@ -1163,6 +1265,7 @@ PROVIDER_CONCURRENCY_PROFILES: dict[str, dict[str, int]] = {
     "智谱 API": {"default": 1, "max": 1},
     "豆包 API": {"default": 1, "max": 1},
     "Kimi API": {"default": 1, "max": 1},
+    "MiniMax API": {"default": 1, "max": 1},
     "自定义 API": {"default": 1, "max": 1},
     "Antigravity (Gemini)": {"default": 1, "max": 1},
     "Antigravity (agy)": {"default": 1, "max": 1},
@@ -1290,8 +1393,13 @@ def _estimate_question_weight(q: dict[str, Any]) -> float:
     else:
         w = 1.2
 
-    if q.get("image_b64") or q.get("image"):
-        w += 0.8
+    img_count = max(
+        len(q.get("images_b64") or []) if isinstance(q.get("images_b64"), list) else 0,
+        len(q.get("images") or []) if isinstance(q.get("images"), list) else 0,
+        1 if (q.get("image_b64") or q.get("image")) else 0,
+    )
+    if img_count > 0:
+        w += 0.8 * img_count
 
     text_len = len(str(q.get("text") or ""))
     if text_len > 500:
@@ -1316,9 +1424,16 @@ def split_questions_into_batches(
     max_images = 8 if heavy_thinking else 16
 
     weights = [_estimate_question_weight(q) for q in questions]
-    has_img_flags = [bool(q.get("image_b64") or q.get("image")) for q in questions]
+    img_counts = [
+        max(
+            len(q.get("images_b64") or []) if isinstance(q.get("images_b64"), list) else 0,
+            len(q.get("images") or []) if isinstance(q.get("images"), list) else 0,
+            1 if (q.get("image_b64") or q.get("image")) else 0,
+        )
+        for q in questions
+    ]
     total_w = sum(weights)
-    total_imgs = sum(1 for flag in has_img_flags if flag)
+    total_imgs = sum(img_counts)
     if len(questions) <= max_items and total_w <= max_weight and total_imgs <= max_images:
         return [list(questions)]
 
@@ -1335,7 +1450,7 @@ def split_questions_into_batches(
     cur_weight = 0.0
     cur_imgs = 0
 
-    for idx, (q, qw, q_has_img) in enumerate(zip(questions, weights, has_img_flags)):
+    for idx, (q, qw, q_img_cnt) in enumerate(zip(questions, weights, img_counts)):
         remaining_items = len(questions) - idx
         remaining_slots = k - len(batches)
         if cur_batch and remaining_slots > 1:
@@ -1343,7 +1458,7 @@ def split_questions_into_batches(
             over_hard = (
                 len(cur_batch) >= max_items
                 or (cur_weight + qw > max_weight)
-                or (q_has_img and cur_imgs + 1 > max_images)
+                or (q_img_cnt > 0 and cur_imgs + q_img_cnt > max_images)
             )
             over_balanced = len(cur_batch) >= slot_target_n or (cur_weight + qw > target_w * 1.12 and cur_weight >= target_w * 0.72)
             # 仅当剩余题目足够填满剩余批次时才切分
@@ -1351,12 +1466,11 @@ def split_questions_into_batches(
                 batches.append(cur_batch)
                 cur_batch = [q]
                 cur_weight = qw
-                cur_imgs = 1 if q_has_img else 0
+                cur_imgs = q_img_cnt
                 continue
         cur_batch.append(q)
         cur_weight += qw
-        if q_has_img:
-            cur_imgs += 1
+        cur_imgs += q_img_cnt
 
     if cur_batch:
         batches.append(cur_batch)
@@ -1439,7 +1553,9 @@ def _run_single_ai_call(
         content = invoke_cli_prompt("claude", prompt, config, should_stop=should_stop)
     elif provider in ("Codex (ChatGPT)", "Codex (codex)"):
         prompt = build_text_prompt(questions, include_local_images=True)
-        img_paths = [str(q["image"]) for q in questions if q.get("image")]
+        img_paths: list[str] = []
+        for q in questions:
+            img_paths.extend(_get_question_image_paths(q))
         content = invoke_cli_prompt("codex", prompt, config, images=img_paths, should_stop=should_stop)
     else:
         raise ValueError(f"未知的 AI 引擎: {provider}")
@@ -1760,6 +1876,7 @@ def recognize_gesture_from_image(
         api_key = (config.get(spec["key_field"]) or "").strip()
         if not api_key:
             raise ValueError(f"请先在「账号与 AI 设置」填写 {disp} Key，或切换其他 AI 引擎。")
+        chat_url, _models_url = _resolve_openai_api_urls(api_target, config)
         model = (config.get(spec["model_field"]) or spec["default_model"]).strip()
         payload: dict[str, Any] = {
             "model": model,
@@ -1777,12 +1894,12 @@ def recognize_gesture_from_image(
         if spec["thinking_mode"] == "deepseek" and effort in ("none", "low", "medium", "high", "max"):
             payload["reasoning_effort"] = effort
         try:
-            content = _post_openai_chat(spec["chat_url"], payload, api_key, 120)
+            content = _post_openai_chat(chat_url, payload, api_key, 120)
         except urllib.error.HTTPError as e:
             err_body = e.read().decode("utf-8", errors="replace")
             if _is_optional_param_http_error(e.code, err_body) and not _is_unsupported_vision_http_error(e.code, err_body):
                 try:
-                    content = _post_openai_chat(spec["chat_url"], _strip_optional_chat_params(payload), api_key, 120)
+                    content = _post_openai_chat(chat_url, _strip_optional_chat_params(payload), api_key, 120)
                 except urllib.error.HTTPError as e2:
                     err2 = e2.read().decode("utf-8", errors="replace")
                     raise RuntimeError(
@@ -2450,14 +2567,29 @@ def get_active_ai_engine_status(config: dict[str, Any], timeout_sec: int = 15) -
             cached_prof = None
         profile = cached_prof or get_api_model_thinking_profile(api_target, model)
 
-        def _fmt_api_effort(prof: dict[str, Any]) -> str:
+        def _resolve_api_effort(prof: dict[str, Any]) -> tuple[str, str]:
             if not prof.get("supported"):
-                return "无（不支持调节）"
+                return "", "不支持调节"
             if not prof.get("configurable"):
-                return str(prof.get("fixed_label") or "固定开启思考")
-            return _format_effort_label(effort or str(prof.get("default") or ""))
+                return "", str(prof.get("fixed_label") or "固定开启思考")
+            efforts_list = prof.get("efforts") or []
+            valid_map: dict[str, str] = {}
+            first_val = ""
+            for item in efforts_list:
+                if isinstance(item, dict):
+                    v = str(item.get("value") or "").strip().lower()
+                    if v:
+                        if not first_val:
+                            first_val = v
+                        valid_map[v] = str(item.get("label") or "").strip() or _format_effort_label(v)
+            if valid_map:
+                prof_default = str(prof.get("default") or "").strip().lower()
+                resolved = effort if effort in valid_map else (prof_default if prof_default in valid_map else first_val)
+                return resolved, valid_map[resolved]
+            resolved = effort or str(prof.get("default") or "").strip().lower()
+            return resolved, _format_effort_label(resolved)
 
-        effort_label = _fmt_api_effort(profile)
+        resolved_effort, effort_label = _resolve_api_effort(profile)
 
         api_key = (config.get(spec["key_field"]) or "").strip()
         if not api_key:
@@ -2466,7 +2598,7 @@ def get_active_ai_engine_status(config: dict[str, Any], timeout_sec: int = 15) -
                 "engine_ok": False,
                 "provider": provider,
                 "model": model,
-                "effort": effort,
+                "effort": resolved_effort,
                 "effort_label": effort_label,
                 "status_text": "异常 · 未配置 API Key",
             }
@@ -2477,7 +2609,7 @@ def get_active_ai_engine_status(config: dict[str, Any], timeout_sec: int = 15) -
                     "engine_ok": False,
                     "provider": provider,
                     "model": model,
-                    "effort": effort,
+                    "effort": resolved_effort,
                     "effort_label": effort_label,
                     "status_text": "异常 · 未配置自定义 API 地址",
                 }
@@ -2487,7 +2619,7 @@ def get_active_ai_engine_status(config: dict[str, Any], timeout_sec: int = 15) -
                     "engine_ok": False,
                     "provider": provider,
                     "model": "",
-                    "effort": effort,
+                    "effort": resolved_effort,
                     "effort_label": effort_label,
                     "status_text": "异常 · 未配置模型名称",
                 }
@@ -2499,13 +2631,13 @@ def get_active_ai_engine_status(config: dict[str, Any], timeout_sec: int = 15) -
             if not model or not cached_models or model in cached_models:
                 cached_entry_prof = (session_entry.get("model_profiles") or {}).get(model)
                 if isinstance(cached_entry_prof, dict):
-                    effort_label = _fmt_api_effort(cached_entry_prof)
+                    resolved_effort, effort_label = _resolve_api_effort(cached_entry_prof)
                 return {
                     "ok": True,
                     "engine_ok": True,
                     "provider": provider,
                     "model": model,
-                    "effort": effort,
+                    "effort": resolved_effort,
                     "effort_label": effort_label,
                     "status_text": str(session_entry.get("status_text") or "正常 · 已连接"),
                 }
@@ -2515,14 +2647,14 @@ def get_active_ai_engine_status(config: dict[str, Any], timeout_sec: int = 15) -
         if engine_ok:
             probed_prof = (st.get("model_profiles") or {}).get(model)
             if isinstance(probed_prof, dict):
-                effort_label = _fmt_api_effort(probed_prof)
+                resolved_effort, effort_label = _resolve_api_effort(probed_prof)
         status_text = "正常 · 已连接" if engine_ok else f"异常 · {st.get('message') or '连接失败'}"
         return {
             "ok": True,
             "engine_ok": engine_ok,
             "provider": provider,
             "model": model,
-            "effort": effort,
+            "effort": resolved_effort,
             "effort_label": effort_label,
             "status_text": status_text,
         }

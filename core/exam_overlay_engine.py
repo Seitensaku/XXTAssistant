@@ -6,10 +6,12 @@ import base64
 import json
 import os
 import re
+import threading
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
+import uuid
 from pathlib import Path
 from typing import Any, Callable
 
@@ -97,6 +99,8 @@ def _normalize_image_b64(image_b64: str | None) -> tuple[str, str]:
             if parsed_mime:
                 mime = parsed_mime
         raw = raw.strip()
+    elif raw.startswith("iVBOR"):
+        mime = "image/png"
     return raw, mime
 
 
@@ -192,10 +196,9 @@ def build_exam_overlay_prompt(
     mode_norm = (mode or "single").strip().lower()
     is_single_mode = mode_norm == "single"
     mode_desc = (
-        "自动连做模式（auto）：仅对单选/多选/判断/填空题自动给出 actions 与 next_node_id（此类客观题 explanation 可简短或留空 \"\" 以保证速度）；"
-        "但只要遇到计算题、证明题、简答题、解答题等主观题，必须设 actions 为 [] 且 next_node_id 为 null，并在 explanation 中给出完整 Markdown + LaTeX 解析！"
+        "自动连做模式（auto）：对所有可见可操作的题型（单选/多选/判断/填空/简答/计算/证明/论述/名词解释/程序等）均需返回精确 actions 与 next_node_id（客观题 explanation 可简短或留空 \"\" 以提速）。"
         if not is_single_mode
-        else "单题模式（single）：客观题/填空题仍需返回精确 actions（供用户按需点击“一键填入本题”），主观/计算/证明/简答题必须设 actions 为 [] 且 next_node_id 为 null；无论何种题型，都必须在 `explanation` 中给出完整清晰的 Markdown + LaTeX 解题过程。"
+        else "单题模式（single）：对所有可见可操作的题型（含单选/多选/判断/填空/简答/计算/证明/论述/名词解释/程序等），只要屏幕上有可点击选项或可编辑输入框（editable），就返回精确 actions 供用户一键填入；同时在 `explanation` 中给出完整清晰的 Markdown + LaTeX 解题过程。"
     )
     img_desc = (
         "附带一张已叠加 Set-of-Mark (SoM) 红色编号框 `[id]` 的手机屏幕截图，图中编号与下方无障碍控件列表的 `[id]` 一一对应。"
@@ -226,7 +229,7 @@ def build_exam_overlay_prompt(
         "1. 单选题 / 判断题：分析题干与选项，在 `actions` 中输出对应正确选项的 click 操作：`{\"type\": \"click\", \"node_id\": <id>, \"text\": \"\"}`。",
         "2. 多选题：在 `actions` 中按顺序输出多个对应正确选项的 click 操作。",
         "3. 填空题：在 `actions` 中针对可编辑输入框（editable）输出 fill 操作：`{\"type\": \"fill\", \"node_id\": <id>, \"text\": \"简洁准确答案\"}`。多空题按顺序输出多个 fill。",
-        "4. 计算题 / 证明题 / 简答题 / 解答题 / 论述题等主观题：严禁自动填写或跳转！必须输出 `\"actions\": []` 且 `\"next_node_id\": null`，并在 `explanation` 中写出完整 Markdown + LaTeX 解题步骤。",
+        "4. 计算题 / 证明题 / 简答题 / 解答题 / 论述题 / 名词解释 / 程序题等主观题：若屏幕上有可编辑输入框（editable），请在 `actions` 中输出 fill 操作 `{\"type\": \"fill\", \"node_id\": <editable_id>, \"text\": \"干净可读的纯文本答案（不要用 $ 或 LaTeX 转义符包裹）\"}`，并在 `explanation` 中给出完整解析；仅当屏幕完全没有任何可填写或可点击的作答控件时才将 `actions` 设为 []。",
         "5. 若选项包含图片或公式（Image / ImageView），务必选择该选项**最外层行容器或最左侧选项字母（A/B/C/D）**对应的 `node_id`，绝对不要选右侧纯图片节点！",
         "6. `node_id` 必须严格取自下方控件列表中的真实 `[id]` 整数。",
         explanation_rule.replace("6. ", "7. "),
@@ -333,14 +336,15 @@ def parse_exam_overlay_response(
         summary = f"{summary} {note}".strip() if summary else "已安全拦截交卷操作"
 
     is_non_question_page = "非答题" in question_type
+    # Allow filling subjective/calculation/short-answer/program questions whenever AI returned
+    # valid actions targeting real editable/clickable nodes; only mark manual_required when no
+    # executable action could be generated for a real question.
     manual_required = (
         bool(question_type)
         and (not is_non_question_page)
+        and (not filtered_actions)
         and (not is_auto_fillable_question_type(question_type))
     )
-    if manual_required:
-        filtered_actions = []
-        next_node_id = None
 
     return {
         "ok": True,
@@ -472,8 +476,13 @@ def _build_openai_payload(
         elif "thinking" in model_low:
             is_thinking_on = True
     elif thinking_mode == "openai_compat":
-        if effort in ("low", "medium", "high", "max"):
-            payload["reasoning_effort"] = "high" if effort == "max" else effort
+        if effort == "none":
+            payload["thinking"] = {"type": "disabled"}
+        elif effort == "enabled":
+            payload["thinking"] = {"type": "enabled"}
+            is_thinking_on = True
+        elif effort in ("low", "medium", "high", "xhigh", "max"):
+            payload["reasoning_effort"] = effort if target == "minimax" else ("high" if effort == "max" else effort)
             is_thinking_on = True
     else:
         if effort == "none":
@@ -683,3 +692,302 @@ def solve_exam_overlay(
         return parse_exam_overlay_response(raw_output, nodes)
 
     raise ValueError(f"未知的 AI 引擎: {raw_provider}")
+
+
+# ==================== 批量扫描-分批推理任务管理（复用主程序 ai_engine） ====================
+
+_BATCH_JOBS_LOCK = threading.Lock()
+_BATCH_JOBS: dict[str, dict[str, Any]] = {}
+_MAX_BATCH_JOBS = 8
+
+
+def _normalize_batch_answer_value(value: Any) -> list[str]:
+    """Normalize an AI answer value into a clean list of non-empty strings."""
+    if value is None:
+        return []
+    if isinstance(value, list):
+        out: list[str] = []
+        for item in value:
+            if item is None:
+                continue
+            s = str(item).strip()
+            if s:
+                out.append(s)
+        return out
+    if isinstance(value, dict):
+        # Preserve ordered sub-question values if model returned {"1": "A", "2": "B"}
+        def _sort_key(kv: tuple[Any, Any]) -> tuple[int, str]:
+            k = str(kv[0]).strip()
+            return (0, f"{int(k):06d}") if k.isdigit() else (1, k)
+
+        out = []
+        for _, v in sorted(value.items(), key=_sort_key):
+            out.extend(_normalize_batch_answer_value(v))
+        return out
+    s = str(value).strip()
+    return [s] if s else []
+
+
+def _prune_old_batch_jobs_locked() -> None:
+    if len(_BATCH_JOBS) <= _MAX_BATCH_JOBS:
+        return
+    ordered = sorted(_BATCH_JOBS.items(), key=lambda kv: float(kv[1].get("created_at") or 0.0))
+    for jid, info in ordered[: max(0, len(ordered) - _MAX_BATCH_JOBS)]:
+        if info.get("status") != "running":
+            _BATCH_JOBS.pop(jid, None)
+
+
+def start_exam_overlay_batch(
+    raw_questions: list[dict[str, Any]],
+    config: dict[str, Any],
+    on_log: Callable[[str], None] | None = None,
+) -> dict[str, Any]:
+    """Start an asynchronous scan-and-batch AI solve job reusing main app's ai_engine.run_ai_inference."""
+    cfg = dict(config or {})
+    if not raw_questions:
+        return {"ok": False, "error": "题目列表为空"}
+
+    job_id = uuid.uuid4().hex[:12]
+    job_img_dir = IMG_DIR / f"exam_batch_{job_id}"
+    prepared_questions: list[dict[str, Any]] = []
+    saved_img_paths: list[Path] = []
+
+    for idx, raw_q in enumerate(raw_questions, start=1):
+        if not isinstance(raw_q, dict):
+            continue
+        qid = str(raw_q.get("id") or idx).strip() or str(idx)
+        qtype = str(raw_q.get("type") or raw_q.get("question_type") or "未知题型").strip() or "未知题型"
+        qtext = str(raw_q.get("text") or "").strip()
+        has_font_secret = bool(raw_q.get("hasFontSecret") or raw_q.get("has_font_secret"))
+        raw_images_list: list[str] = []
+        if isinstance(raw_q.get("images_b64"), list):
+            for entry in raw_q.get("images_b64"):
+                if isinstance(entry, str) and entry.strip():
+                    raw_images_list.append(entry)
+        single_raw = str(raw_q.get("image_b64") or "").strip()
+        if single_raw and single_raw not in raw_images_list:
+            raw_images_list.insert(0, single_raw)
+
+        item: dict[str, Any] = {
+            "id": qid,
+            "type": qtype,
+            "text": qtext or f"第 {qid} 题（请结合图片作答）",
+            "hasFontSecret": has_font_secret,
+        }
+        clean_b64_list: list[str] = []
+        item_img_paths: list[str] = []
+        safe_qid = re.sub(r"[^0-9A-Za-z_-]+", "_", qid)
+        for img_idx, raw_img in enumerate(raw_images_list[:3], start=1):
+            clean_b64, mime = _normalize_image_b64(raw_img)
+            if not clean_b64:
+                continue
+            clean_b64_list.append(clean_b64)
+            try:
+                img_bytes = base64.b64decode(clean_b64, validate=False)
+                if img_bytes:
+                    job_img_dir.mkdir(parents=True, exist_ok=True)
+                    ext = "png" if "png" in (mime or "").lower() else "jpg"
+                    suffix = "" if img_idx == 1 else f"_{img_idx}"
+                    img_path = job_img_dir / f"q_{safe_qid}{suffix}.{ext}"
+                    img_path.write_bytes(img_bytes)
+                    item_img_paths.append(str(img_path))
+                    saved_img_paths.append(img_path)
+            except Exception:
+                pass
+        if clean_b64_list:
+            item["image_b64"] = clean_b64_list[0]
+            item["images_b64"] = clean_b64_list
+        if item_img_paths:
+            item["image"] = item_img_paths[0]
+            item["images"] = item_img_paths
+        prepared_questions.append(item)
+
+    if not prepared_questions:
+        return {"ok": False, "error": "没有有效的待解答题目"}
+
+    planned_batches = ai_engine.split_questions_into_batches(prepared_questions, cfg)
+    total_batches = max(1, len(planned_batches))
+    total_questions = len(prepared_questions)
+    cancel_event = threading.Event()
+
+    job_record: dict[str, Any] = {
+        "job_id": job_id,
+        "status": "running",
+        "total_questions": total_questions,
+        "total_batches": total_batches,
+        "done_batches": 0,
+        "answered_count": 0,
+        "status_text": f"AI 分批作答中（第 1/{total_batches} 批，共 {total_questions} 题）...",
+        "answers": {},
+        "error": "",
+        "created_at": time.time(),
+        "updated_at": time.time(),
+        "cancel_event": cancel_event,
+    }
+
+    with _BATCH_JOBS_LOCK:
+        _BATCH_JOBS[job_id] = job_record
+        _prune_old_batch_jobs_locked()
+
+    def _emit_log(msg: str) -> None:
+        if on_log:
+            try:
+                on_log(msg)
+            except Exception:
+                pass
+
+    def _on_progress(done_b: int, tot_b: int, ans_cnt: int, tot_q: int) -> None:
+        with _BATCH_JOBS_LOCK:
+            rec = _BATCH_JOBS.get(job_id)
+            if not rec or rec.get("status") != "running":
+                return
+            rec["done_batches"] = done_b
+            rec["total_batches"] = max(1, tot_b)
+            rec["answered_count"] = ans_cnt
+            next_b = min(max(1, tot_b), done_b + 1)
+            rec["status_text"] = (
+                f"AI 分批作答中（已完成 {done_b}/{max(1, tot_b)} 批，已出答 {ans_cnt}/{tot_q} 题）"
+                if done_b >= tot_b
+                else f"AI 分批作答中（第 {next_b}/{max(1, tot_b)} 批，已出答 {ans_cnt}/{tot_q} 题）..."
+            )
+            rec["updated_at"] = time.time()
+
+    def _on_batch_ready(
+        batch_idx: int,
+        tot_b: int,
+        _batch_items: list[dict[str, Any]],
+        batch_answers: dict[str, Any],
+    ) -> None:
+        normalized_part = {
+            str(k): _normalize_batch_answer_value(v)
+            for k, v in (batch_answers or {}).items()
+            if _normalize_batch_answer_value(v)
+        }
+        with _BATCH_JOBS_LOCK:
+            rec = _BATCH_JOBS.get(job_id)
+            if not rec:
+                return
+            rec["answers"].update(normalized_part)
+            rec["answered_count"] = len(rec["answers"])
+            rec["done_batches"] = max(int(rec.get("done_batches") or 0), batch_idx + 1)
+            rec["total_batches"] = max(1, tot_b)
+            rec["updated_at"] = time.time()
+
+    def _worker() -> None:
+        try:
+            raw_answers = ai_engine.run_ai_inference(
+                prepared_questions,
+                cfg,
+                on_log=lambda m: _emit_log(f"[考试助手批量] {m}"),
+                on_progress=_on_progress,
+                should_stop=cancel_event.is_set,
+                on_batch_ready=_on_batch_ready,
+                cache_meta={"source": "exam_plugin_batch", "job_id": job_id},
+            )
+            final_answers: dict[str, list[str]] = {}
+            for k, v in (raw_answers or {}).items():
+                norm = _normalize_batch_answer_value(v)
+                if norm:
+                    final_answers[str(k)] = norm
+
+            with _BATCH_JOBS_LOCK:
+                rec = _BATCH_JOBS.get(job_id)
+                if rec is not None:
+                    if cancel_event.is_set():
+                        rec["status"] = "cancelled"
+                        rec["status_text"] = "已停止批量作答"
+                    else:
+                        rec["answers"].update(final_answers)
+                        rec["answered_count"] = len(rec["answers"])
+                        rec["done_batches"] = rec["total_batches"]
+                        rec["status"] = "done"
+                        rec["status_text"] = f"AI 作答完成（{rec['answered_count']}/{total_questions} 题）"
+                    rec["updated_at"] = time.time()
+        except Exception as exc:
+            _emit_log(f"[考试助手批量] 推理失败: {exc}")
+            with _BATCH_JOBS_LOCK:
+                rec = _BATCH_JOBS.get(job_id)
+                if rec is not None:
+                    if cancel_event.is_set():
+                        rec["status"] = "cancelled"
+                        rec["status_text"] = "已停止批量作答"
+                    else:
+                        rec["status"] = "error"
+                        rec["error"] = str(exc)
+                        rec["status_text"] = "AI 批量作答失败"
+                    rec["updated_at"] = time.time()
+        finally:
+            for p in saved_img_paths:
+                try:
+                    p.unlink(missing_ok=True)
+                except OSError:
+                    pass
+            try:
+                if job_img_dir.exists():
+                    job_img_dir.rmdir()
+            except OSError:
+                pass
+
+    t = threading.Thread(target=_worker, name=f"exam-batch-{job_id}", daemon=True)
+    t.start()
+
+    return {
+        "ok": True,
+        "job_id": job_id,
+        "total_questions": total_questions,
+        "total_batches": total_batches,
+        "status": "running",
+        "status_text": job_record["status_text"],
+    }
+
+
+def get_exam_overlay_batch_status(job_id: str) -> dict[str, Any]:
+    jid = (job_id or "").strip()
+    if not jid:
+        return {"ok": False, "error": "缺少 job_id"}
+    with _BATCH_JOBS_LOCK:
+        rec = _BATCH_JOBS.get(jid)
+        if not rec:
+            return {"ok": False, "error": f"批量任务不存在或已过期: {jid}"}
+        return {
+            "ok": True,
+            "job_id": rec["job_id"],
+            "status": rec["status"],
+            "total_questions": rec["total_questions"],
+            "total_batches": rec["total_batches"],
+            "done_batches": rec["done_batches"],
+            "answered_count": rec["answered_count"],
+            "status_text": rec["status_text"],
+            "answers": dict(rec["answers"]),
+            "error": rec["error"],
+        }
+
+
+def cancel_exam_overlay_batch(job_id: str) -> dict[str, Any]:
+    jid = (job_id or "").strip()
+    with _BATCH_JOBS_LOCK:
+        if jid:
+            rec = _BATCH_JOBS.get(jid)
+            if not rec:
+                return {"ok": True, "cancelled": False}
+            ev = rec.get("cancel_event")
+            if isinstance(ev, threading.Event):
+                ev.set()
+            if rec.get("status") == "running":
+                rec["status"] = "cancelled"
+                rec["status_text"] = "已停止批量作答"
+                rec["updated_at"] = time.time()
+            return {"ok": True, "cancelled": True, "job_id": jid}
+
+        # Cancel all active jobs if no specific job_id passed
+        count = 0
+        for rec in _BATCH_JOBS.values():
+            if rec.get("status") == "running":
+                ev = rec.get("cancel_event")
+                if isinstance(ev, threading.Event):
+                    ev.set()
+                rec["status"] = "cancelled"
+                rec["status_text"] = "已停止批量作答"
+                rec["updated_at"] = time.time()
+                count += 1
+        return {"ok": True, "cancelled": count > 0, "count": count}
