@@ -2152,7 +2152,14 @@ function collectConfigFromForm() {
   // These settings have independent save endpoints; stale AI forms must not
   // overwrite a wallpaper or material selected while a request was in flight.
   for (const key of Object.keys(next)) {
-    if (key === "ui_material" || key.startsWith("wallpaper_")) delete next[key];
+    if (
+      key === "ui_material" ||
+      key.startsWith("wallpaper_") ||
+      key.startsWith("browser_zoom_") ||
+      key.startsWith("browser_viewport_")
+    ) {
+      delete next[key];
+    }
   }
   return next;
 }
@@ -2652,6 +2659,8 @@ function connectSse() {
         $("inputNavUrl").value = evt.data.url || "";
       } else if (evt.type === "theme") {
         applyTheme(evt.data);
+      } else if (evt.type === "viewport") {
+        renderBrowserViewportState(evt.data);
       } else if (evt.type === "window_drag") {
         setWindowDragging(!!evt.data?.active);
       } else if (evt.type === "page_mode") {
@@ -2907,6 +2916,9 @@ function bindEvents() {
       }
     });
   });
+
+  // Desktop-only Chaoxing WebView adaptive zoom & sidebar controls (Windows & macOS only; hidden on Android)
+  initBrowserViewportControls();
 
   // Android-exclusive UI style switcher (Material Design / Miuix / OLED)
   (function initAndroidThemeStyleCard() {
@@ -6954,6 +6966,7 @@ async function init() {
     if (data.page_mode) applyPageMode(data.page_mode);
     setSolveUi(data.task_state || data.solving);
     initWallpaper(data);
+    applyBrowserViewportBootstrap(data);
 
     // 恢复正在进行中的内联 CLI 下载进度条
     const installs = data.cli_installs || {};
@@ -6975,6 +6988,200 @@ async function init() {
   } catch (e) {
     $("platformBadge").textContent = "连接失败";
     appendLogLine("--:--:--", `初始化失败: ${e.message}`, "error");
+  }
+}
+
+const VP_PRESET_META = {
+  standard: { label: "标准", target: 1420 },
+  compact: { label: "紧凑", target: 1520 },
+};
+
+let vpZoomRangeTimer = null;
+let vpZoomDragging = false;
+
+function isDesktopViewportPlatform(platformName, viewportState) {
+  if (viewportState && typeof viewportState.supported === "boolean") {
+    return viewportState.supported;
+  }
+  return platformName === "windows_webview2" || platformName === "macos_wkwebview";
+}
+
+function renderBrowserViewportState(vp) {
+  if (!vp || typeof vp !== "object") return;
+  state.viewportState = vp;
+  const card = $("browserViewportCard");
+  const headerBtn = $("btnHeaderSidebarToggle");
+  const badge = $("platformBadge");
+
+  if (!vp.supported) {
+    if (card) card.style.display = "none";
+    if (headerBtn) headerBtn.classList.add("hidden");
+    if (badge) badge.classList.remove("hidden");
+    return;
+  }
+  if (card) card.style.display = "";
+  if (badge) badge.classList.add("hidden");
+  if (headerBtn) {
+    headerBtn.classList.remove("hidden");
+    const txt = $("btnHeaderSidebarText");
+    if (txt) txt.textContent = vp.sidebar_collapsed ? "展开助手" : "收起助手";
+    headerBtn.title = vp.sidebar_collapsed ? "展开右侧助手栏" : "收起右侧助手栏";
+  }
+
+  const isAuto = vp.mode !== "manual";
+  const rawPreset = String(vp.preset || "standard");
+  const preset = (rawPreset === "compact" || rawPreset === "spacious") ? "compact" : "standard";
+  const zoomPct = Math.max(50, Math.min(150, Number(vp.zoom_percent) || 100));
+
+  const summary = $("summaryBrowserViewport");
+  if (summary) {
+    summary.textContent = isAuto ? `自动 · ${zoomPct}%` : `手动 · ${zoomPct}%`;
+  }
+
+  const presetWrap = $("vpPresetSwitch");
+  if (presetWrap) {
+    presetWrap.classList.toggle("is-disabled", !isAuto);
+  }
+  document.querySelectorAll("button[data-vp-preset]").forEach((btn) => {
+    const active = isAuto && btn.dataset.vpPreset === preset;
+    btn.disabled = !isAuto;
+    btn.setAttribute("aria-pressed", String(active));
+    btn.classList.toggle("is-active", active);
+  });
+
+  const autoBtn = $("btnVpAutoToggle");
+  if (autoBtn) {
+    autoBtn.setAttribute("aria-pressed", String(isAuto));
+    autoBtn.classList.toggle("is-active", isAuto);
+  }
+
+  const rng = $("rngVpZoom");
+  if (rng && !vpZoomDragging) {
+    rng.value = String(zoomPct);
+  }
+  const pctText = $("vpZoomPctText");
+  if (pctText && !vpZoomDragging) {
+    pctText.textContent = `${zoomPct}%`;
+  }
+}
+
+function applyBrowserViewportBootstrap(data) {
+  const card = $("browserViewportCard");
+  const headerBtn = $("btnHeaderSidebarToggle");
+  const badge = $("platformBadge");
+  const supported = isDesktopViewportPlatform(data?.platform, data?.viewport_state);
+  if (!supported) {
+    if (card) card.style.display = "none";
+    if (headerBtn) headerBtn.classList.add("hidden");
+    if (badge) badge.classList.remove("hidden");
+    return;
+  }
+  if (card) card.style.display = "";
+  if (badge) badge.classList.add("hidden");
+  if (headerBtn) headerBtn.classList.remove("hidden");
+  if (data?.viewport_state) {
+    renderBrowserViewportState(data.viewport_state);
+  }
+}
+
+async function postBrowserViewport(payload, { silent = false } = {}) {
+  try {
+    const res = await api("/api/browser/viewport", "POST", payload);
+    if (res?.config) {
+      state.config = {
+        ...state.config,
+        browser_zoom_mode: res.config.browser_zoom_mode,
+        browser_zoom_percent: res.config.browser_zoom_percent,
+        browser_viewport_preset: res.config.browser_viewport_preset,
+      };
+    }
+    if (res?.viewport) {
+      renderBrowserViewportState(res.viewport);
+    }
+    if (!silent) flashAutoSaved();
+    return res;
+  } catch (error) {
+    showToast("网页缩放设置失败：" + error.message);
+    return null;
+  }
+}
+
+function initBrowserViewportControls() {
+  $("btnHeaderSidebarToggle")?.addEventListener("click", () => {
+    const collapsed = !Boolean(state.viewportState?.sidebar_collapsed);
+    postBrowserViewport({ sidebar_collapsed: collapsed }, { silent: true });
+  });
+
+  document.querySelectorAll("button[data-vp-preset]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      if (btn.disabled) return;
+      const preset = btn.dataset.vpPreset === "compact" ? "compact" : "standard";
+      postBrowserViewport({ mode: "auto", preset });
+    });
+  });
+
+  $("btnVpAutoToggle")?.addEventListener("click", () => {
+    const currentlyAuto = state.viewportState?.mode !== "manual";
+    if (currentlyAuto) {
+      const curPct = Math.max(50, Math.min(150, Number(state.viewportState?.zoom_percent) || 100));
+      postBrowserViewport({ mode: "manual", zoom_percent: curPct });
+    } else {
+      postBrowserViewport({ mode: "auto" });
+    }
+  });
+
+  $("btnVpZoomOut")?.addEventListener("click", () => {
+    postBrowserViewport({ step: -5 });
+  });
+
+  $("btnVpZoomIn")?.addEventListener("click", () => {
+    postBrowserViewport({ step: 5 });
+  });
+
+  const rng = $("rngVpZoom");
+  if (rng) {
+    const startDrag = () => { vpZoomDragging = true; };
+    const endDrag = () => { vpZoomDragging = false; };
+    rng.addEventListener("pointerdown", startDrag);
+    rng.addEventListener("mousedown", startDrag);
+    rng.addEventListener("touchstart", startDrag, { passive: true });
+    window.addEventListener("pointerup", endDrag);
+    window.addEventListener("mouseup", endDrag);
+    window.addEventListener("touchend", endDrag);
+    rng.addEventListener("blur", endDrag);
+    rng.addEventListener("input", () => {
+      const pct = Math.max(50, Math.min(150, Number(rng.value) || 100));
+      const pctText = $("vpZoomPctText");
+      if (pctText) pctText.textContent = `${pct}%`;
+      const summary = $("summaryBrowserViewport");
+      if (summary) summary.textContent = `手动 · ${pct}%`;
+      const presetWrap = $("vpPresetSwitch");
+      if (presetWrap) presetWrap.classList.add("is-disabled");
+      document.querySelectorAll("button[data-vp-preset]").forEach((btn) => {
+        btn.disabled = true;
+        btn.setAttribute("aria-pressed", "false");
+        btn.classList.remove("is-active");
+      });
+      const autoBtn = $("btnVpAutoToggle");
+      if (autoBtn) {
+        autoBtn.setAttribute("aria-pressed", "false");
+        autoBtn.classList.remove("is-active");
+      }
+      if (vpZoomRangeTimer) clearTimeout(vpZoomRangeTimer);
+      vpZoomRangeTimer = setTimeout(() => {
+        vpZoomRangeTimer = null;
+        postBrowserViewport({ mode: "manual", zoom_percent: pct }, { silent: true });
+      }, 50);
+    });
+    rng.addEventListener("change", () => {
+      vpZoomDragging = false;
+      if (vpZoomRangeTimer) {
+        clearTimeout(vpZoomRangeTimer);
+        vpZoomRangeTimer = null;
+      }
+      const pct = Math.max(50, Math.min(150, Number(rng.value) || 100));
+      postBrowserViewport({ mode: "manual", zoom_percent: pct });
+    });
   }
 }
 

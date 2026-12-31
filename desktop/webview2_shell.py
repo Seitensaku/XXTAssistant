@@ -25,9 +25,15 @@ from pathlib import Path
 from typing import Any
 
 from core.bridge import BrowserBridge, CHAOXING_HOME_URL, FrameInfo, PipelineController
-from core.config import load_config
+from core.config import load_config, save_config
 from core.paths import NEO_ROOT, PROFILE_DIR, event_bus, log
 from core.scripts import build_always_foreground_init_js
+from desktop.viewport_layout import (
+    compute_browser_zoom,
+    compute_pane_widths,
+    normalize_viewport_config,
+    step_manual_zoom_percent,
+)
 from desktop.windows_material import apply_acrylic_backdrop, set_client_alpha
 from desktop.windows_controls import _coalesce_mousemove_x
 
@@ -350,7 +356,18 @@ class WebView2Bridge(BrowserBridge):
         self._onboarding_toggler: Any = None
         self._file_saver: Any = None
         self._theme_refresher: Any = None
+        self._viewport_applier: Any = None
+        self._sidebar_toggler: Any = None
         self._muted: bool = bool(load_config().get("browser_muted", True))
+        cfg = normalize_viewport_config(load_config())
+        self._viewport_state: dict[str, Any] = compute_browser_zoom(
+            0.0,
+            mode=cfg["browser_zoom_mode"],
+            manual_percent=cfg["browser_zoom_percent"],
+            preset=cfg["browser_viewport_preset"],
+            sidebar_collapsed=False,
+            supported=True,
+        )
 
     def attach_shell_handlers(
         self,
@@ -361,6 +378,8 @@ class WebView2Bridge(BrowserBridge):
         map_picker_opener: Any,
         onboarding_toggler: Any,
         file_saver: Any = None,
+        viewport_applier: Any = None,
+        sidebar_toggler: Any = None,
     ) -> None:
         """Bind form-level shell callbacks immediately on Shown (works even while Panel1 is collapsed during onboarding)."""
         self._form = form
@@ -370,6 +389,8 @@ class WebView2Bridge(BrowserBridge):
         self._map_picker_opener = map_picker_opener
         self._onboarding_toggler = onboarding_toggler
         self._file_saver = file_saver
+        self._viewport_applier = viewport_applier
+        self._sidebar_toggler = sidebar_toggler
 
     def attach(
         self,
@@ -753,6 +774,68 @@ class WebView2Bridge(BrowserBridge):
             done.wait(timeout=3.0)
         return self._muted
 
+    def get_viewport_state(self) -> dict[str, Any]:
+        return dict(self._viewport_state)
+
+    def apply_viewport_settings(self, cfg: dict[str, Any] | None = None) -> dict[str, Any]:
+        if (
+            self._viewport_applier is None
+            or self._form is None
+            or self._form.IsDisposed
+            or self._action_type is None
+        ):
+            norm = normalize_viewport_config(cfg if cfg is not None else load_config())
+            self._viewport_state = compute_browser_zoom(
+                float(self._viewport_state.get("left_logical_width") or 0.0),
+                mode=norm["browser_zoom_mode"],
+                manual_percent=norm["browser_zoom_percent"],
+                preset=norm["browser_viewport_preset"],
+                sidebar_collapsed=bool(self._viewport_state.get("sidebar_collapsed", False)),
+                supported=True,
+            )
+            return dict(self._viewport_state)
+        done = threading.Event()
+        holder: dict[str, Any] = {"state": dict(self._viewport_state)}
+
+        def _invoke() -> None:
+            try:
+                res = self._viewport_applier(cfg)
+                if isinstance(res, dict):
+                    holder["state"] = dict(res)
+            except Exception as ex:
+                log.warning(f"应用 Windows 网页缩放设置失败: {ex}")
+            finally:
+                done.set()
+
+        self._run_on_ui(_invoke)
+        done.wait(timeout=3.0)
+        return holder["state"]
+
+    def set_sidebar_collapsed(self, collapsed: bool) -> dict[str, Any]:
+        if (
+            self._sidebar_toggler is None
+            or self._form is None
+            or self._form.IsDisposed
+            or self._action_type is None
+        ):
+            return dict(self._viewport_state)
+        done = threading.Event()
+        holder: dict[str, Any] = {"state": dict(self._viewport_state)}
+
+        def _invoke() -> None:
+            try:
+                res = self._sidebar_toggler(bool(collapsed))
+                if isinstance(res, dict):
+                    holder["state"] = dict(res)
+            except Exception as ex:
+                log.warning(f"切换 Windows 右侧助手栏失败: {ex}")
+            finally:
+                done.set()
+
+        self._run_on_ui(_invoke)
+        done.wait(timeout=3.0)
+        return holder["state"]
+
     def save_text_file(
         self,
         default_name: str,
@@ -952,6 +1035,7 @@ def launch_desktop_shell(
             form.Size = Size(1440, 900)
             form.MinimumSize = Size(960, 620)
             form.WindowState = FormWindowState.Maximized
+            form.KeyPreview = True
             if app_icon is not None:
                 form.Icon = app_icon
 
@@ -1139,6 +1223,8 @@ def launch_desktop_shell(
             btn_back = make_nav_btn("← 后退", 6)
             btn_reload = make_nav_btn("↻ 刷新", 78)
             btn_home = make_nav_btn("⌂ 首页", 150)
+            btn_expand_sidebar = make_nav_btn("展开助手", 620, w=86)
+            btn_expand_sidebar.Visible = False
 
             url_wrap = Panel()
             url_wrap.Location = Point(224, 6)
@@ -1190,7 +1276,15 @@ def launch_desktop_shell(
                     sc = current_dpi_scale()
                     pad_r = px(6, sc)
                     inner_pad = px(10, sc)
-                    w = max(px(80, sc), nav_panel.ClientSize.Width - url_wrap.Left - pad_r)
+                    right_reserve = pad_r
+                    if btn_expand_sidebar.Visible:
+                        exp_w = px(86, sc)
+                        exp_h = url_wrap.Height
+                        exp_x = max(url_wrap.Left + px(90, sc), nav_panel.ClientSize.Width - exp_w - pad_r)
+                        btn_expand_sidebar.Location = Point(exp_x, url_wrap.Top)
+                        btn_expand_sidebar.Size = Size(exp_w, exp_h)
+                        right_reserve = exp_w + pad_r + px(6, sc)
+                    w = max(px(80, sc), nav_panel.ClientSize.Width - url_wrap.Left - right_reserve)
                     bw = max(px(40, sc), w - inner_pad * 2)
                     resized = url_wrap.Width != w
                     # Prepare a growing layered editor while its parent still
@@ -1248,6 +1342,7 @@ def launch_desktop_shell(
             nav_panel.Controls.Add(btn_reload)
             nav_panel.Controls.Add(btn_home)
             nav_panel.Controls.Add(url_wrap)
+            nav_panel.Controls.Add(btn_expand_sidebar)
 
             chaoxing_wv = WebView2()
             chaoxing_wv.Dock = DockStyle.Fill
@@ -1345,7 +1440,76 @@ def launch_desktop_shell(
                 "user_dragged": False,
                 "last_dpi": 0.0,
                 "applying": False,
+                "sidebar_collapsed": False,
+                "saved_sidebar_dist": 0,
+                "last_zoom": None,
+                "last_vp_sig": "",
             }
+
+            def sync_chaoxing_zoom(cfg: dict[str, Any] | None = None, broadcast: bool = True) -> dict[str, Any]:
+                norm = normalize_viewport_config(cfg if cfg is not None else load_config())
+                sc = current_dpi_scale()
+                left_px = 0.0
+                try:
+                    if not form.IsDisposed and not splitter.Panel1Collapsed:
+                        left_px = float(chaoxing_wv.ClientSize.Width or splitter.Panel1.ClientSize.Width or 0)
+                except Exception:
+                    left_px = 0.0
+                left_logical_w = (left_px / sc) if sc > 0.0 else left_px
+                vp = compute_browser_zoom(
+                    left_logical_w,
+                    mode=norm["browser_zoom_mode"],
+                    manual_percent=norm["browser_zoom_percent"],
+                    preset=norm["browser_viewport_preset"],
+                    sidebar_collapsed=bool(layout_state["sidebar_collapsed"]),
+                    supported=True,
+                )
+                try:
+                    if chaoxing_wv is not None and chaoxing_wv.CoreWebView2 is not None:
+                        want_zoom = float(vp["zoom"])
+                        cur_zoom = float(chaoxing_wv.ZoomFactor)
+                        if abs(cur_zoom - want_zoom) > 0.004:
+                            chaoxing_wv.ZoomFactor = want_zoom
+                            layout_state["last_zoom"] = want_zoom
+                except Exception as ex:
+                    log.warning(f"设置 WebView2 页面缩放失败: {ex}")
+                bridge._viewport_state = dict(vp)
+                sig = json.dumps(vp, sort_keys=True)
+                if broadcast and sig != layout_state["last_vp_sig"]:
+                    layout_state["last_vp_sig"] = sig
+                    try:
+                        event_bus.publish("viewport", vp)
+                    except Exception:
+                        pass
+                return vp
+
+            def set_sidebar_collapsed(collapsed: bool) -> dict[str, Any]:
+                want = bool(collapsed)
+                if form.IsDisposed or splitter.Panel1Collapsed:
+                    return sync_chaoxing_zoom(broadcast=True)
+                try:
+                    if want == layout_state["sidebar_collapsed"]:
+                        return sync_chaoxing_zoom(broadcast=False)
+                    if want:
+                        if splitter.SplitterDistance > 0:
+                            layout_state["saved_sidebar_dist"] = int(splitter.SplitterDistance)
+                        layout_state["sidebar_collapsed"] = True
+                        splitter.Panel2Collapsed = True
+                        btn_expand_sidebar.Visible = True
+                        sync_nav_layout(force_repaint=True)
+                    else:
+                        layout_state["sidebar_collapsed"] = False
+                        btn_expand_sidebar.Visible = False
+                        splitter.Panel2Collapsed = False
+                        saved_d = int(layout_state.get("saved_sidebar_dist") or 0)
+                        apply_adaptive_splitter_layout(
+                            force_auto=(saved_d <= 0 or not layout_state["user_dragged"]),
+                            saved_dist=saved_d,
+                        )
+                        sync_nav_layout(force_repaint=True)
+                except Exception as ex:
+                    log.warning(f"切换 Windows 右侧助手栏失败: {ex}")
+                return sync_chaoxing_zoom(broadcast=True)
 
             def apply_dpi_chrome_layout() -> float:
                 """Scale left browser toolbar, buttons, URL bar, lock banner & form min size to the active monitor DPI."""
@@ -1390,6 +1554,10 @@ def launch_desktop_shell(
                 """Auto-size right HTML control panel to a comfortable logical CSS width across any DPI/laptop screen."""
                 if form.IsDisposed or splitter.Panel1Collapsed or layout_state["applying"]:
                     return
+                if layout_state["sidebar_collapsed"] or splitter.Panel2Collapsed:
+                    sync_nav_layout()
+                    sync_chaoxing_zoom(broadcast=True)
+                    return
                 if form.WindowState == FormWindowState.Minimized:
                     return
                 total_w = int(splitter.ClientSize.Width or form.ClientSize.Width or 0)
@@ -1402,15 +1570,10 @@ def launch_desktop_shell(
                     split_w = px(6, sc)
                     logical_w = total_w / sc
 
-                    # Target 350~400 logical CSS px on the right panel (never cramped on 150%/175%/200% laptop screens)
-                    # while keeping at least ~56% width for Chaoxing on narrow screens.
-                    target_p2_logical = min(400.0, max(350.0, logical_w * 0.29))
-                    if logical_w < 980.0:
-                        target_p2_logical = min(target_p2_logical, max(310.0, logical_w * 0.42))
-                    target_p2_px = px(target_p2_logical, sc)
-
-                    p2_min = min(px(320, sc), max(120, int(total_w * 0.36)))
-                    p1_min = min(px(420, sc), max(160, int(total_w - p2_min - split_w - 20)))
+                    panes = compute_pane_widths(logical_w, divider_logical_w=6.0)
+                    target_p2_px = px(panes["right_w"], sc)
+                    p2_min = min(px(panes["min_right_w"], sc), max(120, int(total_w * 0.36)))
+                    p1_min = min(px(panes["min_left_w"], sc), max(160, int(total_w - p2_min - split_w - 20)))
                     p2_min = min(p2_min, max(100, int(total_w - p1_min - split_w)))
                     max_dist = max(p1_min, int(total_w - p2_min - split_w))
 
@@ -1434,6 +1597,7 @@ def launch_desktop_shell(
                     log.warning(f"自适应分栏布局调整失败: {ex}")
                 finally:
                     layout_state["applying"] = False
+                sync_chaoxing_zoom(broadcast=True)
 
             def on_splitter_mouse_move(_s: Any, e: Any) -> None:
                 if splitter.Panel1Collapsed:
@@ -1471,6 +1635,7 @@ def launch_desktop_shell(
                 notify_ui_drag()
                 sync_nav_layout(force_repaint=True)
                 splitter.Invalidate()
+                sync_chaoxing_zoom(broadcast=True)
 
             def on_splitter_mouse_leave(_s: Any, _e: Any) -> None:
                 if not splitter_drag["active"]:
@@ -1621,11 +1786,11 @@ def launch_desktop_shell(
                 nav_palette["accent"] = accent_col
                 nav_palette["fg"] = fg_text
                 # Preserve alpha on native glass; buffered GDI BitBlt loses it.
-                for chrome_control in (splitter, nav_panel, btn_back, btn_reload, btn_home, url_wrap):
+                for chrome_control in (splitter, nav_panel, btn_back, btn_reload, btn_home, btn_expand_sidebar, url_wrap):
                     enable_double_buffer(chrome_control, not effective_mica)
 
                 nav_panel.Invalidate()
-                for btn in (btn_back, btn_reload, btn_home):
+                for btn in (btn_back, btn_reload, btn_home, btn_expand_sidebar):
                     btn.BackColor = chrome_bg
                     btn.ForeColor = fg_text
                     btn.Invalidate()
@@ -1837,6 +2002,7 @@ def launch_desktop_shell(
                     controller.on_url_changed(u)
 
                 def on_nav_completed(_s: Any, args: Any) -> None:
+                    sync_chaoxing_zoom(broadcast=True)
                     if args.IsSuccess:
                         u = str(core.Source or "")
                         bridge.set_current_url(u)
@@ -1861,6 +2027,7 @@ def launch_desktop_shell(
                     close_all_auth_dialogs,
                     open_map_picker_dialog,
                 )
+                sync_chaoxing_zoom(broadcast=True)
 
                 # 开启 Chromium 底层永久焦点仿真（即使窗口切至后台或最小化，内核仍视页面为前台聚焦状态）
                 try:
@@ -1942,6 +2109,9 @@ def launch_desktop_shell(
                         splitter.Panel1Collapsed = True
                     else:
                         onboarding_ui_state["fullscreen"] = False
+                        layout_state["sidebar_collapsed"] = False
+                        btn_expand_sidebar.Visible = False
+                        splitter.Panel2Collapsed = False
                         splitter.Panel1Collapsed = False
                         saved = onboarding_ui_state["saved_distance"]
                         apply_dpi_chrome_layout()
@@ -1950,6 +2120,7 @@ def launch_desktop_shell(
                             saved_dist=saved,
                         )
                         ensure_chaoxing_started()
+                        sync_chaoxing_zoom(broadcast=True)
                 except Exception as ob_ex:
                     log.warning(f"切换引导全屏布局失败: {ob_ex}")
 
@@ -1993,6 +2164,8 @@ def launch_desktop_shell(
                     open_map_picker_dialog,
                     set_onboarding_fullscreen,
                     save_text_file_dialog,
+                    lambda cfg=None: sync_chaoxing_zoom(cfg, broadcast=True),
+                    set_sidebar_collapsed,
                 )
                 need_onboarding = not bool(load_config().get("onboarding_completed", False))
                 layout_state["user_dragged"] = False
@@ -2009,6 +2182,32 @@ def launch_desktop_shell(
             btn_back.Click += lambda _s, _e: bridge.go_back()
             btn_reload.Click += lambda _s, _e: bridge.reload()
             btn_home.Click += lambda _s, _e: bridge.navigate(CHAOXING_HOME_URL)
+            btn_expand_sidebar.Click += lambda _s, _e: set_sidebar_collapsed(False)
+
+            def on_form_keydown(_s: Any, e: KeyEventArgs) -> None:
+                if not e.Control or e.Alt:
+                    return
+                if e.KeyCode in (Keys.Oemplus, Keys.Add):
+                    e.SuppressKeyPress = True
+                    cur_pct = int(bridge.get_viewport_state().get("zoom_percent") or 100)
+                    nxt = step_manual_zoom_percent(cur_pct, 5)
+                    saved = save_config({"browser_zoom_mode": "manual", "browser_zoom_percent": nxt})
+                    sync_chaoxing_zoom(saved, broadcast=True)
+                elif e.KeyCode in (Keys.OemMinus, Keys.Subtract):
+                    e.SuppressKeyPress = True
+                    cur_pct = int(bridge.get_viewport_state().get("zoom_percent") or 100)
+                    nxt = step_manual_zoom_percent(cur_pct, -5)
+                    saved = save_config({"browser_zoom_mode": "manual", "browser_zoom_percent": nxt})
+                    sync_chaoxing_zoom(saved, broadcast=True)
+                elif e.KeyCode in (Keys.D0, Keys.NumPad0):
+                    e.SuppressKeyPress = True
+                    saved = save_config({"browser_zoom_mode": "auto"})
+                    sync_chaoxing_zoom(saved, broadcast=True)
+                elif e.KeyCode == Keys.OemPipe:
+                    e.SuppressKeyPress = True
+                    set_sidebar_collapsed(not layout_state["sidebar_collapsed"])
+
+            form.KeyDown += on_form_keydown
 
             def on_url_keydown(_s: Any, e: KeyEventArgs) -> None:
                 if e.KeyCode == Keys.Enter:

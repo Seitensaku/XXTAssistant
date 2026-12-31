@@ -104,11 +104,55 @@
   display: none;
 }
 
-/* macOS 设置页隐藏 Windows 专属的「外观与主题」分组 */
-:root[data-platform="macos"] .section-divider:has(+ #appearanceCard),
+/* macOS 设置页隐藏 Windows 专属的材质与壁纸卡片（保留「外观与主题」分组以展示网页显示与缩放） */
 :root[data-platform="macos"] #appearanceCard,
 :root[data-platform="macos"] #wallpaperCard {
   display: none !important;
+}
+
+:root[data-platform="macos"] .header-sidebar-btn {
+  border-radius: var(--mac-pill-radius);
+  padding: 4px 11px;
+  font-size: 11.5px;
+  font-weight: 500;
+  background: var(--btn-bg);
+  border: 0.5px solid var(--card-border);
+  color: var(--text);
+}
+
+:root[data-platform="macos"] .header-sidebar-btn:hover {
+  background: var(--btn-hover);
+}
+
+:root[data-platform="macos"] .vp-preset-switch {
+  border-radius: var(--mac-control-radius);
+  background: var(--mac-seg-bg);
+  border: 0.5px solid var(--card-border);
+}
+
+:root[data-platform="macos"] .vp-preset-btn {
+  border-radius: 8px;
+}
+
+:root[data-platform="macos"] .vp-preset-btn[aria-pressed="true"]:not(:disabled),
+:root[data-platform="macos"] .vp-preset-btn.is-active:not(:disabled) {
+  background: var(--mac-seg-pill);
+  border-color: var(--card-border);
+  box-shadow: var(--mac-seg-pill-shadow);
+  color: var(--text);
+}
+
+:root[data-platform="macos"] .vp-auto-btn {
+  border-radius: var(--mac-control-radius);
+  background: var(--mac-seg-bg);
+  border: 0.5px solid var(--card-border);
+}
+
+:root[data-platform="macos"] .vp-auto-btn[aria-pressed="true"],
+:root[data-platform="macos"] .vp-auto-btn.is-active {
+  background: rgba(var(--primary-rgb), 0.18);
+  border-color: rgba(var(--primary-rgb), 0.62);
+  color: var(--text-accent);
 }
 
 :root[data-platform="macos"] .app-header {

@@ -129,8 +129,8 @@ object Material3WebInjector {
               --dur-entrance: 320ms !important;
             }
 
-            /* Hide Windows-only appearance/wallpaper cards on Android; reveal Android-exclusive style & exam cards */
-            #appearanceCard, #wallpaperCard, #aiSettingsSubViewHead {
+            /* Hide Windows/desktop-only appearance/wallpaper/viewport cards on Android; reveal Android-exclusive style & exam cards */
+            #appearanceCard, #wallpaperCard, #browserViewportCard, #aiSettingsSubViewHead {
               display: none !important;
             }
             #androidThemeCard, #examSettingsDivider, #androidExamPluginCard {

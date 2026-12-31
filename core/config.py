@@ -777,6 +777,10 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "sign_locations": [],
     # Keep the existing Mica appearance until the user chooses Acrylic.
     "ui_material": "mica",
+    # Desktop browser viewport adaptive zoom (Windows WebView2 / macOS WKWebView only)
+    "browser_zoom_mode": "auto",
+    "browser_zoom_percent": 100,
+    "browser_viewport_preset": "standard",
     "wallpaper_enabled": False,
     "wallpaper_source": "we",
     "wallpaper_custom": "",
@@ -1081,6 +1085,17 @@ def _normalize_ai_defaults(cfg: dict[str, Any]) -> dict[str, Any]:
 def _normalize_appearance_config(cfg: dict[str, Any]) -> dict[str, Any]:
     if cfg.get("ui_material") not in ("mica", "acrylic"):
         cfg["ui_material"] = "mica"
+    if cfg.get("browser_zoom_mode") not in ("auto", "manual"):
+        cfg["browser_zoom_mode"] = "auto"
+    raw_vp_preset = str(cfg.get("browser_viewport_preset") or "standard").strip().lower()
+    if raw_vp_preset in ("compact", "spacious"):
+        cfg["browser_viewport_preset"] = "compact"
+    else:
+        cfg["browser_viewport_preset"] = "standard"
+    try:
+        cfg["browser_zoom_percent"] = max(50, min(150, int(round(float(cfg.get("browser_zoom_percent", 100))))))
+    except (TypeError, ValueError, OverflowError):
+        cfg["browser_zoom_percent"] = 100
     if cfg.get("wallpaper_source") not in ("we", "custom"):
         cfg["wallpaper_source"] = "we"
     if cfg.get("wallpaper_fit") not in ("cover", "contain", "stretch"):

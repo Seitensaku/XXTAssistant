@@ -1270,7 +1270,8 @@ body.modal-open .app-shell {
   padding: 2px 2px 0;
 }
 
-.ai-card {
+.ai-card,
+.card.ai-card {
   padding: 0;
   gap: 0;
   overflow: hidden;
@@ -3691,8 +3692,12 @@ body.ob-active .app-shell {
     padding: 8px;
   }
 
-  .card {
+  .card:not(.ai-card) {
     padding: 10px;
+  }
+
+  .card.ai-card {
+    padding: 0;
   }
 
   .form-row label {

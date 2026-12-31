@@ -509,6 +509,7 @@ class NeoAppServer:
                             "active_account_uid": acc_status["uid"],
                             "active_account_name": acc_status["display_name"],
                             "browser_muted": server_ref.controller.bridge.get_muted(),
+                            "viewport_state": server_ref.controller.bridge.get_viewport_state(),
                             "cli_installs": cli_installer.get_states(),
                             "cli_auth_hints": cli_auth_hints,
                             "api_model_profiles": get_all_cached_api_profiles_by_target(cfg),
@@ -788,6 +789,46 @@ class NeoAppServer:
                             else "已关闭软件层静音，恢复正常声音播放"
                         )
                         self._send_json({"ok": True, "muted": actual})
+                        return
+
+                    if path == "/api/browser/viewport":
+                        patch_cfg: dict[str, Any] = {}
+                        mode = body.get("mode")
+                        if mode in ("auto", "manual"):
+                            patch_cfg["browser_zoom_mode"] = mode
+                        preset = body.get("preset")
+                        if preset in ("standard", "compact", "comfort", "spacious"):
+                            patch_cfg["browser_viewport_preset"] = (
+                                "compact" if preset in ("compact", "spacious") else "standard"
+                            )
+                        if "zoom_percent" in body and body.get("zoom_percent") is not None:
+                            try:
+                                pct = max(50, min(150, int(round(float(body.get("zoom_percent"))))))
+                                patch_cfg["browser_zoom_percent"] = pct
+                                if mode is None:
+                                    patch_cfg["browser_zoom_mode"] = "manual"
+                            except (TypeError, ValueError, OverflowError):
+                                self._send_json({"ok": False, "error": "缩放比例无效"}, status=400)
+                                return
+                        step = body.get("step")
+                        if step == "reset":
+                            patch_cfg["browser_zoom_mode"] = "auto"
+                        elif isinstance(step, (int, float)) and step != 0:
+                            cur_state = server_ref.controller.bridge.get_viewport_state()
+                            cur_pct = int(cur_state.get("zoom_percent") or 100)
+                            from desktop.viewport_layout import step_manual_zoom_percent
+
+                            patch_cfg["browser_zoom_mode"] = "manual"
+                            patch_cfg["browser_zoom_percent"] = step_manual_zoom_percent(cur_pct, int(step))
+
+                        saved = save_config(patch_cfg) if patch_cfg else load_config()
+                        vp_state = server_ref.controller.bridge.apply_viewport_settings(saved)
+                        if "sidebar_collapsed" in body and body.get("sidebar_collapsed") is not None:
+                            vp_state = server_ref.controller.bridge.set_sidebar_collapsed(
+                                bool(body.get("sidebar_collapsed"))
+                            )
+                        event_bus.publish("viewport", vp_state)
+                        self._send_json({"ok": True, "config": saved, "viewport": vp_state})
                         return
 
                     if path == "/api/accounts/save":

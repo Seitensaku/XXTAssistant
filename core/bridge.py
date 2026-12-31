@@ -253,6 +253,27 @@ class BrowserBridge:
     def set_muted(self, muted: bool) -> bool:
         return bool(muted)
 
+    def get_viewport_state(self) -> dict[str, Any]:
+        return {
+            "supported": False,
+            "mode": "auto",
+            "preset": "standard",
+            "target_css_width": 1420,
+            "left_logical_width": 0,
+            "zoom": 1.0,
+            "zoom_percent": 100,
+            "auto_zoom_percent": 100,
+            "manual_percent": 100,
+            "effective_css_width": 1420,
+            "sidebar_collapsed": False,
+        }
+
+    def apply_viewport_settings(self, cfg: dict[str, Any] | None = None) -> dict[str, Any]:
+        return self.get_viewport_state()
+
+    def set_sidebar_collapsed(self, collapsed: bool) -> dict[str, Any]:
+        return self.get_viewport_state()
+
     def save_text_file(
         self,
         default_name: str,

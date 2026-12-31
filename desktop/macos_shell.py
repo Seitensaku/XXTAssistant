@@ -23,9 +23,16 @@ from pathlib import Path
 from typing import Any
 
 from core.bridge import BrowserBridge, CHAOXING_HOME_URL, FrameInfo, PipelineController
-from core.config import load_config
+from core.config import load_config, save_config
 from core.paths import NEO_ROOT, event_bus, log
 from core.scripts import build_always_foreground_init_js
+from desktop.viewport_layout import (
+    compute_browser_zoom,
+    compute_initial_window_frame,
+    compute_pane_widths,
+    normalize_viewport_config,
+    step_manual_zoom_percent,
+)
 
 
 def _rgb_to_hex(r: int, g: int, b: int) -> str:
@@ -414,7 +421,18 @@ class MacWKWebViewBridge(BrowserBridge):
         self._onboarding_toggler: Any = None
         self._file_saver: Any = None
         self._theme_refresher: Any = None
+        self._viewport_applier: Any = None
+        self._sidebar_toggler: Any = None
         self._muted: bool = bool(load_config().get("browser_muted", True))
+        cfg = normalize_viewport_config(load_config())
+        self._viewport_state: dict[str, Any] = compute_browser_zoom(
+            0.0,
+            mode=cfg["browser_zoom_mode"],
+            manual_percent=cfg["browser_zoom_percent"],
+            preset=cfg["browser_viewport_preset"],
+            sidebar_collapsed=False,
+            supported=True,
+        )
 
     def attach_shell_handlers(
         self,
@@ -425,6 +443,8 @@ class MacWKWebViewBridge(BrowserBridge):
         map_picker_opener: Any,
         onboarding_toggler: Any,
         file_saver: Any = None,
+        viewport_applier: Any = None,
+        sidebar_toggler: Any = None,
     ) -> None:
         self._window = window
         self._dispatcher = dispatcher
@@ -433,6 +453,8 @@ class MacWKWebViewBridge(BrowserBridge):
         self._map_picker_opener = map_picker_opener
         self._onboarding_toggler = onboarding_toggler
         self._file_saver = file_saver
+        self._viewport_applier = viewport_applier
+        self._sidebar_toggler = sidebar_toggler
 
     def attach_webview(self, chaoxing_wv: Any) -> None:
         self._chaoxing_wv = chaoxing_wv
@@ -769,6 +791,58 @@ class MacWKWebViewBridge(BrowserBridge):
             done.wait(timeout=3.0)
         return self._muted
 
+    def get_viewport_state(self) -> dict[str, Any]:
+        return dict(self._viewport_state)
+
+    def apply_viewport_settings(self, cfg: dict[str, Any] | None = None) -> dict[str, Any]:
+        if self._viewport_applier is None or self._dispatcher is None:
+            norm = normalize_viewport_config(cfg if cfg is not None else load_config())
+            self._viewport_state = compute_browser_zoom(
+                float(self._viewport_state.get("left_logical_width") or 0.0),
+                mode=norm["browser_zoom_mode"],
+                manual_percent=norm["browser_zoom_percent"],
+                preset=norm["browser_viewport_preset"],
+                sidebar_collapsed=bool(self._viewport_state.get("sidebar_collapsed", False)),
+                supported=True,
+            )
+            return dict(self._viewport_state)
+        done = threading.Event()
+        holder: dict[str, Any] = {"state": dict(self._viewport_state)}
+
+        def _invoke() -> None:
+            try:
+                res = self._viewport_applier(cfg)
+                if isinstance(res, dict):
+                    holder["state"] = dict(res)
+            except Exception as ex:
+                log.warning(f"应用 macOS 网页缩放设置失败: {ex}")
+            finally:
+                done.set()
+
+        self._run_on_main(_invoke)
+        done.wait(timeout=3.0)
+        return holder["state"]
+
+    def set_sidebar_collapsed(self, collapsed: bool) -> dict[str, Any]:
+        if self._sidebar_toggler is None or self._dispatcher is None:
+            return dict(self._viewport_state)
+        done = threading.Event()
+        holder: dict[str, Any] = {"state": dict(self._viewport_state)}
+
+        def _invoke() -> None:
+            try:
+                res = self._sidebar_toggler(bool(collapsed))
+                if isinstance(res, dict):
+                    holder["state"] = dict(res)
+            except Exception as ex:
+                log.warning(f"切换 macOS 右侧助手栏失败: {ex}")
+            finally:
+                done.set()
+
+        self._run_on_main(_invoke)
+        done.wait(timeout=3.0)
+        return holder["state"]
+
     def save_text_file(
         self,
         default_name: str,
@@ -950,6 +1024,7 @@ def launch_macos_shell(
                 return None
             self._hovered = False
             self._is_dark = False
+            self._pill_style = False
             self.setBezelStyle_(NSBezelStyleAccessoryBarAction)
             self.setBordered_(False)
             self.setWantsLayer_(True)
@@ -970,18 +1045,40 @@ def launch_macos_shell(
             self._syncVisual()
 
         @objc.python_method
+        def setPillStyle(self, enabled: bool) -> None:
+            self._pill_style = bool(enabled)
+            if self.layer() is not None:
+                self.layer().setCornerRadius_(8.5 if self._pill_style else 7.0)
+                self.layer().setBorderWidth_(0.5 if self._pill_style else 0.0)
+            self._syncVisual()
+
+        @objc.python_method
         def _syncVisual(self) -> None:
             if self.layer() is not None:
                 if self._hovered and self.isEnabled():
                     bg = (
-                        NSColor.colorWithSRGBRed_green_blue_alpha_(1.0, 1.0, 1.0, 0.11)
+                        NSColor.colorWithSRGBRed_green_blue_alpha_(1.0, 1.0, 1.0, 0.14 if self._pill_style else 0.11)
                         if self._is_dark
-                        else NSColor.colorWithSRGBRed_green_blue_alpha_(0.0, 0.0, 0.0, 0.065)
+                        else NSColor.colorWithSRGBRed_green_blue_alpha_(0.0, 0.0, 0.0, 0.09 if self._pill_style else 0.065)
+                    )
+                    self.layer().setBackgroundColor_(bg.CGColor())
+                elif self._pill_style:
+                    bg = (
+                        NSColor.colorWithSRGBRed_green_blue_alpha_(1.0, 1.0, 1.0, 0.085)
+                        if self._is_dark
+                        else NSColor.colorWithSRGBRed_green_blue_alpha_(0.0, 0.0, 0.0, 0.05)
                     )
                     self.layer().setBackgroundColor_(bg.CGColor())
                 else:
                     self.layer().setBackgroundColor_(NSColor.clearColor().CGColor())
-            self.setContentTintColor_(NSColor.labelColor() if self._hovered else NSColor.secondaryLabelColor())
+                if self._pill_style:
+                    bd = (
+                        NSColor.colorWithSRGBRed_green_blue_alpha_(1.0, 1.0, 1.0, 0.11)
+                        if self._is_dark
+                        else NSColor.colorWithSRGBRed_green_blue_alpha_(0.0, 0.0, 0.0, 0.085)
+                    )
+                    self.layer().setBorderColor_(bd.CGColor())
+            self.setContentTintColor_(NSColor.labelColor() if (self._hovered or self._pill_style) else NSColor.secondaryLabelColor())
 
         def mouseEntered_(self, _ev: Any) -> None:
             self._hovered = True
@@ -1082,6 +1179,8 @@ def launch_macos_shell(
 
         def webView_didCommitNavigation_(self, wv: Any, _nav: Any) -> None:
             u = str(wv.URL().absoluteString() if wv.URL() else "")
+            if self._cbs.get("on_commit"):
+                self._cbs["on_commit"](u)
             if u and self._cbs.get("on_url"):
                 self._cbs["on_url"](u)
 
@@ -1171,7 +1270,7 @@ def launch_macos_shell(
 
     dispatcher = _MainDispatcher.alloc().init()
 
-    def build_main_menu() -> None:
+    def build_main_menu(target: Any = None) -> None:
         menubar = NSMenu.alloc().init()
 
         app_menu_item = NSMenuItem.alloc().init()
@@ -1193,6 +1292,19 @@ def launch_macos_shell(
         edit_menu.addItemWithTitle_action_keyEquivalent_("全选", "selectAll:", "a")
         edit_menu_item.setSubmenu_(edit_menu)
 
+        view_menu_item = NSMenuItem.alloc().init()
+        menubar.addItem_(view_menu_item)
+        view_menu = NSMenu.alloc().initWithTitle_("显示")
+        item_zoom_in = view_menu.addItemWithTitle_action_keyEquivalent_("放大网页", "onZoomIn:", "=")
+        item_zoom_out = view_menu.addItemWithTitle_action_keyEquivalent_("缩小网页", "onZoomOut:", "-")
+        item_zoom_auto = view_menu.addItemWithTitle_action_keyEquivalent_("恢复自动缩放", "onZoomAuto:", "0")
+        view_menu.addItem_(NSMenuItem.separatorItem())
+        item_sidebar = view_menu.addItemWithTitle_action_keyEquivalent_("收起/展开右侧助手栏", "onToggleSidebar:", "\\")
+        if target is not None:
+            for mi in (item_zoom_in, item_zoom_out, item_zoom_auto, item_sidebar):
+                mi.setTarget_(target)
+        view_menu_item.setSubmenu_(view_menu)
+
         win_menu_item = NSMenuItem.alloc().init()
         menubar.addItem_(win_menu_item)
         win_menu = NSMenu.alloc().initWithTitle_("窗口")
@@ -1203,14 +1315,17 @@ def launch_macos_shell(
 
         app.setMainMenu_(menubar)
 
-    build_main_menu()
-
     screen = NSScreen.mainScreen()
     vis = screen.visibleFrame() if screen is not None else NSMakeRect(0, 0, 1440, 900)
-    win_w = min(max(1180.0, vis.size.width * 0.88), vis.size.width)
-    win_h = min(max(760.0, vis.size.height * 0.90), vis.size.height)
-    win_x = vis.origin.x + (vis.size.width - win_w) * 0.5
-    win_y = vis.origin.y + (vis.size.height - win_h) * 0.5
+    win_x, win_y, win_w, win_h = compute_initial_window_frame(
+        float(vis.size.width),
+        float(vis.size.height),
+        float(vis.origin.x),
+        float(vis.origin.y),
+    )
+    init_panes = compute_pane_widths(win_w, divider_logical_w=1.0)
+    init_left_w = float(init_panes["left_w"])
+    init_right_w = float(init_panes["right_w"])
 
     style_mask = (
         NSWindowStyleMaskTitled
@@ -1240,14 +1355,26 @@ def launch_macos_shell(
 
     onboarding_state: dict[str, Any] = {
         "fullscreen": False,
-        "saved_divider": max(520.0, win_w - 420.0),
+        "saved_divider": init_left_w,
+    }
+    layout_state: dict[str, Any] = {
+        "user_dragged": False,
+        "sidebar_collapsed": False,
+        "applying": False,
+        "last_zoom": None,
+        "last_vp_sig": "",
     }
 
     class _CleanSplitView(NSSplitView):
         def dividerThickness(self) -> float:
-            if onboarding_state["fullscreen"]:
+            if onboarding_state["fullscreen"] or layout_state["sidebar_collapsed"]:
                 return 0.0
             return 1.0
+
+        def drawDividerInRect_(self, rect: Any) -> None:
+            if onboarding_state["fullscreen"] or layout_state["sidebar_collapsed"]:
+                return
+            objc.super(_CleanSplitView, self).drawDividerInRect_(rect)
 
     split_view = _CleanSplitView.alloc().initWithFrame_(root_vev.bounds())
     split_view.setVertical_(True)
@@ -1260,16 +1387,16 @@ def launch_macos_shell(
     LOCK_BANNER_H = 28.0
     TRAFFIC_LIGHT_INSET = 78.0
 
-    left_pane = NSView.alloc().initWithFrame_(NSMakeRect(0, 0, win_w - 420.0, win_h))
+    left_pane = NSView.alloc().initWithFrame_(NSMakeRect(0, 0, init_left_w, win_h))
     left_pane.setAutoresizingMask_(NSViewWidthSizable | NSViewHeightSizable)
 
     toolbar_view = _SafariTitlebarView.alloc().initWithFrame_(
-        NSMakeRect(0, win_h - TOOLBAR_H, win_w - 420.0, TOOLBAR_H)
+        NSMakeRect(0, win_h - TOOLBAR_H, init_left_w, TOOLBAR_H)
     )
     toolbar_view.setAutoresizingMask_(NSViewWidthSizable | NSViewMinYMargin)
     toolbar_view.setWantsLayer_(True)
 
-    toolbar_divider = NSView.alloc().initWithFrame_(NSMakeRect(0, 0, win_w - 420.0, 1.0))
+    toolbar_divider = NSView.alloc().initWithFrame_(NSMakeRect(0, 0, init_left_w, 1.0))
     toolbar_divider.setAutoresizingMask_(NSViewWidthSizable)
     toolbar_divider.setWantsLayer_(True)
     toolbar_view.addSubview_(toolbar_divider)
@@ -1296,7 +1423,7 @@ def launch_macos_shell(
     btn_home = make_sf_button("house", "⌂", TRAFFIC_LIGHT_INSET + 68.0, "学习通首页")
 
     url_pill_x = TRAFFIC_LIGHT_INSET + 108.0
-    url_pill_w = max(160.0, (win_w - 420.0) - url_pill_x - 14.0)
+    url_pill_w = max(160.0, init_left_w - url_pill_x - 14.0)
     url_pill = _UrlPillView.alloc().initWithFrame_(NSMakeRect(url_pill_x, 8.0, url_pill_w, 28.0))
     url_pill.setAutoresizingMask_(NSViewWidthSizable)
     if url_pill.layer() is not None:
@@ -1321,13 +1448,34 @@ def launch_macos_shell(
     url_field.setPlaceholderString_("输入网址并按回车访问...")
     url_pill.addSubview_(url_field)
 
+    # Only shown when the user collapses the right assistant panel from Appearance Settings
+    EXPAND_BTN_W = 94.0
+    btn_expand_sidebar = _SafariNavButton.alloc().initWithFrame_(
+        NSMakeRect(max(120.0, init_left_w - EXPAND_BTN_W - 12.0), 8.0, EXPAND_BTN_W, 28.0)
+    )
+    btn_expand_sidebar.setPillStyle(True)
+    btn_expand_sidebar.setToolTip_("展开右侧助手栏 (⌘\\)")
+    btn_expand_sidebar.setTitle_(" 展开助手")
+    btn_expand_sidebar.setFont_(NSFont.systemFontOfSize_(12.0))
+    sb_img = NSImage.imageWithSystemSymbolName_accessibilityDescription_("sidebar.right", "展开助手")
+    if sb_img is not None:
+        try:
+            scfg = NSImageSymbolConfiguration.configurationWithPointSize_weight_(12.5, NSFontWeightMedium)
+            sb_img = sb_img.imageWithSymbolConfiguration_(scfg) or sb_img
+            btn_expand_sidebar.setImage_(sb_img)
+            btn_expand_sidebar.setImagePosition_(2)  # NSImageLeft
+        except Exception:
+            pass
+    btn_expand_sidebar.setHidden_(True)
+
     toolbar_view.addSubview_(btn_back)
     toolbar_view.addSubview_(btn_reload)
     toolbar_view.addSubview_(btn_home)
     toolbar_view.addSubview_(url_pill)
+    toolbar_view.addSubview_(btn_expand_sidebar)
 
     lock_banner = NSView.alloc().initWithFrame_(
-        NSMakeRect(0, win_h - TOOLBAR_H - LOCK_BANNER_H, win_w - 420.0, LOCK_BANNER_H)
+        NSMakeRect(0, win_h - TOOLBAR_H - LOCK_BANNER_H, init_left_w, LOCK_BANNER_H)
     )
     lock_banner.setAutoresizingMask_(NSViewWidthSizable | NSViewMinYMargin)
     lock_banner.setWantsLayer_(True)
@@ -1336,14 +1484,14 @@ def launch_macos_shell(
     lock_label = NSTextField.labelWithString_(
         "任务执行中，浏览器已锁定防误触（如需操作请先点击右侧「暂停当前任务」）"
     )
-    lock_label.setFrame_(NSMakeRect(8.0, 4.0, max(200.0, (win_w - 420.0) - 16.0), 20.0))
+    lock_label.setFrame_(NSMakeRect(8.0, 4.0, max(200.0, init_left_w - 16.0), 20.0))
     lock_label.setAutoresizingMask_(NSViewWidthSizable)
     lock_label.setAlignment_(NSTextAlignmentCenter)
     lock_label.setFont_(NSFont.systemFontOfSize_(11.5))
     lock_banner.addSubview_(lock_label)
 
     chaoxing_host = NSView.alloc().initWithFrame_(
-        NSMakeRect(0, 0, win_w - 420.0, win_h - TOOLBAR_H)
+        NSMakeRect(0, 0, init_left_w, win_h - TOOLBAR_H)
     )
     chaoxing_host.setAutoresizingMask_(NSViewWidthSizable | NSViewHeightSizable)
 
@@ -1357,7 +1505,7 @@ def launch_macos_shell(
     left_pane.addSubview_(lock_shield)
 
     # --- Right pane: HTML Control Panel WKWebView (transparent over NSVisualEffectView) ---
-    right_pane = NSView.alloc().initWithFrame_(NSMakeRect(0, 0, 420.0, win_h))
+    right_pane = NSView.alloc().initWithFrame_(NSMakeRect(0, 0, init_right_w, win_h))
     right_pane.setAutoresizingMask_(NSViewWidthSizable | NSViewHeightSizable)
 
     ui_cfg = WKWebViewConfiguration.alloc().init()
@@ -1388,14 +1536,126 @@ def launch_macos_shell(
     map_windows: list[Any] = []
     map_handlers: list[Any] = []
 
+    def sync_chaoxing_zoom(cfg: dict[str, Any] | None = None, broadcast: bool = True) -> dict[str, Any]:
+        norm = normalize_viewport_config(cfg if cfg is not None else load_config())
+        lw = float(chaoxing_host.bounds().size.width)
+        if lw <= 1.0:
+            lw = float(left_pane.bounds().size.width)
+        vp = compute_browser_zoom(
+            lw,
+            mode=norm["browser_zoom_mode"],
+            manual_percent=norm["browser_zoom_percent"],
+            preset=norm["browser_viewport_preset"],
+            sidebar_collapsed=bool(layout_state["sidebar_collapsed"]),
+            supported=True,
+        )
+        wv = chaoxing_state["wv"]
+        if wv is not None and hasattr(wv, "setPageZoom_"):
+            want_zoom = float(vp["zoom"])
+            cur_zoom = layout_state["last_zoom"]
+            try:
+                actual_zoom = float(wv.pageZoom()) if hasattr(wv, "pageZoom") else cur_zoom
+            except Exception:
+                actual_zoom = cur_zoom
+            if cur_zoom is None or actual_zoom is None or abs(actual_zoom - want_zoom) > 0.004:
+                try:
+                    wv.setPageZoom_(want_zoom)
+                    layout_state["last_zoom"] = want_zoom
+                except Exception as ex:
+                    log.warning(f"设置 WKWebView 页面缩放失败: {ex}")
+        bridge._viewport_state = dict(vp)
+        sig = json.dumps(vp, sort_keys=True)
+        if broadcast and sig != layout_state["last_vp_sig"]:
+            layout_state["last_vp_sig"] = sig
+            try:
+                event_bus.publish("viewport", vp)
+            except Exception:
+                pass
+        return vp
+
+    def apply_adaptive_split(force_auto: bool = False) -> None:
+        if onboarding_state["fullscreen"] or layout_state["sidebar_collapsed"] or layout_state["applying"]:
+            return
+        total_w = float(split_view.bounds().size.width)
+        if total_w < 300.0:
+            return
+        layout_state["applying"] = True
+        try:
+            panes = compute_pane_widths(total_w, divider_logical_w=1.0)
+            if force_auto or not layout_state["user_dragged"]:
+                target = float(panes["left_w"])
+            else:
+                cur = float(left_pane.frame().size.width)
+                target = max(float(panes["min_left_w"]), min(float(panes["max_left_w"]), cur))
+            onboarding_state["saved_divider"] = target
+            split_view.setPosition_ofDividerAtIndex_(target, 0)
+        except Exception as ex:
+            log.warning(f"自适应 macOS 分栏宽度失败: {ex}")
+        finally:
+            layout_state["applying"] = False
+
+    def set_sidebar_collapsed(collapsed: bool) -> dict[str, Any]:
+        want = bool(collapsed)
+        if onboarding_state["fullscreen"]:
+            return sync_chaoxing_zoom(broadcast=True)
+        try:
+            if want == layout_state["sidebar_collapsed"]:
+                return sync_chaoxing_zoom(broadcast=False)
+            if want:
+                cur_w = float(left_pane.frame().size.width)
+                if cur_w >= 420.0:
+                    onboarding_state["saved_divider"] = cur_w
+                layout_state["sidebar_collapsed"] = True
+                layout_state["applying"] = True
+                try:
+                    total_w = float(split_view.bounds().size.width)
+                    right_pane.setHidden_(True)
+                    split_view.setPosition_ofDividerAtIndex_(total_w, 0)
+                    split_view.adjustSubviews()
+                    left_pane.setFrame_(split_view.bounds())
+                    split_view.setNeedsDisplay_(True)
+                finally:
+                    layout_state["applying"] = False
+                btn_expand_sidebar.setHidden_(False)
+                layout_left_pane()
+                window.makeFirstResponder_(None)
+            else:
+                layout_state["sidebar_collapsed"] = False
+                right_pane.setHidden_(False)
+                btn_expand_sidebar.setHidden_(True)
+                total_w = max(960.0, float(split_view.bounds().size.width))
+                panes = compute_pane_widths(total_w, divider_logical_w=1.0)
+                saved = float(onboarding_state["saved_divider"])
+                if layout_state["user_dragged"] and panes["min_left_w"] <= saved <= panes["max_left_w"]:
+                    target = saved
+                else:
+                    target = float(panes["left_w"])
+                layout_state["applying"] = True
+                try:
+                    split_view.adjustSubviews()
+                    split_view.setPosition_ofDividerAtIndex_(target, 0)
+                    split_view.setNeedsDisplay_(True)
+                finally:
+                    layout_state["applying"] = False
+                layout_left_pane()
+                layout_right_pane()
+                window.makeFirstResponder_(None)
+        except Exception as ex:
+            log.warning(f"切换 macOS 右侧助手栏失败: {ex}")
+        return sync_chaoxing_zoom(broadcast=True)
+
     def layout_left_pane() -> None:
         b = left_pane.bounds()
         lw, lh = float(b.size.width), float(b.size.height)
         toolbar_view.setFrame_(NSMakeRect(0.0, lh - TOOLBAR_H, lw, TOOLBAR_H))
         toolbar_divider.setFrame_(NSMakeRect(0.0, 0.0, lw, 1.0))
-        pill_w = max(120.0, lw - url_pill_x - 14.0)
+        right_reserve = (EXPAND_BTN_W + 22.0) if layout_state["sidebar_collapsed"] else 14.0
+        pill_w = max(120.0, lw - url_pill_x - right_reserve)
         url_pill.setFrame_(NSMakeRect(url_pill_x, 8.0, pill_w, 28.0))
         url_field.setFrame_(NSMakeRect(28.0, 4.0, max(60.0, pill_w - 38.0), 20.0))
+        btn_expand_sidebar.setFrame_(
+            NSMakeRect(max(url_pill_x + 128.0, lw - EXPAND_BTN_W - 12.0), 8.0, EXPAND_BTN_W, 28.0)
+        )
 
         top_used = TOOLBAR_H + (LOCK_BANNER_H if lock_state["locked"] else 0.0)
         lock_banner.setFrame_(NSMakeRect(0.0, lh - TOOLBAR_H - LOCK_BANNER_H, lw, LOCK_BANNER_H))
@@ -1404,6 +1664,8 @@ def launch_macos_shell(
         lock_shield.setFrame_(NSMakeRect(0.0, 0.0, lw, lh))
         if chaoxing_state["wv"] is not None:
             chaoxing_state["wv"].setFrame_(chaoxing_host.bounds())
+        if not drag_state["window"]:
+            sync_chaoxing_zoom(broadcast=True)
 
     def layout_right_pane() -> None:
         ui_wv.setFrame_(right_pane.bounds())
@@ -1477,12 +1739,16 @@ def launch_macos_shell(
             bridge.set_current_url(u)
             controller.on_url_changed(u)
 
+        def _on_commit(_u: str) -> None:
+            sync_chaoxing_zoom(broadcast=False)
+
         def _on_loaded(u: str) -> None:
+            sync_chaoxing_zoom(broadcast=True)
             bridge.set_current_url(u)
             controller.on_page_loaded(u)
 
         nav_del = _ChaoxingNavDelegate.alloc().initWithCallbacks_(
-            {"on_url": _on_url, "on_loaded": _on_loaded}
+            {"on_url": _on_url, "on_commit": _on_commit, "on_loaded": _on_loaded}
         )
         wv.setNavigationDelegate_(nav_del)
         wv.setUIDelegate_(nav_del)
@@ -1493,6 +1759,7 @@ def launch_macos_shell(
         chaoxing_state["frame_handler"] = frame_handler
 
         bridge.attach_webview(wv)
+        sync_chaoxing_zoom(broadcast=True)
         try:
             if hasattr(wv, "_setPageMuted_"):
                 wv._setPageMuted_(1 if bridge.get_muted() else 0)
@@ -1563,7 +1830,7 @@ def launch_macos_shell(
 
         url_field.setTextColor_(NSColor.labelColor())
         url_icon.setContentTintColor_(NSColor.tertiaryLabelColor())
-        for b in (btn_back, btn_reload, btn_home):
+        for b in (btn_back, btn_reload, btn_home, btn_expand_sidebar):
             b.applyHoverTheme(is_dark)
 
         if lock_banner.layer() is not None:
@@ -1608,15 +1875,28 @@ def launch_macos_shell(
             else:
                 onboarding_state["fullscreen"] = False
                 left_pane.setHidden_(False)
+                layout_state["sidebar_collapsed"] = False
+                right_pane.setHidden_(False)
+                btn_expand_sidebar.setHidden_(True)
                 total_w = max(960.0, float(split_view.bounds().size.width))
+                panes = compute_pane_widths(total_w, divider_logical_w=1.0)
                 saved = float(onboarding_state["saved_divider"])
-                target = saved if 420.0 <= saved <= max(480.0, total_w - 340.0) else max(480.0, total_w - 420.0)
+                target = (
+                    saved
+                    if layout_state["user_dragged"] and panes["min_left_w"] <= saved <= panes["max_left_w"]
+                    else float(panes["left_w"])
+                )
                 split_view.adjustSubviews()
-                split_view.setPosition_ofDividerAtIndex_(target, 0)
+                layout_state["applying"] = True
+                try:
+                    split_view.setPosition_ofDividerAtIndex_(target, 0)
+                finally:
+                    layout_state["applying"] = False
                 layout_left_pane()
                 layout_right_pane()
                 sync_mac_fullscreen_attr(False)
                 ensure_chaoxing_started()
+                sync_chaoxing_zoom(broadcast=True)
         except Exception as ex:
             log.warning(f"切换 macOS 引导全屏布局失败: {ex}")
 
@@ -1718,6 +1998,28 @@ def launch_macos_shell(
         def onHome_(self, _sender: Any) -> None:
             bridge.navigate(CHAOXING_HOME_URL)
 
+        def onExpandSidebar_(self, _sender: Any) -> None:
+            set_sidebar_collapsed(False)
+
+        def onToggleSidebar_(self, _sender: Any) -> None:
+            set_sidebar_collapsed(not layout_state["sidebar_collapsed"])
+
+        def onZoomIn_(self, _sender: Any) -> None:
+            cur_pct = int(bridge.get_viewport_state().get("zoom_percent") or 100)
+            nxt = step_manual_zoom_percent(cur_pct, 5)
+            saved = save_config({"browser_zoom_mode": "manual", "browser_zoom_percent": nxt})
+            sync_chaoxing_zoom(saved, broadcast=True)
+
+        def onZoomOut_(self, _sender: Any) -> None:
+            cur_pct = int(bridge.get_viewport_state().get("zoom_percent") or 100)
+            nxt = step_manual_zoom_percent(cur_pct, -5)
+            saved = save_config({"browser_zoom_mode": "manual", "browser_zoom_percent": nxt})
+            sync_chaoxing_zoom(saved, broadcast=True)
+
+        def onZoomAuto_(self, _sender: Any) -> None:
+            saved = save_config({"browser_zoom_mode": "auto"})
+            sync_chaoxing_zoom(saved, broadcast=True)
+
         def onUrlSubmit_(self, sender: Any) -> None:
             txt = str(sender.stringValue() or "").strip()
             if txt:
@@ -1745,26 +2047,39 @@ def launch_macos_shell(
         def onThemePollTick_(self, _timer: Any) -> None:
             sync_macos_theme_if_changed()
 
-        def splitView_constrainMinCoordinate_ofSubviewAt_(self, _sv: Any, _proposed: float, idx: int) -> float:
-            return 420.0 if idx == 0 else 0.0
+        def splitView_constrainMinCoordinate_ofSubviewAt_(self, sv: Any, _proposed: float, idx: int) -> float:
+            if idx == 0:
+                panes = compute_pane_widths(float(sv.bounds().size.width), divider_logical_w=1.0)
+                return float(panes["min_left_w"])
+            return 0.0
 
         def splitView_constrainMaxCoordinate_ofSubviewAt_(self, sv: Any, _proposed: float, idx: int) -> float:
             if idx == 0:
-                return max(420.0, float(sv.bounds().size.width) - 340.0)
+                panes = compute_pane_widths(float(sv.bounds().size.width), divider_logical_w=1.0)
+                return float(panes["max_left_w"])
             return float(sv.bounds().size.width)
 
         def splitView_canCollapseSubview_(self, _sv: Any, subview: Any) -> bool:
-            return subview is left_pane and onboarding_state["fullscreen"]
+            if subview is left_pane and onboarding_state["fullscreen"]:
+                return True
+            if subview is right_pane and layout_state["sidebar_collapsed"]:
+                return True
+            return False
 
         def splitView_shouldHideDividerAtIndex_(self, _sv: Any, _idx: int) -> bool:
-            return bool(onboarding_state["fullscreen"])
+            return bool(onboarding_state["fullscreen"] or layout_state["sidebar_collapsed"])
 
         def splitViewWillResizeSubviews_(self, _notif: Any) -> None:
-            if not drag_state["split"]:
+            if not layout_state["applying"] and not drag_state["window"] and not drag_state["split"]:
                 drag_state["split"] = True
                 notify_ui_drag()
 
         def splitViewDidResizeSubviews_(self, _notif: Any) -> None:
+            if not layout_state["applying"] and not drag_state["window"] and not layout_state["sidebar_collapsed"] and not onboarding_state["fullscreen"]:
+                cur_left = float(left_pane.frame().size.width)
+                if cur_left >= 420.0:
+                    layout_state["user_dragged"] = True
+                    onboarding_state["saved_divider"] = cur_left
             layout_left_pane()
             layout_right_pane()
             if drag_state["split"]:
@@ -1781,10 +2096,14 @@ def launch_macos_shell(
         def windowDidEndLiveResize_(self, _notif: Any) -> None:
             drag_state["window"] = False
             notify_ui_drag()
+            apply_adaptive_split(force_auto=not layout_state["user_dragged"])
             layout_left_pane()
             layout_right_pane()
+            sync_chaoxing_zoom(broadcast=True)
 
         def windowDidResize_(self, _notif: Any) -> None:
+            if not drag_state["window"]:
+                apply_adaptive_split(force_auto=not layout_state["user_dragged"])
             layout_left_pane()
             layout_right_pane()
 
@@ -1815,12 +2134,15 @@ def launch_macos_shell(
             app.terminate_(None)
 
     shell_ctrl = _ShellController.alloc().init()
+    build_main_menu(shell_ctrl)
     btn_back.setTarget_(shell_ctrl)
     btn_back.setAction_("onBack:")
     btn_reload.setTarget_(shell_ctrl)
     btn_reload.setAction_("onReload:")
     btn_home.setTarget_(shell_ctrl)
     btn_home.setAction_("onHome:")
+    btn_expand_sidebar.setTarget_(shell_ctrl)
+    btn_expand_sidebar.setAction_("onExpandSidebar:")
     url_field.setTarget_(shell_ctrl)
     url_field.setAction_("onUrlSubmit:")
 
@@ -1857,6 +2179,8 @@ def launch_macos_shell(
         map_picker_opener=open_map_picker_window,
         onboarding_toggler=set_onboarding_fullscreen,
         file_saver=save_text_file_panel,
+        viewport_applier=lambda cfg=None: sync_chaoxing_zoom(cfg, broadcast=True),
+        sidebar_toggler=set_sidebar_collapsed,
     )
 
     apply_native_theme(initial_theme, broadcast=False)
@@ -1871,10 +2195,15 @@ def launch_macos_shell(
         layout_right_pane()
     else:
         total_w = max(960.0, float(split_view.bounds().size.width))
-        target_div = max(520.0, total_w - 420.0)
+        panes = compute_pane_widths(total_w, divider_logical_w=1.0)
+        target_div = float(panes["left_w"])
         onboarding_state["saved_divider"] = target_div
-        split_view.adjustSubviews()
-        split_view.setPosition_ofDividerAtIndex_(target_div, 0)
+        layout_state["applying"] = True
+        try:
+            split_view.adjustSubviews()
+            split_view.setPosition_ofDividerAtIndex_(target_div, 0)
+        finally:
+            layout_state["applying"] = False
         layout_left_pane()
         layout_right_pane()
         ensure_chaoxing_started()

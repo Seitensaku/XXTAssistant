@@ -25,6 +25,13 @@
         <span class="brand-title">XXT助手</span>
       </div>
       <span id="platformBadge" class="badge">连接中...</span>
+      <button type="button" id="btnHeaderSidebarToggle" class="header-sidebar-btn desktop-only hidden" title="收起右侧助手栏">
+        <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <rect x="1.5" y="2.5" width="13" height="11" rx="2" />
+          <line x1="10.2" y1="2.5" x2="10.2" y2="13.5" />
+        </svg>
+        <span id="btnHeaderSidebarText">收起助手</span>
+      </button>
     </header>
 
     <nav class="tab-bar" id="tabBar" role="tablist" data-active-idx="0">
@@ -421,6 +428,40 @@
                 <input id="chkWpPause" type="checkbox" />
                 <span>任务运行时暂停壁纸（省电、少抢显卡）</span>
               </label>
+            </div>
+          </div></div>
+        </div>
+
+        <!-- 桌面端专属：学习通网页自适应缩放控制（仅 Windows / macOS 显示，Android 自动隐藏） -->
+        <div class="card ai-card collapsed desktop-only" id="browserViewportCard" style="display:none">
+          <button type="button" class="ai-card-header" data-ai-toggle="browser-viewport" aria-expanded="false" aria-controls="browserViewportCardBody">
+            <div class="ai-card-title-wrap">
+              <span class="ai-card-title">网页显示与缩放</span>
+            </div>
+            <div class="ai-card-right">
+              <span class="ai-card-summary" id="summaryBrowserViewport">自动 · 100%</span>
+              <span class="ai-chevron" aria-hidden="true">▸</span>
+            </div>
+          </button>
+          <div class="ai-card-collapse" id="browserViewportCardBody" inert><div class="ai-card-body">
+            <div class="vp-top-controls">
+              <div class="vp-preset-switch" id="vpPresetSwitch" role="group" aria-label="自动缩放档位">
+                <button type="button" class="vp-preset-btn is-active" data-vp-preset="standard" aria-pressed="true">标准</button>
+                <button type="button" class="vp-preset-btn" data-vp-preset="compact" aria-pressed="false">紧凑</button>
+              </div>
+              <button type="button" id="btnVpAutoToggle" class="vp-auto-btn is-active" aria-pressed="true">自动</button>
+            </div>
+
+            <div class="vp-section">
+              <div class="vp-row-head">
+                <span class="vp-row-label">页面缩放比例</span>
+                <span class="vp-row-meta" id="vpZoomPctText">100%</span>
+              </div>
+              <div class="vp-zoom-bar">
+                <button type="button" id="btnVpZoomOut" class="btn btn-xs vp-step-btn" title="缩小 5%" aria-label="缩小 5%">−</button>
+                <input id="rngVpZoom" type="range" min="50" max="150" step="1" value="100" aria-label="网页缩放比例" />
+                <button type="button" id="btnVpZoomIn" class="btn btn-xs vp-step-btn" title="放大 5%" aria-label="放大 5%">+</button>
+              </div>
             </div>
           </div></div>
         </div>
