@@ -1,6 +1,8 @@
 @echo off
 chcp 65001 >nul
 setlocal
+set "PYTHONUTF8=1"
+set "PYTHONIOENCODING=utf-8"
 cd /d "%~dp0"
 title 构建 XXT助手 精简独立运行环境（系统 Edge WebView2）
 
@@ -57,7 +59,7 @@ if errorlevel 1 "%PY_EXE%" -m pip install setuptools wheel --no-warn-script-loca
 "%PY_EXE%" -m pip install pywebview --no-build-isolation -i https://pypi.tuna.tsinghua.edu.cn/simple --no-warn-script-location
 if errorlevel 1 "%PY_EXE%" -m pip install pywebview --no-build-isolation --no-warn-script-location
 
-"%PY_EXE%" -c "import webview, clr; print('[OK] pywebview + WebView2 桥接就绪')"
+"%PY_EXE%" -c "import webview, clr; print('[OK] pywebview + WebView2 bridge ready')"
 if errorlevel 1 (
     echo [错误] 环境校验失败！
     if not defined CI pause
