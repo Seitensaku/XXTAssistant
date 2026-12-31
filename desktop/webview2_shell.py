@@ -2449,7 +2449,7 @@ def launch_desktop_shell(
                 dlg = SaveFileDialog()
                 try:
                     dlg.Title = title or "导出调试日志"
-                    dlg.FileName = default_name or "xxtcracked_debug.log"
+                    dlg.FileName = default_name or "XxtAssistant_debug.log"
                     dlg.DefaultExt = "log"
                     dlg.Filter = "调试日志 (*.log;*.txt)|*.log;*.txt|所有文件 (*.*)|*.*"
                     dlg.AddExtension = True

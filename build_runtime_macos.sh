@@ -75,19 +75,19 @@ print(f'[OK] Python {sys.version.split()[0]} ({sys.platform}) + AppKit/WKWebView
 if [ -f "$SCRIPT_DIR/launcher/macos_launcher.m" ] && command -v clang >/dev/null 2>&1; then
   SDK_PATH="$(xcrun --show-sdk-path 2>/dev/null || true)"
   SDK_VER="$(xcrun --show-sdk-version 2>/dev/null || echo unknown)"
-  echo "[4/4] 正在使用 macOS SDK ${SDK_VER} 编译原生 Liquid Glass 启动器【xxtcracked-mac】..."
+  echo "[4/4] 正在使用 macOS SDK ${SDK_VER} 编译原生 Liquid Glass 启动器【XxtAssistant-mac】..."
   CLANG_ARGS=(-arch arm64 -mmacosx-version-min=15.0 -O2 -fobjc-arc -framework Foundation -framework AppKit)
   if [ -n "$SDK_PATH" ]; then
     CLANG_ARGS+=(-isysroot "$SDK_PATH")
   fi
-  clang "${CLANG_ARGS[@]}" "$SCRIPT_DIR/launcher/macos_launcher.m" -o "$SCRIPT_DIR/xxtcracked-mac"
-  codesign --force --sign - "$SCRIPT_DIR/xxtcracked-mac" >/dev/null 2>&1 || true
+  clang "${CLANG_ARGS[@]}" "$SCRIPT_DIR/launcher/macos_launcher.m" -o "$SCRIPT_DIR/XxtAssistant-mac"
+  codesign --force --sign - "$SCRIPT_DIR/XxtAssistant-mac" >/dev/null 2>&1 || true
 fi
 
 SIZE_HUMAN="$(du -sh "$RUNTIME_DIR" | awk '{print $1}')"
 echo ""
 echo "============================================================"
 echo "macOS (arm64) 精简运行环境构建完成！($RUNTIME_DIR, 体积约 $SIZE_HUMAN)"
-echo "直接运行: ./xxtcracked-mac 或 ./start.sh"
+echo "直接运行: ./XxtAssistant-mac 或 ./start.sh"
 echo "或运行 ./build_macos_app.sh 打包为 .app 与 .dmg 安装镜像。"
 echo "============================================================"

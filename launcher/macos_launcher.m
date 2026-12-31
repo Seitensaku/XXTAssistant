@@ -3,7 +3,7 @@
  *
  * Mirrors launcher/Launcher.cs on Windows:
  * - Zero dependency on system Python (loads bundled runtime_macos/lib/libpython3.12.dylib)
- * - Works both inside an .app bundle (Contents/MacOS/xxtcracked) and at repo root (./xxtcracked-mac)
+ * - Works both inside an .app bundle (Contents/MacOS/XxtAssistant) and at repo root (./XxtAssistant-mac)
  * - Forwards all CLI arguments transparently to app.py
  */
 
@@ -38,7 +38,7 @@ int main(int argc, char **argv) {
         NSString *baseDir = nil;
         BOOL inAppBundle = NO;
 
-        // 1. Inside .app bundle: Contents/MacOS/xxtcracked -> Contents/Resources/
+        // 1. Inside .app bundle: Contents/MacOS/XxtAssistant -> Contents/Resources/
         NSString *bundleRes = [[exeDir stringByDeletingLastPathComponent] stringByAppendingPathComponent:@"Resources"];
         if ([fm fileExistsAtPath:[bundleRes stringByAppendingPathComponent:@"app.py"]] &&
             [fm fileExistsAtPath:[bundleRes stringByAppendingPathComponent:@"runtime_macos/lib/libpython3.12.dylib"]]) {
@@ -46,10 +46,10 @@ int main(int argc, char **argv) {
             inAppBundle = YES;
         } else if ([fm fileExistsAtPath:[exeDir stringByAppendingPathComponent:@"app.py"]] &&
                    [fm fileExistsAtPath:[exeDir stringByAppendingPathComponent:@"runtime_macos/lib/libpython3.12.dylib"]]) {
-            // 2. Repo root portable binary: ./xxtcracked-mac
+            // 2. Repo root portable binary: ./XxtAssistant-mac
             baseDir = exeDir;
         } else {
-            fprintf(stderr, "[xxtcracked] 未找到 app.py 或 runtime_macos/lib/libpython3.12.dylib\n");
+            fprintf(stderr, "[XXTAssistant] 未找到 app.py 或 runtime_macos/lib/libpython3.12.dylib\n");
             return 1;
         }
 
@@ -62,25 +62,25 @@ int main(int argc, char **argv) {
         setenv("PYTHONNOUSERSITE", "1", 1);
         setenv("PYTHONDONTWRITEBYTECODE", "1", 1);
 
-        if (inAppBundle && (!getenv("XXTCRACKED_USER_ROOT") || getenv("XXTCRACKED_USER_ROOT")[0] == '\0')) {
+        if (inAppBundle && (!getenv("XXTASSISTANT_USER_ROOT") || getenv("XXTASSISTANT_USER_ROOT")[0] == '\0')) {
             const char *home = getenv("HOME");
             if (home && home[0]) {
                 NSString *userRoot = [[NSString stringWithUTF8String:home]
-                    stringByAppendingPathComponent:@"Library/Application Support/xxtcracked"];
+                    stringByAppendingPathComponent:@"Library/Application Support/XXTAssistant"];
                 [fm createDirectoryAtPath:userRoot withIntermediateDirectories:YES attributes:nil error:nil];
-                setenv("XXTCRACKED_USER_ROOT", userRoot.UTF8String, 1);
+                setenv("XXTASSISTANT_USER_ROOT", userRoot.UTF8String, 1);
             }
         }
 
         void *handle = dlopen(dylibPath.UTF8String, RTLD_NOW | RTLD_GLOBAL);
         if (!handle) {
-            fprintf(stderr, "[xxtcracked] 无法加载 Python 运行库 %s: %s\n", dylibPath.UTF8String, dlerror());
+            fprintf(stderr, "[XXTAssistant] 无法加载 Python 运行库 %s: %s\n", dylibPath.UTF8String, dlerror());
             return 1;
         }
 
         py_bytes_main_fn py_main = (py_bytes_main_fn)dlsym(handle, "Py_BytesMain");
         if (!py_main) {
-            fprintf(stderr, "[xxtcracked] 未找到 Py_BytesMain 符号: %s\n", dlerror());
+            fprintf(stderr, "[XXTAssistant] 未找到 Py_BytesMain 符号: %s\n", dlerror());
             return 1;
         }
 

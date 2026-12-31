@@ -3,8 +3,8 @@
 SCRIPT_DIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
 cd "$SCRIPT_DIR" || exit 1
 if [ "$(uname -s)" = "Darwin" ]; then
-  if [ -x "$SCRIPT_DIR/xxtcracked-mac" ]; then
-    exec "$SCRIPT_DIR/xxtcracked-mac" "$@"
+  if [ -x "$SCRIPT_DIR/XxtAssistant-mac" ]; then
+    exec "$SCRIPT_DIR/XxtAssistant-mac" "$@"
   elif [ -x "$SCRIPT_DIR/runtime_macos/bin/python3" ]; then
     exec "$SCRIPT_DIR/runtime_macos/bin/python3" -B "$SCRIPT_DIR/app.py" "$@"
   fi

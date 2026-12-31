@@ -133,7 +133,7 @@ sha256sum -c SHA256SUMS.txt --ignore-missing
 ### macOS (Apple Silicon / arm64)
 ```bash
 ./build_runtime_macos.sh   # 首次构建内置运行环境
-./xxtcracked-mac           # 启动桌面版（或 ./start.sh）
+./XxtAssistant-mac         # 启动桌面版（或 ./start.sh）
 ./build_macos_app.sh       # 打包 .app 与 .dmg 至 dist_macos/
 ```
 

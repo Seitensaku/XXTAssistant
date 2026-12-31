@@ -12,7 +12,7 @@ fi
 
 DEFAULT_VERSION="$(sed -nE 's/^[[:space:]]*version[[:space:]]*=[[:space:]]*"([^"]+)".*/\1/p' "$SCRIPT_DIR/pyproject.toml" 2>/dev/null | head -n 1 || true)"
 APP_NAME="${APP_NAME:-XXT助手}"
-BUNDLE_ID="${BUNDLE_ID:-com.xxtcracked.macos}"
+BUNDLE_ID="${BUNDLE_ID:-com.xxtassistant.macos}"
 APP_VERSION="${APP_VERSION:-${DEFAULT_VERSION:-2.4.0}}"
 APP_VERSION="${APP_VERSION#v}"
 APP_VERSION="${APP_VERSION#V}"
@@ -79,7 +79,7 @@ cat > "$APP_BUNDLE/Contents/Info.plist" <<EOF
   <key>CFBundleDisplayName</key>
   <string>${APP_NAME}</string>
   <key>CFBundleExecutable</key>
-  <string>xxtcracked</string>
+  <string>XxtAssistant</string>
   <key>CFBundleIconFile</key>
   <string>AppIcon</string>
   <key>CFBundleIdentifier</key>
@@ -126,8 +126,8 @@ CLANG_ARGS=(-arch arm64 -mmacosx-version-min=15.0 -O2 -fobjc-arc -framework Foun
 if [ -n "$SDK_PATH" ]; then
   CLANG_ARGS+=(-isysroot "$SDK_PATH")
 fi
-clang "${CLANG_ARGS[@]}" "$SCRIPT_DIR/launcher/macos_launcher.m" -o "$APP_BUNDLE/Contents/MacOS/xxtcracked"
-chmod +x "$APP_BUNDLE/Contents/MacOS/xxtcracked"
+clang "${CLANG_ARGS[@]}" "$SCRIPT_DIR/launcher/macos_launcher.m" -o "$APP_BUNDLE/Contents/MacOS/XxtAssistant"
+chmod +x "$APP_BUNDLE/Contents/MacOS/XxtAssistant"
 
 echo "[4/5] 正在进行本地 Ad-Hoc 签名..."
 codesign --force --deep --sign - "$APP_BUNDLE" >/dev/null 2>&1 || true

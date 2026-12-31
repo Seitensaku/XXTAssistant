@@ -1,4 +1,4 @@
-"""Unified entry point for xxtcracked.
+"""Unified entry point for XXTAssistant.
 
 Usage:
   - Desktop (Windows Edge WebView2 / macOS WKWebView + HTML frontend):
@@ -54,7 +54,7 @@ def main() -> int:
         server = NeoAppServer(controller, host=args.host, port=port)
         ui_url = server.start()
         event_bus.emit_log(f"纯网页后端已启动: {ui_url}")
-        print(f"[xxtcracked] Web UI: {ui_url}")
+        print(f"[XXTAssistant] Web UI: {ui_url}")
         if not args.no_browser:
             try:
                 webbrowser.open(ui_url)

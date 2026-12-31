@@ -24,7 +24,7 @@ keystore.properties
 /runtime/
 /runtime_macos/
 /dist_macos/
-/xxtcracked-mac
+/XxtAssistant-mac
 *.app/
 *.dmg
 /tools/
