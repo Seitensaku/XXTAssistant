@@ -1049,7 +1049,8 @@ def launch_macos_shell(
         def setPillStyle(self, enabled: bool) -> None:
             self._pill_style = bool(enabled)
             if self.layer() is not None:
-                self.layer().setCornerRadius_(8.5 if self._pill_style else 7.0)
+                h = float(self.bounds().size.height or 28.0)
+                self.layer().setCornerRadius_((h * 0.5) if self._pill_style else 7.0)
                 self.layer().setBorderWidth_(0.5 if self._pill_style else 0.0)
             self._syncVisual()
 
@@ -1458,13 +1459,19 @@ def launch_macos_shell(
     btn_expand_sidebar.setToolTip_("展开右侧助手栏 (⌘\\)")
     btn_expand_sidebar.setTitle_(" 展开助手")
     btn_expand_sidebar.setFont_(NSFont.systemFontOfSize_(12.0))
+    btn_expand_sidebar.setAlignment_(NSTextAlignmentCenter)
     sb_img = NSImage.imageWithSystemSymbolName_accessibilityDescription_("sidebar.right", "展开助手")
     if sb_img is not None:
         try:
             scfg = NSImageSymbolConfiguration.configurationWithPointSize_weight_(12.5, NSFontWeightMedium)
             sb_img = sb_img.imageWithSymbolConfiguration_(scfg) or sb_img
             btn_expand_sidebar.setImage_(sb_img)
-            btn_expand_sidebar.setImagePosition_(2)  # NSImageLeft
+            try:
+                btn_expand_sidebar.setImagePosition_(7)  # NSImageLeading
+            except Exception:
+                btn_expand_sidebar.setImagePosition_(2)  # NSImageLeft
+            if hasattr(btn_expand_sidebar, "setImageHugsTitle_"):
+                btn_expand_sidebar.setImageHugsTitle_(True)
         except Exception:
             pass
     btn_expand_sidebar.setHidden_(True)
@@ -1603,17 +1610,21 @@ def launch_macos_shell(
         "start_t": 0.0,
         "start_pos": 0.0,
         "target_pos": 0.0,
+        "right_fixed_w": 360.0,
         "timer": None,
     }
     shell_ctrl_ref: list[Any] = [None]
 
     def lock_webviews_for_gpu_slide(total_w: float, right_fixed_w: float) -> None:
         """Keep WKWebView frames fixed during the slide so Core Animation / Metal composites
-        them cleanly on GPU without per-frame HTML/CSS reflow."""
+        them cleanly on GPU without per-frame HTML/CSS reflow or NSSplitView thrashing."""
         try:
             total_h = max(100.0, float(split_view.bounds().size.height))
             top_used = TOOLBAR_H + (LOCK_BANNER_H if lock_state["locked"] else 0.0)
             cx_h = max(100.0, total_h - top_used)
+            left_pane.setWantsLayer_(True)
+            if left_pane.layer() is not None:
+                left_pane.layer().setMasksToBounds_(True)
             right_pane.setWantsLayer_(True)
             if right_pane.layer() is not None:
                 right_pane.layer().setMasksToBounds_(True)
@@ -1641,6 +1652,7 @@ def launch_macos_shell(
             pass
 
     def stop_sidebar_animation() -> None:
+        was_active = bool(sidebar_anim["active"])
         tmr = sidebar_anim.get("timer")
         if tmr is not None:
             try:
@@ -1650,6 +1662,8 @@ def launch_macos_shell(
             sidebar_anim["timer"] = None
         sidebar_anim["active"] = False
         unlock_webviews_after_gpu_slide()
+        if was_active:
+            notify_ui_drag()
 
     def step_sidebar_animation() -> None:
         if not sidebar_anim["active"]:
@@ -1662,14 +1676,17 @@ def launch_macos_shell(
             s_pos = float(sidebar_anim["start_pos"])
             t_pos = float(sidebar_anim["target_pos"])
             cur_pos = s_pos + (t_pos - s_pos) * eased
+            sb = split_view.bounds()
+            total_w = float(sb.size.width)
+            total_h = float(sb.size.height)
+            right_fixed_w = float(sidebar_anim.get("right_fixed_w") or 360.0)
 
             if progress < 1.0:
-                layout_state["applying"] = True
-                try:
-                    split_view.setPosition_ofDividerAtIndex_(cur_pos, 0)
-                finally:
-                    layout_state["applying"] = False
-                layout_left_pane()
+                # Directly translate pane frames without invoking NSSplitView's constraint solver
+                # or WKWebView reflow, giving smooth 120Hz Core Animation GPU compositing.
+                cur_clamped = max(1.0, min(total_w, cur_pos))
+                left_pane.setFrame_(NSMakeRect(0.0, 0.0, cur_clamped, total_h))
+                right_pane.setFrame_(NSMakeRect(cur_clamped, 0.0, right_fixed_w, total_h))
                 return
 
             collapsing = bool(sidebar_anim["collapsing"])
@@ -1677,13 +1694,13 @@ def launch_macos_shell(
             layout_state["applying"] = True
             try:
                 if collapsing:
-                    total_w = float(split_view.bounds().size.width)
                     right_pane.setHidden_(True)
                     split_view.setPosition_ofDividerAtIndex_(total_w, 0)
                     split_view.adjustSubviews()
                     left_pane.setFrame_(split_view.bounds())
                     split_view.setNeedsDisplay_(True)
                 else:
+                    right_pane.setHidden_(False)
                     split_view.adjustSubviews()
                     split_view.setPosition_ofDividerAtIndex_(t_pos, 0)
                     split_view.setNeedsDisplay_(True)
@@ -1707,6 +1724,7 @@ def launch_macos_shell(
             if want == layout_state["sidebar_collapsed"] and not sidebar_anim["active"]:
                 return sync_chaoxing_zoom(broadcast=False)
             total_w = max(960.0, float(split_view.bounds().size.width))
+            total_h = max(400.0, float(split_view.bounds().size.height))
             ctrl_obj = shell_ctrl_ref[0]
             if want:
                 cur_w = float(left_pane.frame().size.width)
@@ -1714,7 +1732,10 @@ def launch_macos_shell(
                     onboarding_state["saved_divider"] = cur_w
                 layout_state["sidebar_collapsed"] = True
                 if ctrl_obj is not None:
-                    right_fixed_w = max(316.0, float(ui_wv.frame().size.width) if sidebar_anim["webviews_locked"] else (total_w - cur_w - 1.0))
+                    right_fixed_w = max(
+                        316.0,
+                        float(sidebar_anim["right_fixed_w"]) if sidebar_anim["webviews_locked"] else (total_w - cur_w - 1.0),
+                    )
                     stop_sidebar_animation()
                     lock_webviews_for_gpu_slide(total_w, right_fixed_w)
                     sidebar_anim.update({
@@ -1723,9 +1744,11 @@ def launch_macos_shell(
                         "start_t": time.perf_counter(),
                         "start_pos": cur_w,
                         "target_pos": total_w,
+                        "right_fixed_w": right_fixed_w,
                     })
+                    notify_ui_drag()
                     sidebar_anim["timer"] = NSTimer.scheduledTimerWithTimeInterval_target_selector_userInfo_repeats_(
-                        1.0 / 60.0, ctrl_obj, "onSidebarAnimTick:", None, True
+                        1.0 / 120.0, ctrl_obj, "onSidebarAnimTick:", None, True
                     )
                 else:
                     layout_state["applying"] = True
@@ -1753,15 +1776,16 @@ def launch_macos_shell(
                 if ctrl_obj is not None:
                     was_hidden = bool(right_pane.isHidden())
                     start_pos = total_w if was_hidden else float(left_pane.frame().size.width)
+                    right_fixed_w = max(316.0, total_w - target - 1.0)
                     stop_sidebar_animation()
+                    lock_webviews_for_gpu_slide(total_w, right_fixed_w)
                     layout_state["applying"] = True
                     try:
                         right_pane.setHidden_(False)
-                        if was_hidden:
-                            split_view.setPosition_ofDividerAtIndex_(total_w, 0)
+                        left_pane.setFrame_(NSMakeRect(0.0, 0.0, start_pos, total_h))
+                        right_pane.setFrame_(NSMakeRect(start_pos, 0.0, right_fixed_w, total_h))
                     finally:
                         layout_state["applying"] = False
-                    lock_webviews_for_gpu_slide(total_w, max(316.0, total_w - target - 1.0))
                     layout_left_pane()
                     sidebar_anim.update({
                         "active": True,
@@ -1769,9 +1793,11 @@ def launch_macos_shell(
                         "start_t": time.perf_counter(),
                         "start_pos": start_pos,
                         "target_pos": target,
+                        "right_fixed_w": right_fixed_w,
                     })
+                    notify_ui_drag()
                     sidebar_anim["timer"] = NSTimer.scheduledTimerWithTimeInterval_target_selector_userInfo_repeats_(
-                        1.0 / 60.0, ctrl_obj, "onSidebarAnimTick:", None, True
+                        1.0 / 120.0, ctrl_obj, "onSidebarAnimTick:", None, True
                     )
                 else:
                     right_pane.setHidden_(False)
@@ -2205,6 +2231,8 @@ def launch_macos_shell(
             return 0.0
 
         def splitView_constrainMaxCoordinate_ofSubviewAt_(self, sv: Any, _proposed: float, idx: int) -> float:
+            if sidebar_anim["active"] or layout_state["sidebar_collapsed"]:
+                return float(sv.bounds().size.width)
             if idx == 0:
                 panes = compute_pane_widths(float(sv.bounds().size.width), divider_logical_w=1.0)
                 return float(panes["max_left_w"])
