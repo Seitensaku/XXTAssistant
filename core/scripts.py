@@ -1945,17 +1945,40 @@ def build_fill_single_answer_js(q_id: str, opts_list: list[str], card_index: int
             const isCompositeType = typeCodeNum === 14 || typeCodeNum === 15 || /完型|完形|阅读理解/.test(typeName);
             const isSortQuestion = /排序题/.test(typeName);
             const isJudgeQuestion = typeCodeNum === 3 || typeName === "判断题";
+            const isMultiChoiceDom = (
+                !isCompositeType
+                && (
+                    typeCodeNum === 1
+                    || /多选|不定项/.test(typeName)
+                    || !!qEl.querySelector("input[type='checkbox'], .num_option_dx")
+                    || /[（(【\\[]\\s*(多选题|不定项)/.test((qEl.innerText || '').slice(0, 120))
+                )
+            );
             const parseLetterSequence = raw => {{
                 const s = String(raw || "").trim();
                 if (!s) return [];
                 if (/^[A-H]{{2,}}$/i.test(s)) return s.toUpperCase().split("");
-                if (/^[A-H](?:\\s*[,，、;；|→>＞\\-]+\\s*[A-H])+$/i.test(s)) return (s.toUpperCase().match(/[A-H]/g) || []);
+                if (/^[A-H](?:\\s*[,，、;；|/+→>＞\\-\\s]+\\s*[A-H])+$/i.test(s)) return (s.toUpperCase().match(/[A-H]/g) || []);
                 return [];
             }};
             let effectiveOpts = opts.slice();
             if (isSortQuestion && effectiveOpts.length === 1) {{
                 const seq = parseLetterSequence(effectiveOpts[0]);
                 if (seq.length >= 2) effectiveOpts = seq;
+            }} else if (isMultiChoiceDom && effectiveOpts.length > 0) {{
+                const expanded = [];
+                for (const rawItem of effectiveOpts) {{
+                    const seq = parseLetterSequence(rawItem);
+                    if (seq.length >= 2) {{
+                        for (const ch of seq) {{
+                            if (!expanded.includes(ch)) expanded.push(ch);
+                        }}
+                    }} else {{
+                        const s = String(rawItem || '').trim();
+                        if (s && !expanded.includes(s)) expanded.push(s);
+                    }}
+                }}
+                if (expanded.length > 0) effectiveOpts = expanded;
             }}
 
             const isVis = (node) => {{
@@ -2583,16 +2606,10 @@ def build_fill_single_answer_js(q_id: str, opts_list: list[str], card_index: int
                 return hasT && hasF;
             }};
 
-            // 学习通表单提交使用的底层选项值（乱序考试中底层属性如 data/data-option/val/input.value 才是原始提交值）
+            // 学习通表单提交使用的底层选项值（优先读取页面 DOM 真实底层属性：兼容手机/考试 true/false 与桌面 mooc2 A/B 两套模板）
             const getCanonicalOptionInfo = (cand, rawOpt) => {{
                 const opt = String(rawOpt || '').trim();
                 const upper = opt.toUpperCase();
-                if (['对', '正确', '√', 'T', 'TRUE', 'RIGHT', 'YES'].includes(upper) || ['对', '正确', '√'].includes(opt)) {{
-                    return {{ token: 'true', explicit: true }};
-                }}
-                if (['错', '错误', '×', 'F', 'FALSE', 'WRONG', 'NO'].includes(upper) || ['错', '错误', '×'].includes(opt)) {{
-                    return {{ token: 'false', explicit: true }};
-                }}
                 const host = resolveClickHost(cand);
                 const badge = getCandBadge(cand);
                 const readAttrToken = (el, attrs) => {{
@@ -2607,6 +2624,22 @@ def build_fill_single_answer_js(q_id: str, opts_list: list[str], card_index: int
                 }};
                 const attrNames = ['data', 'data-option', 'data-value', 'val', 'name'];
                 const inp = host.querySelector("input[type='radio'], input[type='checkbox']");
+                const inpTok = (inp && inp.value)
+                    ? (/^[A-H]$/i.test(inp.value.trim()) ? inp.value.trim().toUpperCase()
+                        : /^true$/i.test(inp.value.trim()) ? 'true'
+                        : /^false$/i.test(inp.value.trim()) ? 'false'
+                        : '')
+                    : '';
+                const explicitTokens = [
+                    readAttrToken(badge, attrNames),
+                    readAttrToken(host, attrNames),
+                    readAttrToken(cand, attrNames),
+                    inpTok,
+                ].filter(Boolean);
+                const explicitBool = explicitTokens.find(t => t === 'true' || t === 'false');
+                if (explicitBool) return {{ token: explicitBool, explicit: true }};
+                if (explicitTokens.length > 0) return {{ token: explicitTokens[0], explicit: true }};
+
                 const judgeLike = (
                     isJudgeQuestion
                     || isTwoOptionJudge()
@@ -2614,41 +2647,35 @@ def build_fill_single_answer_js(q_id: str, opts_list: list[str], card_index: int
                     || /^(true|false)$/i.test(String(host.getAttribute('name') || cand.getAttribute('name') || '').trim())
                 );
                 if (judgeLike) {{
-                    // 一旦确认是判断题选项，即使 AI 传入 A/B，也必须返回 true/false！
-                    const attrTok = readAttrToken(badge, attrNames) || readAttrToken(host, attrNames) || readAttrToken(cand, attrNames);
-                    if (attrTok === 'true' || attrTok === 'false') return {{ token: attrTok, explicit: true }};
-                    if (inp && inp.value) {{
-                        const iv = String(inp.value).trim().toLowerCase();
-                        if (iv === 'true' || iv === 'false') return {{ token: iv, explicit: true }};
+                    // 仅当页面 DOM 未声明任何底层属性（既无 true/false 也无 A/B）时，才按对/错语义回退为 true/false（explicit=false，绝不覆盖原生点击已写入的真实值）
+                    if (['对', '正确', '√', 'T', 'TRUE', 'RIGHT', 'YES'].includes(upper) || ['对', '正确', '√'].includes(opt)) {{
+                        return {{ token: 'true', explicit: false }};
+                    }}
+                    if (['错', '错误', '×', 'F', 'FALSE', 'WRONG', 'NO'].includes(upper) || ['错', '错误', '×'].includes(opt)) {{
+                        return {{ token: 'false', explicit: false }};
                     }}
                     const bodyTexts = [getCandBodyText(cand), normalizeOptText(cand.innerText || cand.textContent || ''), normalizeOptText(host.innerText || host.textContent || '')];
                     for (const bt of bodyTexts) {{
                         const b = bt.replace(/^[A-H](?:[\\s\\.、．:：\\n]+|$)/i, '').trim();
-                        if (/^(对|正确|√|true|t|right|yes)$/i.test(b)) return {{ token: 'true', explicit: true }};
-                        if (/^(错|错误|×|false|f|wrong|no)$/i.test(b)) return {{ token: 'false', explicit: true }};
+                        if (/^(对|正确|√|true|t|right|yes)$/i.test(b)) return {{ token: 'true', explicit: false }};
+                        if (/^(错|错误|×|false|f|wrong|no)$/i.test(b)) return {{ token: 'false', explicit: false }};
                     }}
-                    if (cand.querySelector('.ri, .icon-duigou') || host.querySelector('.ri, .icon-duigou')) return {{ token: 'true', explicit: true }};
-                    if (cand.querySelector('.wr, .icon-cuowu') || host.querySelector('.wr, .icon-cuowu')) return {{ token: 'false', explicit: true }};
+                    if (cand.querySelector('.ri, .icon-duigou') || host.querySelector('.ri, .icon-duigou')) return {{ token: 'true', explicit: false }};
+                    if (cand.querySelector('.wr, .icon-cuowu') || host.querySelector('.wr, .icon-cuowu')) return {{ token: 'false', explicit: false }};
                     if (Array.isArray(candidates) && candidates.length >= 2) {{
                         const ci = candidates.findIndex(c => resolveClickHost(c) === host || c === cand);
-                        if (ci === 0) return {{ token: 'true', explicit: true }};
-                        if (ci === 1) return {{ token: 'false', explicit: true }};
+                        if (ci === 0) return {{ token: 'true', explicit: false }};
+                        if (ci === 1) return {{ token: 'false', explicit: false }};
                     }}
                     const jl = getCandVisibleLabel(cand);
-                    if (jl === 'B' || jl === 'FALSE') return {{ token: 'false', explicit: true }};
-                    return {{ token: 'true', explicit: true }};
+                    if (jl === 'B' || jl === 'FALSE') return {{ token: 'false', explicit: false }};
+                    return {{ token: 'true', explicit: false }};
                 }}
-                const bVal = readAttrToken(badge, attrNames);
-                if (bVal) return {{ token: bVal, explicit: true }};
-                const hVal = readAttrToken(host, attrNames);
-                if (hVal) return {{ token: hVal, explicit: true }};
-                const cVal = readAttrToken(cand, attrNames);
-                if (cVal) return {{ token: cVal, explicit: true }};
-                if (inp && inp.value) {{
-                    const iv = inp.value.trim().toUpperCase();
-                    if (/^[A-H]$/.test(iv)) return {{ token: iv, explicit: true }};
-                    if (iv === 'TRUE') return {{ token: 'true', explicit: true }};
-                    if (iv === 'FALSE') return {{ token: 'false', explicit: true }};
+                if (['对', '正确', '√', 'T', 'TRUE', 'RIGHT', 'YES'].includes(upper) || ['对', '正确', '√'].includes(opt)) {{
+                    return {{ token: 'true', explicit: false }};
+                }}
+                if (['错', '错误', '×', 'F', 'FALSE', 'WRONG', 'NO'].includes(upper) || ['错', '错误', '×'].includes(opt)) {{
+                    return {{ token: 'false', explicit: false }};
                 }}
                 if (/^[A-H]$/.test(upper)) return {{ token: upper, explicit: false }};
                 const lbl = getCandVisibleLabel(cand);
@@ -2812,8 +2839,6 @@ def build_fill_single_answer_js(q_id: str, opts_list: list[str], card_index: int
                 if (!opt) return false;
                 const upper = opt.toUpperCase();
                 const isSingleLetter = /^[A-Z]$/i.test(opt);
-                const isTrue = trueAliases.includes(upper) || trueAliases.includes(opt);
-                const isFalse = falseAliases.includes(upper) || falseAliases.includes(opt);
                 const badge = getCandBadge(cand);
                 const visibleBadgeText = badge ? (badge.innerText || badge.textContent || '').trim().toUpperCase() : '';
                 const visLeadMatch = visibleBadgeText.match(/^([A-H])(?:[\\s\\.、．]|$)/);
@@ -2823,23 +2848,49 @@ def build_fill_single_answer_js(q_id: str, opts_list: list[str], card_index: int
                 const inp = host.querySelector("input[type='radio'], input[type='checkbox']") || cand.querySelector("input[type='radio'], input[type='checkbox']");
                 const inpVal = (inp && inp.value ? inp.value.trim().toUpperCase() : '');
                 const visibleLbl = getCandVisibleLabel(cand);
+                const hasVisibleLetter = !!(visibleLetter || (visibleLbl && /^[A-H]$/.test(visibleLbl)));
+                const judgeLike = (
+                    isJudgeQuestion
+                    || isTwoOptionJudge()
+                    || /\\b(trueorfalse|judgeoption)\\b/i.test(String((cand.className || '') + ' ' + (host.className || '')))
+                    || /^(true|false)$/i.test(String(host.getAttribute('name') || cand.getAttribute('name') || '').trim())
+                );
+                const isTrue = (
+                    trueAliases.includes(upper)
+                    || trueAliases.includes(opt)
+                    || (judgeLike && upper === 'A' && !hasVisibleLetter)
+                );
+                const isFalse = (
+                    falseAliases.includes(upper)
+                    || falseAliases.includes(opt)
+                    || (judgeLike && upper === 'B' && !hasVisibleLetter)
+                );
                 if (isSingleLetter) {{
                     if (visibleLetter) return visibleLetter === upper;
                     if (visibleLbl && /^[A-H]$/.test(visibleLbl)) return visibleLbl === upper;
-                    if (fallbackBadgeText) return fallbackBadgeText === upper;
+                    if (fallbackBadgeText && /^[A-H]$/.test(fallbackBadgeText)) return fallbackBadgeText === upper;
                 }}
                 const bodyText = getCandBodyText(cand);
                 const hostText = normalizeOptText(host.innerText || cand.innerText || cand.textContent || '');
+                const rawBoolAttr = String(
+                    host.getAttribute('data')
+                    || cand.getAttribute('data')
+                    || host.getAttribute('val')
+                    || cand.getAttribute('val')
+                    || host.getAttribute('name')
+                    || cand.getAttribute('name')
+                    || ''
+                ).trim().toLowerCase();
                 if (isTrue) {{
                     if (/^(对|正确|√|true|t|right|yes)$/i.test(bodyText)) return true;
                     if (cand.querySelector('.ri, .icon-duigou') || host.querySelector('.ri, .icon-duigou')) return true;
-                    if (inpVal === 'TRUE' || String(host.getAttribute('val') || cand.getAttribute('val') || host.getAttribute('name') || cand.getAttribute('name') || '').toLowerCase() === 'true') return true;
+                    if (inpVal === 'TRUE' || fallbackBadgeText === 'TRUE' || rawBoolAttr === 'true') return true;
                     if (/(?:^|[\\s\\.、:：])(对|正确|√)(?:$|[\\s\\.、])/.test(hostText)) return true;
                 }}
                 if (isFalse) {{
                     if (/^(错|错误|×|false|f|wrong|no)$/i.test(bodyText)) return true;
                     if (cand.querySelector('.wr, .icon-cuowu') || host.querySelector('.wr, .icon-cuowu')) return true;
-                    if (inpVal === 'FALSE' || String(host.getAttribute('val') || cand.getAttribute('val') || host.getAttribute('name') || cand.getAttribute('name') || '').toLowerCase() === 'false') return true;
+                    if (inpVal === 'FALSE' || fallbackBadgeText === 'FALSE' || rawBoolAttr === 'false') return true;
                     if (/(?:^|[\\s\\.、:：])(错|错误|×)(?:$|[\\s\\.、])/.test(hostText)) return true;
                 }}
                 // 选词填空：精准匹配 <cc> / .answerInfo / 去掉前缀字母后的正文
@@ -3101,8 +3152,7 @@ def build_fill_single_answer_js(q_id: str, opts_list: list[str], card_index: int
 
             const isMulti = (
                 effectiveOpts.length > 1
-                || !!qEl.querySelector("input[type='checkbox'], .num_option_dx")
-                || /[（(【\\[]\\s*(多选题|不定项)/.test((qEl.innerText || '').slice(0, 100))
+                || isMultiChoiceDom
             );
 
             let unchecked = [];
@@ -3152,6 +3202,7 @@ def build_fill_single_answer_js(q_id: str, opts_list: list[str], card_index: int
                 const judgeAnsField = isJudgeQuestion || isTwoOptionJudge();
                 const judgeNeedsNormalize = Boolean(
                     judgeAnsField
+                    && allExplicit
                     && expectedVal
                     && /^(true|false)$/i.test(expectedVal)
                     && curVal.toUpperCase() !== expectedVal.toUpperCase()
@@ -6376,6 +6427,131 @@ def build_exam_completion_check_js() -> str:
         }
     })();
     """
+
+
+def build_dom_diagnostic_snapshot_js(
+    q_id: str | None = None,
+    card_index: int | None = None,
+    max_html_chars: int = 6000,
+) -> str:
+    """Capture a sanitized, bounded DOM diagnostic snapshot for a failing question or page."""
+    card_arg = "null" if card_index is None else str(int(card_index))
+    q_id_json = json.dumps(str(q_id) if q_id is not None else "")
+    max_chars = max(1000, min(32000, int(max_html_chars)))
+    return f"""
+    (function() {{
+        try {{
+            {FIND_QUESTION_CONTEXT_JS}
+            const qId = {q_id_json};
+            const maxChars = {max_chars};
+            const ctx = findQuestionContext(window, {card_arg});
+            const doc = (ctx && ctx.doc) || document;
+            const win = (ctx && ctx.win) || window;
+
+            const sanitizeHtml = (node) => {{
+                if (!node) return '';
+                try {{
+                    const clone = node.cloneNode(true);
+                    clone.querySelectorAll('script, style, noscript').forEach(n => n.remove());
+                    let html = String(clone.outerHTML || '');
+                    html = html.replace(/data:image\\/[a-zA-Z0-9.+-]+;base64,[A-Za-z0-9+/=\\s]+/gi, 'data:image/...;base64,[OMITTED]');
+                    html = html.replace(/\\s{{2,}}/g, ' ').trim();
+                    if (html.length > maxChars) {{
+                        return html.slice(0, maxChars) + ' ...[TRUNCATED:' + html.length + ']';
+                    }}
+                    return html;
+                }} catch (e) {{
+                    return '[serialize_error:' + String(e) + ']';
+                }}
+            }};
+
+            const clipText = (s, n) => String(s || '').replace(/\\s+/g, ' ').trim().slice(0, n || 100);
+            const listIframes = () => {{
+                try {{
+                    return Array.from(doc.querySelectorAll('iframe, frame')).slice(0, 8).map(f => ({{
+                        id: String(f.id || ''),
+                        name: String(f.name || ''),
+                        src: clipText(f.getAttribute('src') || '', 160),
+                    }}));
+                }} catch (e) {{
+                    return [];
+                }}
+            }};
+
+            let qEl = null;
+            if (qId && ctx && Array.isArray(ctx.nodes)) {{
+                const idx = parseInt(qId, 10) - 1;
+                if (!isNaN(idx) && idx >= 0 && idx < ctx.nodes.length) {{
+                    qEl = ctx.nodes[idx];
+                }}
+            }}
+
+            const base = {{
+                ok: true,
+                scope: qEl ? 'question' : 'page',
+                url: clipText((win.location && win.location.href) || (location && location.href) || '', 260),
+                title: clipText(doc.title || '', 120),
+                selector: (ctx && ctx.selector) || '',
+                nodeCount: (ctx && Array.isArray(ctx.nodes)) ? ctx.nodes.length : 0,
+            }};
+
+            if (qEl) {{
+                const typeCodeEl = qEl.querySelector("input[name^='type']:not([name^='typeName'])");
+                const typeNameEl = qEl.querySelector("input[name^='typeName']");
+                const answerFields = Array.from(
+                    qEl.querySelectorAll("input[id^='answer'], textarea[id^='answer'], input[name^='answer'], textarea[name^='answer']")
+                ).slice(0, 8).map(f => ({{
+                    tag: f.tagName,
+                    id: String(f.id || ''),
+                    name: String(f.name || ''),
+                    value: clipText(f.value || '', 120),
+                }}));
+
+                const rawCands = Array.from(qEl.querySelectorAll(
+                    ".clozeTextNew.answerList, .child-singleChoice.answerList, .child-mulChoice.answerList, " +
+                    ".answerBg, .trueOrFalse, .judgeoption, .answerList.radioList, " +
+                    ".Zy_ulTop > li, .Zy_ulBottom > li, .stem_answer > div, .stem_answer > li, [data-option]"
+                ));
+                const uniqCands = rawCands.filter((n, i, arr) => arr.indexOf(n) === i && !n.closest('.edui-editor'));
+                const leafCands = uniqCands.filter(n => !uniqCands.some(o => o !== n && n.contains(o)));
+                const cands = (leafCands.length > 0 ? leafCands : uniqCands).slice(0, 16).map(c => {{
+                    const badge = c.querySelector(".num_option, .num_option_dx, [data-option], .option_letter, .choice_letter, .No");
+                    const inp = c.querySelector("input[type='radio'], input[type='checkbox']");
+                    return {{
+                        tag: c.tagName,
+                        cls: clipText(c.className || '', 80),
+                        data: clipText(c.getAttribute('data') || '', 30),
+                        dataOption: clipText(c.getAttribute('data-option') || '', 30),
+                        val: clipText(c.getAttribute('val') || '', 30),
+                        name: clipText(c.getAttribute('name') || '', 40),
+                        badgeText: badge ? clipText(badge.innerText || badge.textContent || '', 20) : '',
+                        badgeData: badge ? clipText(badge.getAttribute('data') || badge.getAttribute('data-option') || '', 30) : '',
+                        inputType: inp ? String(inp.type || '') : '',
+                        inputVal: inp ? clipText(inp.value || '', 30) : '',
+                        inputChecked: !!(inp && inp.checked),
+                        text: clipText(c.innerText || c.textContent || '', 80),
+                    }};
+                }});
+
+                base.qId = qId;
+                base.typeCode = typeCodeEl ? clipText(typeCodeEl.value || '', 20) : '';
+                base.typeName = typeNameEl ? clipText(typeNameEl.value || '', 40) : '';
+                base.answerFields = answerFields;
+                base.candidates = cands;
+                base.html = sanitizeHtml(qEl);
+            }} else {{
+                base.qId = qId;
+                base.iframes = listIframes();
+                base.html = sanitizeHtml(doc.body || doc.documentElement);
+            }}
+
+            return JSON.stringify(base);
+        }} catch (e) {{
+            return JSON.stringify({{ ok: false, error: String(e) }});
+        }}
+    }})();
+    """
+
 
 
 

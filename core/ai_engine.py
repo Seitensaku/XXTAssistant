@@ -974,7 +974,7 @@ def build_text_prompt(questions: list[dict[str, Any]], include_local_images: boo
     lines = [
         "请分析并解答以下练习条目，严格只输出一个纯 JSON 对象，不要包含 Markdown 代码块标记或多余解释。",
         '格式示例：{"1": ["A"], "2": ["A", "C"], "3": ["对"], "4": ["第一空答案", "第二空答案"], "5": ["解：详细推导步骤...最终结果"]}',
-        "规则：1. 单选题数组放1个选项字母；2. 多选题放多个选项字母；3. 判断题放[\"对\"]或[\"错\"]；4. 填空题按空的顺序放对应数量的简洁最终答案（不要写“解：”或推导步骤，不要用 $ 符号或 LaTeX 命令包裹，分数写如 -4/9、幂写如 e^6、坐标写如 (1,0)、乘法尽量省略 * 如 2xsin(x^4)，直接输出最简标准文本形式）；5. 计算题/简答题数组内放完整推导步骤与答案字符串；6. 完型填空/阅读理解/材料分析等含多小题的复合题按小题顺序在数组中返回与小题数完全一致的元素数量（单选小题放单个字母如 \"A\"，多选小题将正确字母合并为一个元素如 \"ACD\"，判断小题放 \"对\"/\"错\"，填空或简答小题直接放答案文本）；7. 排序题按正确先后顺序返回单个字母组成的数组（如 [A,D,B,C]，不要用箭头连成一个字符串）；8. 选词填空优先返回选项字母（如 [C] 或按空顺序返回字母）；9. 连线题/匹配题按左列顺序返回配对数组（如 [\"1-B\", \"2-A\", \"3-C\"]）。",
+        "规则：1. 单选题数组放1个选项字母；2. 多选题必须将每个正确选项字母拆分为独立元素（如 [\"A\", \"C\"]，禁止合并写成 [\"AC\"] 或 \"AC\"）；3. 判断题放[\"对\"]或[\"错\"]；4. 填空题按空的顺序放对应数量的简洁最终答案（不要写“解：”或推导步骤，不要用 $ 符号或 LaTeX 命令包裹，分数写如 -4/9、幂写如 e^6、坐标写如 (1,0)、乘法尽量省略 * 如 2xsin(x^4)，直接输出最简标准文本形式）；5. 计算题/简答题数组内放完整推导步骤与答案字符串；6. 完型填空/阅读理解/材料分析等含多小题的复合题按小题顺序在数组中返回与小题数完全一致的元素数量（单选小题放单个字母如 \"A\"，多选小题将正确字母合并为一个元素如 \"ACD\"，判断小题放 \"对\"/\"错\"，填空或简答小题直接放答案文本）；7. 排序题按正确先后顺序返回单个字母组成的数组（如 [A,D,B,C]，不要用箭头连成一个字符串）；8. 选词填空优先返回选项字母（如 [C] 或按空顺序返回字母）；9. 连线题/匹配题按左列顺序返回配对数组（如 [\"1-B\", \"2-A\", \"3-C\"]）。",
         "条目列表如下：",
     ]
     for q in questions:
@@ -999,7 +999,7 @@ def _build_deepseek_multimodal_content(questions: list[dict[str, Any]]) -> list[
             "text": (
                 "请分析并解答以下练习条目（包含附带的题目高清截图），严格只输出一个纯 JSON 对象，不要包含 Markdown 代码块标记或多余解释。\n"
                 '格式示例：{"1": ["A"], "2": ["A", "C"], "3": ["对"], "4": ["第一空答案", "第二空答案"], "5": ["解：详细推导步骤...最终结果"]}\n'
-                "规则：1. 单选题数组放1个选项字母；2. 多选题放多个选项字母；3. 判断题放[\"对\"]或[\"错\"]；4. 填空题按空的顺序放对应数量的简洁最终答案（不要写“解：”或推导步骤，不要用 $ 符号或 LaTeX 命令包裹，分数写如 -4/9、幂写如 e^6、坐标写如 (1,0)、乘法尽量省略 * 如 2xsin(x^4)，直接输出最简标准文本形式）；5. 计算题/简答题数组内放完整推导步骤与答案字符串；6. 完型填空/阅读理解/材料分析等含多小题的复合题按小题顺序在数组中返回与小题数完全一致的元素数量（单选小题放单个字母如 \"A\"，多选小题将正确字母合并为一个元素如 \"ACD\"，判断小题放 \"对\"/\"错\"，填空或简答小题直接放答案文本）；7. 排序题按正确先后顺序返回单个字母组成的数组（如 [A,D,B,C]，不要用箭头连成一个字符串）；8. 选词填空优先返回选项字母（如 [C] 或按空顺序返回字母）；9. 连线题/匹配题按左列顺序返回配对数组（如 [\"1-B\", \"2-A\", \"3-C\"]）。"
+                "规则：1. 单选题数组放1个选项字母；2. 多选题必须将每个正确选项字母拆分为独立元素（如 [\"A\", \"C\"]，禁止合并写成 [\"AC\"] 或 \"AC\"）；3. 判断题放[\"对\"]或[\"错\"]；4. 填空题按空的顺序放对应数量的简洁最终答案（不要写“解：”或推导步骤，不要用 $ 符号或 LaTeX 命令包裹，分数写如 -4/9、幂写如 e^6、坐标写如 (1,0)、乘法尽量省略 * 如 2xsin(x^4)，直接输出最简标准文本形式）；5. 计算题/简答题数组内放完整推导步骤与答案字符串；6. 完型填空/阅读理解/材料分析等含多小题的复合题按小题顺序在数组中返回与小题数完全一致的元素数量（单选小题放单个字母如 \"A\"，多选小题将正确字母合并为一个元素如 \"ACD\"，判断小题放 \"对\"/\"错\"，填空或简答小题直接放答案文本）；7. 排序题按正确先后顺序返回单个字母组成的数组（如 [A,D,B,C]，不要用箭头连成一个字符串）；8. 选词填空优先返回选项字母（如 [C] 或按空顺序返回字母）；9. 连线题/匹配题按左列顺序返回配对数组（如 [\"1-B\", \"2-A\", \"3-C\"]）。"
             ),
         }
     ]
@@ -1657,16 +1657,67 @@ def _run_batch_with_retry(
     return {}
 
 
+_RE_COMPACT_OPTION_LETTERS = re.compile(r"^[A-Ha-h]{2,8}$")
+_RE_SEPARATED_OPTION_LETTERS = re.compile(
+    r"^[A-Ha-h](?:\s*[,，、;；|/+\\\-→>＞\s]+\s*[A-Ha-h])+$"
+)
+_RE_SINGLE_OPTION_LETTER = re.compile(r"^[A-Ha-h]$")
+
+
+def normalize_answer_for_question(q: dict[str, Any] | None, raw_val: Any) -> Any:
+    """Deterministically normalize AI answers by question type (e.g., split 'ABCD' for multi-choice).
+
+    Strictly skips composite questions (where one element like 'ACD' belongs to one sub-question)
+    and fill-in-the-blank / subjective questions (where literal text like 'AB' may be a real answer).
+    """
+    if raw_val is None or not isinstance(q, dict):
+        return raw_val
+    qtype = str(q.get("type") or "").strip()
+    if not qtype:
+        return raw_val
+    if any(k in qtype for k in ("完型", "完形", "阅读", "材料", "复合")):
+        return raw_val
+    is_multi = ("多选" in qtype) or ("不定项" in qtype)
+    is_sort = "排序" in qtype
+    if not (is_multi or is_sort):
+        return raw_val
+
+    if isinstance(raw_val, list):
+        items = [str(x).strip() for x in raw_val if x is not None and str(x).strip()]
+    elif isinstance(raw_val, str):
+        s = raw_val.strip()
+        items = [s] if s else []
+    else:
+        return raw_val
+    if not items:
+        return raw_val
+
+    out: list[str] = []
+    for item in items:
+        if _RE_SINGLE_OPTION_LETTER.fullmatch(item):
+            tokens = [item.upper()]
+        elif _RE_COMPACT_OPTION_LETTERS.fullmatch(item):
+            tokens = [ch.upper() for ch in item]
+        elif _RE_SEPARATED_OPTION_LETTERS.fullmatch(item):
+            tokens = [ch.upper() for ch in re.findall(r"[A-Ha-h]", item)]
+        else:
+            tokens = [item]
+        for tok in tokens:
+            if tok not in out:
+                out.append(tok)
+    return out if out else raw_val
+
+
 def _order_answers_for_questions(
     questions: list[dict[str, Any]],
     raw_answers: dict[str, Any],
 ) -> dict[str, Any]:
-    """Order answer dict strictly by original question sequence so filling never jumps around."""
+    """Order answer dict strictly by original question sequence and normalize by question type."""
     ordered: dict[str, Any] = {}
     for q in questions:
         qid = str(q.get("id"))
         if qid in raw_answers:
-            ordered[qid] = raw_answers[qid]
+            ordered[qid] = normalize_answer_for_question(q, raw_answers[qid])
     for k, v in raw_answers.items():
         ks = str(k)
         if ks not in ordered:

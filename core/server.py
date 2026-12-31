@@ -69,7 +69,17 @@ from .exam_overlay_engine import (
     solve_exam_overlay,
     start_exam_overlay_batch,
 )
-from .paths import DATA_DIR, LOG_FILE, NEO_ROOT, QUESTION_CACHE_FILE, WEB_DIR, event_bus
+from .paths import (
+    DATA_DIR,
+    LOG_FILE,
+    NEO_ROOT,
+    QUESTION_CACHE_FILE,
+    WEB_DIR,
+    event_bus,
+    mask_account,
+    mask_secret,
+    sanitize_log_text,
+)
 from .sign_engine import (
     ChaoxingSignClient,
     locate_current_position,
@@ -213,16 +223,11 @@ def get_exam_bridge_token() -> str:
 
 
 def _mask_secret(value: str, head: int = 3, tail: int = 4) -> str:
-    s = (value or "").strip()
-    if not s:
-        return "(未配置)"
-    if len(s) <= head + tail:
-        return "*" * len(s)
-    return f"{s[:head]}****{s[-tail:]}"
+    return mask_secret(value, head=head, tail=tail, empty_placeholder="(未配置)")
 
 
 def _build_debug_log_bundle(controller: PipelineController) -> tuple[str, str]:
-    """Assemble a single sanitized debug log file combining runtime state and the unified 2 MB app.log."""
+    """Assemble a single sanitized debug log file combining runtime state and the unified 10 MB app.log."""
     now_str = time.strftime("%Y-%m-%d %H:%M:%S")
     filename = f"XxtAssistant_debug_{time.strftime('%Y%m%d_%H%M%S')}.log"
     cfg = load_config()
@@ -286,7 +291,7 @@ def _build_debug_log_bundle(controller: PipelineController) -> tuple[str, str]:
         f"Python 版本: {sys.version.split()[0]}",
         f"运行壳层: {controller.bridge.platform_name}",
         f"当前登录账号: {_mask_secret(controller.get_active_account() or '', 3, 2)}",
-        f"当前页面 URL: {controller.bridge.get_url() or ''}",
+        f"当前页面 URL: {sanitize_log_text(controller.bridge.get_url() or '')}",
         f"页面模式: {page_mode.get('mode', 'other')} / {page_mode.get('label', '')} / {page_mode.get('detail', '')}",
         f"任务状态: running={bool(task_state.get('running'))}, stage={task_state.get('stage', '')}, label={task_state.get('stage_label', '')}",
         f"软件静音: {'开启' if controller.bridge.get_muted() else '关闭'}",
@@ -299,9 +304,15 @@ def _build_debug_log_bundle(controller: PipelineController) -> tuple[str, str]:
         try:
             qcache = json.loads(QUESTION_CACHE_FILE.read_text(encoding="utf-8"))
             if isinstance(qcache, dict):
+                raw_meta = qcache.get("meta")
+                safe_meta = (
+                    {k: sanitize_log_text(v) if isinstance(v, str) else v for k, v in raw_meta.items()}
+                    if isinstance(raw_meta, dict)
+                    else {}
+                )
                 q_summary = {
                     "updated_at": qcache.get("updated_at", ""),
-                    "meta": qcache.get("meta", {}),
+                    "meta": safe_meta,
                     "total_questions": qcache.get("total_questions", 0),
                     "total_batches": qcache.get("total_batches", 0),
                     "answered_count": len(qcache.get("answers") or {}),
@@ -317,11 +328,11 @@ def _build_debug_log_bundle(controller: PipelineController) -> tuple[str, str]:
             lines.extend(["", f"--- 最近一次做题缓存摘要（读取失败: {e}）---"])
 
     lines.append("")
-    lines.append("--- 统一日志文件 (data/logs/app.log，上限 2 MB) ---")
+    lines.append("--- 统一日志文件 (data/logs/app.log，上限 10 MB) ---")
     file_log = ""
     if LOG_FILE.exists():
         try:
-            file_log = LOG_FILE.read_text(encoding="utf-8", errors="replace").strip()
+            file_log = sanitize_log_text(LOG_FILE.read_text(encoding="utf-8", errors="replace").strip())
             lines.append(file_log or "(app.log 为空)")
         except Exception as e:
             lines.append(f"(读取 app.log 失败: {e})")
@@ -337,7 +348,7 @@ def _build_debug_log_bundle(controller: PipelineController) -> tuple[str, str]:
                 ts = str(item.get("ts") or "--:--:--")
                 data = item.get("data") or {}
                 lvl = str(data.get("level") or "info").upper()
-                msg = str(data.get("message") or "")
+                msg = sanitize_log_text(str(data.get("message") or ""))
                 lines.append(f"[{ts}] [{lvl}] {msg}")
         else:
             lines.append("(当前运行面板无日志)")
@@ -667,14 +678,14 @@ class NeoAppServer:
                         r = str(body.get("remark") or "").strip()
                         saved = upsert_saved_account(u, p, r)
                         server_ref.controller.reset_auto_login_flag()
-                        event_bus.emit_log(f"已保存学习通账号: {u}")
+                        event_bus.emit_log(f"已保存学习通账号: {mask_account(u)}")
                         self._send_json({"ok": True, "config": saved})
                         return
 
                     if path == "/api/accounts/delete":
                         u = str(body.get("username") or "").strip()
                         saved = delete_saved_account(u)
-                        event_bus.emit_log(f"已删除已保存账号: {u}")
+                        event_bus.emit_log(f"已删除已保存账号: {mask_account(u)}")
                         self._send_json({"ok": True, "config": saved})
                         return
 
@@ -1253,7 +1264,7 @@ class NeoAppServer:
                             address = str(body.get("address") or "").strip()
                             lat, lon = parse_lat_lon(coords)
                             ok, msg = client.sign_location(active_id, course_id, class_id, lat, lon, address)
-                            event_bus.emit_log(f"[位置签到] {address} ({lat},{lon}) -> {msg}", "info" if ok else "warning")
+                            event_bus.emit_log(f"[位置签到] [位置已脱敏] -> {msg}", "info" if ok else "warning")
                             hist = (
                                 _record_sign_success(
                                     "location",

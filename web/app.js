@@ -3253,7 +3253,7 @@ function bindEvents() {
         auto_submit: autoSub,
         auto_submit_delay_minutes: delayMins,
       });
-      if (state.browserMuted) {
+      if (state.browserMuted && mode !== "homework" && mode !== "exam") {
         showToast("软件内置静音已开启（网页端仍识别为有声播放）");
       }
     } catch (e) {

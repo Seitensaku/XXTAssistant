@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import json
 import queue
 import random
 import re
@@ -28,7 +29,7 @@ from urllib.parse import parse_qs, unquote, urlparse
 
 from .ai_engine import provider_needs_screenshots, run_ai_inference
 from .config import get_auto_login_credentials, load_config, set_last_login_account
-from .paths import IMG_DIR, event_bus
+from .paths import IMG_DIR, event_bus, log, mask_account, sanitize_log_text
 from .scripts import (
     build_auto_login_js,
     build_chapter_inspect_js,
@@ -43,6 +44,7 @@ from .scripts import (
     build_detect_page_mode_js,
     build_dismiss_unanswered_subq_modal_js,
     build_document_complete_js,
+    build_dom_diagnostic_snapshot_js,
     build_enter_exam_preview_js,
     build_exam_completion_check_js,
     build_exam_submit_js,
@@ -313,6 +315,21 @@ def is_chaoxing_credential_error(err_msg: str) -> bool:
     return any(kw in text for kw in _CREDENTIAL_ERROR_KEYWORDS)
 
 
+_FILL_WARNING_MARKERS = (
+    "[同步失败]",
+    "未找到题目",
+    "未匹配到选项",
+    "回填 JS 异常",
+    "题号超出范围",
+)
+def _is_fill_warning_message(msg: str) -> bool:
+    return any(marker in msg for marker in _FILL_WARNING_MARKERS)
+
+
+def _sanitize_diag_text(text: str) -> str:
+    return sanitize_log_text(text)
+
+
 class PipelineController:
     """Coordinates mode detection, auto-login, exam/homework solving (with live timer), and chapter auto-runner."""
 
@@ -338,6 +355,8 @@ class PipelineController:
         self._exam_entry_urls: dict[tuple[str, str], str] = {}
         self._dismiss_subq_modal_last_ts = 0.0
         self._dismiss_subq_modal_diag_logged = False
+        self._diag_question_dumps = 0
+        self._diag_page_urls: set[str] = set()
         self._page_mode: dict[str, Any] = {
             "mode": "other",
             "label": "浏览模式",
@@ -365,6 +384,71 @@ class PipelineController:
     def get_task_state(self) -> dict[str, Any]:
         with self._lock:
             return dict(self._task_state)
+
+    def _reset_dom_diag_budget(self) -> None:
+        self._diag_question_dumps = 0
+        self._diag_page_urls = set()
+
+    def _log_dom_diagnostic_snapshot(
+        self,
+        reason: str,
+        *,
+        frame_id: str | None = None,
+        q_id: str | None = None,
+        opts: Any = None,
+        card_index: int | None = None,
+    ) -> bool:
+        """Capture a sanitized DOM diagnostic snapshot into app.log only (never spams frontend UI).
+
+        Rate-limited per task: at most 5 question-level snapshots and 1 page-level snapshot per URL.
+        """
+        try:
+            q_dumps = int(getattr(self, "_diag_question_dumps", 0))
+            page_urls = getattr(self, "_diag_page_urls", None)
+            if not isinstance(page_urls, set):
+                page_urls = set()
+                self._diag_page_urls = page_urls
+
+            is_question_scope = bool(q_id is not None and str(q_id).strip())
+            if is_question_scope:
+                if q_dumps >= 5:
+                    return False
+                self._diag_question_dumps = q_dumps + 1
+                max_chars = 6000
+            else:
+                cur_url = str(self.bridge.get_url() or "").split("#", 1)[0]
+                url_key = f"{frame_id or 'main'}|{cur_url}"
+                if url_key in page_urls:
+                    return False
+                page_urls.add(url_key)
+                max_chars = 14000
+
+            js = build_dom_diagnostic_snapshot_js(
+                q_id=str(q_id) if is_question_scope else None,
+                card_index=card_index,
+                max_html_chars=max_chars,
+            )
+            raw = self.bridge.eval_js(js, frame_id=frame_id, timeout=4.0)
+            snap = parse_js_json(raw)
+            payload: dict[str, Any] = {
+                "reason": str(reason or ""),
+                "frame_id": frame_id or "main",
+            }
+            if opts is not None:
+                payload["opts"] = opts
+            if isinstance(snap, dict):
+                payload["dom"] = snap
+            else:
+                payload["dom_raw"] = str(raw or "")[:1000]
+            serialized = _sanitize_diag_text(json.dumps(payload, ensure_ascii=False))
+            log.warning("[DOM诊断快照] %s", serialized)
+            return True
+        except Exception as diag_err:
+            try:
+                log.warning("[DOM诊断快照] 抓取失败 (%s): %s", reason, diag_err)
+            except Exception:
+                pass
+            return False
 
     def _emit_task_state(
         self,
@@ -1223,12 +1307,12 @@ class PipelineController:
             parsed = parse_js_json(res)
             val = parsed if isinstance(parsed, str) else str(res or "")
             if "LOGIN_SUBMITTED" in val:
-                event_bus.emit_log(f"自动登录: 已使用账号 {u} 触发登录")
+                event_bus.emit_log(f"自动登录: 已使用账号 {mask_account(u)} 触发登录")
                 return {
                     "ok": True,
                     "username": u,
                     "password": p,
-                    "message": f"已使用账号 {u} 触发自动登录",
+                    "message": f"已使用账号 {mask_account(u)} 触发自动登录",
                 }
             return {"ok": False, "message": "当前不是登录页"}
         except Exception as e:
@@ -1263,7 +1347,7 @@ class PipelineController:
         logged_in = bool(probe.get("loggedIn"))
         cur_user = str(probe.get("trackedUser") or prev_confirmed_user or "").strip()
         if logged_in and cur_user and cur_user == target_u:
-            msg = f"当前已登录账号 {target_u}，与所选账号一致，无需重复切换。"
+            msg = f"当前已登录账号 {mask_account(target_u)}，与所选账号一致，无需重复切换。"
             event_bus.emit_log(f"[账号管理] {msg}")
             return False, msg, True
 
@@ -1276,7 +1360,7 @@ class PipelineController:
             self._switching_account = True
             self._auto_login_attempted = True
         if was_running:
-            event_bus.emit_log(f"[账号切换] 检测到上一账号仍有任务运行，已自动停止后再切换至 {target_u}...", level="warning")
+            event_bus.emit_log(f"[账号切换] 检测到上一账号仍有任务运行，已自动停止后再切换至 {mask_account(target_u)}...", level="warning")
         self._emit_account_state(logged_in=logged_in, switching=True, notice=f"正在切换至账号 {target_u}...")
 
         t = threading.Thread(
@@ -1310,13 +1394,13 @@ class PipelineController:
                 pass
 
             if need_logout:
-                event_bus.emit_log(f"[账号切换] 正在退出当前账号，准备登录 {target_u}...")
+                event_bus.emit_log(f"[账号切换] 正在退出当前账号，准备登录 {mask_account(target_u)}...")
                 self.bridge.navigate(CHAOXING_LOGOUT_URL)
                 time.sleep(1.5)
             else:
                 cur_url = (self._current_url or "").lower()
                 if "passport2.chaoxing.com" not in cur_url or "/mlogin" in cur_url:
-                    event_bus.emit_log(f"[账号切换] 正在跳转学习通登录页以登录 {target_u}...")
+                    event_bus.emit_log(f"[账号切换] 正在跳转学习通登录页以登录 {mask_account(target_u)}...")
                     self.bridge.navigate(CHAOXING_LOGIN_URL)
                     time.sleep(1.2)
 
@@ -1329,14 +1413,14 @@ class PipelineController:
                     val = parsed if isinstance(parsed, str) else str(raw or "")
                     if "LOGIN_SUBMITTED" in val:
                         submitted = True
-                        event_bus.emit_log(f"[账号切换] 已自动填写账号 {target_u} 并提交登录...")
+                        event_bus.emit_log(f"[账号切换] 已自动填写账号 {mask_account(target_u)} 并提交登录...")
                         break
                 except Exception:
                     pass
                 time.sleep(0.5)
 
             if not submitted:
-                msg = f"等待登录页超时，未能自动提交账号 {target_u}，请手动检查登录页面。"
+                msg = f"等待登录页超时，未能自动提交账号 {mask_account(target_u)}，请手动检查登录页面。"
                 event_bus.emit_log(f"[账号切换] {msg}", level="warning")
                 self._emit_account_state(logged_in=False, switching=False, error=msg)
                 return
@@ -1370,7 +1454,7 @@ class PipelineController:
                     self._active_uid = uid
                     self._active_display_name = dn
                 set_last_login_account(target_u, target_p)
-                event_bus.emit_log(f"[账号切换] 已成功登录账号: {target_u}")
+                event_bus.emit_log(f"[账号切换] 已成功登录账号: {mask_account(target_u)}")
                 self._emit_account_state(
                     logged_in=True,
                     switching=False,
@@ -2320,6 +2404,7 @@ class PipelineController:
         scan_t0 = time.time()
         self._consecutive_blank_captures = 0
         self._blank_skip_logged = False
+        self._reset_dom_diag_budget()
         self._emit_task_state(
             True,
             stage="scanning",
@@ -2462,12 +2547,16 @@ class PipelineController:
                         event_bus.emit_log("[错误] 未在当前页面检测到任何题目，请确认已进入做题页面！", level="error")
                         for d in diags:
                             event_bus.emit_log(f"  [诊断] {d}")
+                        self._log_dom_diagnostic_snapshot(f"[{mode_label}] 扫描第1题未检测到题目 DOM")
                         return
                     if total_expected > 0 and len(all_items) < total_expected:
                         event_bus.emit_log(
                             f"[警告] 第 {page_step + 1}/{total_expected} 题页面加载超时未检测到题目 DOM（已采集 {len(all_items)} 题），"
                             "已中止本次作答以避免漏题，请检查网络后重试！",
                             level="warning",
+                        )
+                        self._log_dom_diagnostic_snapshot(
+                            f"[{mode_label}] 第 {page_step + 1}/{total_expected} 题加载超时未检测到题目 DOM"
                         )
                         return
                     break
@@ -2841,10 +2930,17 @@ class PipelineController:
                                 msg = parse_js_json(raw_msg)
                                 msg_str = msg if isinstance(msg, str) else str(raw_msg or "")
                                 if msg_str:
-                                    if "[同步失败]" in msg_str or "未找到题目" in msg_str or "未匹配到选项" in msg_str:
+                                    if _is_fill_warning_message(msg_str):
                                         if gid not in fill_sync_failed:
                                             fill_sync_failed.append(gid)
                                         event_bus.emit_log(f"  [警告] {msg_str}", level="warning")
+                                        self._log_dom_diagnostic_snapshot(
+                                            msg_str,
+                                            frame_id=fid_full,
+                                            q_id=gid,
+                                            opts=opts_list,
+                                            card_index=None,
+                                        )
                                     else:
                                         if gid in fill_sync_failed:
                                             fill_sync_failed.remove(gid)
@@ -2853,6 +2949,13 @@ class PipelineController:
                                 if gid not in fill_sync_failed:
                                     fill_sync_failed.append(gid)
                                 event_bus.emit_log(f"  [异常] 第 {gid} 题回填失败: {e}", level="warning")
+                                self._log_dom_diagnostic_snapshot(
+                                    f"第 {gid} 题回填异常: {e}",
+                                    frame_id=fid_full,
+                                    q_id=gid,
+                                    opts=opts_list,
+                                    card_index=None,
+                                )
                             if self._paused:
                                 ok_p, _ = self._wait_if_paused()
                                 if not ok_p:
@@ -2985,11 +3088,7 @@ class PipelineController:
                             raw_msg = self.bridge.eval_js(fill_js, frame_id=fid)
                             msg = parse_js_json(raw_msg)
                             msg_str = msg if isinstance(msg, str) else str(raw_msg or "")
-                            needs_retry = (
-                                "[同步失败]" in msg_str
-                                or "未找到题目" in msg_str
-                                or "未匹配到选项" in msg_str
-                            )
+                            needs_retry = _is_fill_warning_message(msg_str)
                             if not needs_retry or fill_attempt == 2:
                                 break
                             # Mobile/UEditor DOM may still be mounting; wait briefly and retry fill
@@ -3000,10 +3099,17 @@ class PipelineController:
                             break
                         if msg_str:
                             display_msg = msg_str.replace(f"第 {local_q_id} 题:", f"第 {gid} 题:", 1)
-                            if "[同步失败]" in msg_str or "未找到题目" in msg_str or "未匹配到选项" in msg_str:
+                            if _is_fill_warning_message(msg_str):
                                 if gid not in fill_sync_failed:
                                     fill_sync_failed.append(gid)
                                 event_bus.emit_log(f"  [警告] {display_msg}", level="warning")
+                                self._log_dom_diagnostic_snapshot(
+                                    display_msg,
+                                    frame_id=fid,
+                                    q_id=local_q_id,
+                                    opts=opts_list,
+                                    card_index=None,
+                                )
                             else:
                                 if gid in fill_sync_failed:
                                     fill_sync_failed.remove(gid)
@@ -3012,6 +3118,13 @@ class PipelineController:
                         if gid not in fill_sync_failed:
                             fill_sync_failed.append(gid)
                         event_bus.emit_log(f"  [异常] 第 {gid} 题回填失败: {e}", level="warning")
+                        self._log_dom_diagnostic_snapshot(
+                            f"第 {gid} 题回填异常: {e}",
+                            frame_id=fid,
+                            q_id=local_q_id,
+                            opts=opts_list,
+                            card_index=None,
+                        )
 
                 if paused_during_page or self._paused:
                     ok_p, _ = self._wait_if_paused()
@@ -3301,6 +3414,7 @@ class PipelineController:
         step_t0 = time.time()
         self._consecutive_blank_captures = 0
         self._blank_skip_logged = False
+        self._reset_dom_diag_budget()
         frames = self.bridge.list_frames()
         card_hint = f"（定位任务卡 #{card_index + 1}）" if card_index is not None else ""
         self._emit_task_state(
@@ -3391,6 +3505,11 @@ class PipelineController:
             event_bus.emit_log("[错误] 未在当前页面检测到任何题目，请确认已进入做题页面！", level="error")
             for d in diags:
                 event_bus.emit_log(f"  [诊断] {d}")
+            self._log_dom_diagnostic_snapshot(
+                f"[{mode_label}] 未在当前页面检测到任何题目",
+                frame_id=None,
+                card_index=card_index,
+            )
             return False
 
         # 检测超星 font-cxsecret 字体混淆：纯文本引擎（DeepSeek）会读成乱码，必须拦截防误交
@@ -3645,10 +3764,17 @@ class PipelineController:
                     msg = parse_js_json(raw_msg)
                     msg_str = msg if isinstance(msg, str) else str(raw_msg or "")
                     if msg_str:
-                        if "[同步失败]" in msg_str or "未找到题目" in msg_str or "未匹配到选项" in msg_str:
+                        if _is_fill_warning_message(msg_str):
                             if qid_str not in fill_sync_failed:
                                 fill_sync_failed.append(qid_str)
                             event_bus.emit_log(f"  [警告] {msg_str}", level="warning")
+                            self._log_dom_diagnostic_snapshot(
+                                msg_str,
+                                frame_id=fid,
+                                q_id=qid_str,
+                                opts=opts_list,
+                                card_index=card_index,
+                            )
                         else:
                             if qid_str in fill_sync_failed:
                                 fill_sync_failed.remove(qid_str)
@@ -3657,6 +3783,13 @@ class PipelineController:
                     if qid_str not in fill_sync_failed:
                         fill_sync_failed.append(qid_str)
                     event_bus.emit_log(f"  [异常] 第 {qid_str} 题回填失败: {e}", level="warning")
+                    self._log_dom_diagnostic_snapshot(
+                        f"第 {qid_str} 题回填异常: {e}",
+                        frame_id=fid,
+                        q_id=qid_str,
+                        opts=opts_list,
+                        card_index=card_index,
+                    )
 
                 # 若填答该题期间点了暂停：暂不弹出该题，恢复后重新校验 frame 并重新填答该题，确保不漏题
                 if self._paused:

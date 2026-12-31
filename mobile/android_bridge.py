@@ -92,7 +92,7 @@ def bootstrap_android_runtime(
         runtime_root=str(root_path),
     )
 
-    # All Python logs share the single 2 MB ring log file (core.paths.LOG_FILE = data/logs/app.log)
+    # All Python logs share the single 10 MB ring log file (core.paths.LOG_FILE = data/logs/app.log)
     _install_android_full_runtime_logger(root_path)
 
     _BOOTSTRAPPED = True
@@ -113,7 +113,7 @@ _FULL_LOG_HANDLER_INSTALLED = False
 
 
 def _install_android_full_runtime_logger(root_path: Path) -> None:
-    """Ensure all Python loggers write into the single unified 2 MB ring log (data/logs/app.log)."""
+    """Ensure all Python loggers write into the single unified 10 MB ring log (data/logs/app.log)."""
     global _FULL_LOG_HANDLER_INSTALLED
     if _FULL_LOG_HANDLER_INSTALLED:
         return
@@ -135,7 +135,7 @@ def _install_android_full_runtime_logger(root_path: Path) -> None:
         logging.getLogger("StudyV2").setLevel(logging.INFO)
         _FULL_LOG_HANDLER_INSTALLED = True
         logging.getLogger("AndroidRuntime").info(
-            "Unified runtime logger initialized (cap=2MB, path=%s)",
+            "Unified runtime logger initialized (cap=10MB, path=%s)",
             LOG_FILE,
         )
     except Exception:

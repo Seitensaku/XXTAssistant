@@ -12,6 +12,7 @@ from core.bridge import PipelineController
 from core.scripts import (
     build_click_next_question_js,
     build_dismiss_unanswered_subq_modal_js,
+    build_dom_diagnostic_snapshot_js,
     build_enter_exam_preview_js,
     build_exam_submit_js,
     build_extract_questions_js,
@@ -206,7 +207,7 @@ class ExamScanAndFillSyncTests(unittest.TestCase):
 
     def test_fill_single_answer_js_supports_true_false_composite_sort_and_vocab(self) -> None:
         js = build_fill_single_answer_js("17", ["C"])
-        # 判断题：读取 true/false 属性，且判断题选项强制返回 true/false（绝不返回 A/B）
+        # 判断题：优先读取 DOM 底层属性（兼容 true/false 与 A/B 两套模板），无底层属性时回退 true/false
         self.assertIn("readAttrToken", js)
         self.assertIn("v === 'TRUE'", js)
         self.assertIn("v === 'FALSE'", js)
@@ -426,6 +427,8 @@ class ExamScanAndFillSyncTests(unittest.TestCase):
             "next.js": build_next_question_js(click=True),
             "click_next.js": build_click_next_question_js(click=True),
             "dismiss.js": build_dismiss_unanswered_subq_modal_js(),
+            "dom_diag_q.js": build_dom_diagnostic_snapshot_js(q_id="1", card_index=None, max_html_chars=6000),
+            "dom_diag_page.js": build_dom_diagnostic_snapshot_js(q_id=None, card_index=None, max_html_chars=14000),
         }
         with tempfile.TemporaryDirectory(prefix="neo_js_check_") as tmpdir:
             for name, code in samples.items():

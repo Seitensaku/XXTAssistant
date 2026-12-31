@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 import os
 import queue
+import re
 import sys
 import threading
 import time
@@ -22,7 +23,7 @@ PROFILE_DIR = DATA_DIR / "browser_profile"
 IMG_DIR = DATA_DIR / "temp_imgs"
 LOG_DIR = DATA_DIR / "logs"
 LOG_FILE = LOG_DIR / "app.log"
-LOG_MAX_BYTES = 2 * 1024 * 1024  # 2 MB unified ring log
+LOG_MAX_BYTES = 10 * 1024 * 1024  # 10 MB unified ring log
 QUESTION_CACHE_FILE = DATA_DIR / "question_cache.json"
 SIGN_HISTORY_FILE = DATA_DIR / "sign_history.json"
 API_THINKING_PROFILES_CACHE_FILE = DATA_DIR / "api_thinking_profiles_cache.json"
@@ -60,8 +61,81 @@ def _trim_log_bytes(raw: bytes, target_bytes: int) -> bytes:
     return tail[i:]
 
 
+_RE_LOG_DATA_URI = re.compile(r"data:image/[a-zA-Z0-9.+-]+;base64,[A-Za-z0-9+/=\s]+", re.IGNORECASE)
+_RE_LOG_BEARER = re.compile(r"(Bearer\s+)(?!\[REDACTED\])[A-Za-z0-9._\-]{8,}", re.IGNORECASE)
+_RE_LOG_API_KEY = re.compile(
+    r"\b(?:sk-|pk-|rk-|ghp_|gho_|github_pat_|xoxb-|xoxp-|AIza)[A-Za-z0-9_\-]{10,}\b"
+)
+_RE_LOG_URL_SENSITIVE_PARAM = re.compile(
+    r"([?&])(cpi|enc|standardEnc|examEnc|token|access_token|refresh_token|auth|signature|sign|cookie|uid|_uid|fid|password|passwd|pwd|secret|api_key|apikey)=(?!\[REDACTED\])([^&\s\"'<>#]+)",
+    re.IGNORECASE,
+)
+_RE_LOG_SECRET_KV = re.compile(
+    r"((?:cookie|token|access_token|refresh_token|authorization|password|passwd|pwd|secret|api_key|apikey)\s*[=:]\s*)(?!\[REDACTED\])([^\s&;\"'<>]{4,})",
+    re.IGNORECASE,
+)
+_RE_LOG_CN_MOBILE = re.compile(r"(?<!\d)(1[3-9]\d)\d{6}(\d{2})(?!\d)")
+_RE_LOG_EMAIL = re.compile(r"\b([A-Za-z0-9._%+-]{1,64})@([A-Za-z0-9.-]+\.[A-Za-z]{2,})\b")
+_RE_LOG_LOCATION_SIGN = re.compile(
+    r"(\[位置签到\]\s*)(?!\[位置已脱敏\])([^-\r\n]+?\(\s*-?\d+(?:\.\d+)?\s*,\s*-?\d+(?:\.\d+)?\s*\)\s*->)"
+)
+
+
+def mask_secret(value: str, head: int = 3, tail: int = 4, empty_placeholder: str = "(未配置)") -> str:
+    """Mask a secret or identifier string while keeping only short prefix/suffix hints."""
+    s = (value or "").strip()
+    if not s:
+        return empty_placeholder
+    if "****" in s:
+        return s
+    if len(s) <= head + tail:
+        return "*" * len(s)
+    return f"{s[:head]}****{s[-tail:]}" if tail > 0 else f"{s[:head]}****"
+
+
+def mask_account(value: str) -> str:
+    """Mask a user account identifier (phone number, student ID, or email) for safe logging."""
+    s = (value or "").strip()
+    if not s:
+        return ""
+    if "****" in s:
+        return s
+    if "@" in s:
+        local, domain = s.split("@", 1)
+        masked_local = f"{local[:2]}****" if len(local) >= 3 else "***"
+        return f"{masked_local}@{domain}"
+    return mask_secret(s, head=3, tail=2, empty_placeholder="")
+
+
+def sanitize_log_text(text: str) -> str:
+    """Idempotently redact PII, credentials, and sensitive URL parameters from log text."""
+    s = str(text or "")
+    if not s:
+        return ""
+    s = _RE_LOG_DATA_URI.sub("data:image/...;base64,[OMITTED]", s)
+    s = _RE_LOG_BEARER.sub(r"\1[REDACTED]", s)
+    s = _RE_LOG_API_KEY.sub(
+        lambda m: m.group(0) if "****" in m.group(0) else f"{m.group(0)[:4]}****{m.group(0)[-4:]}",
+        s,
+    )
+    s = _RE_LOG_URL_SENSITIVE_PARAM.sub(r"\1\2=[REDACTED]", s)
+    s = _RE_LOG_SECRET_KV.sub(r"\1[REDACTED]", s)
+    s = _RE_LOG_CN_MOBILE.sub(r"\1****\2", s)
+    s = _RE_LOG_EMAIL.sub(
+        lambda m: m.group(0)
+        if "****" in m.group(1)
+        else (f"{m.group(1)[:2]}****@{m.group(2)}" if len(m.group(1)) >= 3 else f"***@{m.group(2)}"),
+        s,
+    )
+    s = _RE_LOG_LOCATION_SIGN.sub(r"\1[位置已脱敏] ->", s)
+    return s
+
+
 class CappedTailFileHandler(logging.FileHandler):
-    """Append-mode log file handler that strictly caps file size at max_bytes (2 MB) by overwriting oldest front lines."""
+    """Append-mode log file handler that strictly caps file size at max_bytes (10 MB) by overwriting oldest front lines."""
+
+    def format(self, record: logging.LogRecord) -> str:
+        return sanitize_log_text(super().format(record))
 
     def __init__(self, filename: Path | str, max_bytes: int = LOG_MAX_BYTES, encoding: str = "utf-8") -> None:
         self.max_bytes = max(1024, int(max_bytes))
