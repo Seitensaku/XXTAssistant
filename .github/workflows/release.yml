@@ -1,0 +1,386 @@
+name: Release Build & Attest (Windows / macOS / Android)
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "版本号（留空则自动读取 pyproject.toml，如 2.4.1）"
+        required: false
+        default: ""
+        type: string
+      publish_release:
+        description: "是否发布为 GitHub Release（首次试跑建议保持关闭，仅生成 Artifacts 检查）"
+        required: false
+        default: false
+        type: boolean
+      prerelease:
+        description: "标记为 Pre-release（仅在发布 Release 时生效）"
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  prepare:
+    name: Prepare Version Metadata
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      tag_name: ${{ steps.meta.outputs.tag_name }}
+      version_code: ${{ steps.meta.outputs.version_code }}
+      should_publish: ${{ steps.meta.outputs.should_publish }}
+      is_prerelease: ${{ steps.meta.outputs.is_prerelease }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Resolve version & Android versionCode
+        id: meta
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ "${{ github.event_name }}" = "push" ]; then
+            RAW_TAG="${GITHUB_REF_NAME}"
+            VERSION="${RAW_TAG#v}"
+            VERSION="${VERSION#V}"
+            SHOULD_PUBLISH="true"
+            if [[ "$RAW_TAG" == *-* ]]; then
+              IS_PRERELEASE="true"
+            else
+              IS_PRERELEASE="false"
+            fi
+          else
+            RAW_INPUT="${{ inputs.version }}"
+            if [ -n "$RAW_INPUT" ]; then
+              VERSION="${RAW_INPUT#v}"
+              VERSION="${VERSION#V}"
+            else
+              VERSION="$(sed -nE 's/^[[:space:]]*version[[:space:]]*=[[:space:]]*"([^"]+)".*/\1/p' pyproject.toml | head -n 1)"
+            fi
+            if [ -z "$VERSION" ]; then
+              echo "::error::无法解析版本号，请在输入框填写版本号（例如 2.4.1）。"
+              exit 1
+            fi
+            RAW_TAG="v${VERSION}"
+            SHOULD_PUBLISH="${{ inputs.publish_release }}"
+            IS_PRERELEASE="${{ inputs.prerelease }}"
+          fi
+
+          # Extract numeric X.Y.Z for MSI & Android versionCode (major*10000 + minor*100 + patch)
+          BASE_VER="$(echo "$VERSION" | sed -nE 's/^([0-9]+\.[0-9]+(\.[0-9]+)?).*/\1/p')"
+          if [ -z "$BASE_VER" ]; then
+            echo "::error::版本号格式无效: $VERSION（需以数字点分格式开头，如 2.4.1）"
+            exit 1
+          fi
+          IFS='.' read -r V_MAJOR V_MINOR V_PATCH <<< "$BASE_VER"
+          V_PATCH="${V_PATCH:-0}"
+          VERSION_CODE=$(( V_MAJOR * 10000 + V_MINOR * 100 + V_PATCH ))
+
+          echo "version=${BASE_VER}" >> "$GITHUB_OUTPUT"
+          echo "tag_name=${RAW_TAG}" >> "$GITHUB_OUTPUT"
+          echo "version_code=${VERSION_CODE}" >> "$GITHUB_OUTPUT"
+          echo "should_publish=${SHOULD_PUBLISH}" >> "$GITHUB_OUTPUT"
+          echo "is_prerelease=${IS_PRERELEASE}" >> "$GITHUB_OUTPUT"
+
+          echo "Resolved release metadata:"
+          echo "  tag_name      = ${RAW_TAG}"
+          echo "  version       = ${BASE_VER}"
+          echo "  version_code  = ${VERSION_CODE}"
+          echo "  should_publish= ${SHOULD_PUBLISH}"
+          echo "  is_prerelease = ${IS_PRERELEASE}"
+
+  build-windows:
+    name: Build Windows (x64 EXE)
+    needs: prepare
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Ensure .NET 8 SDK is available for WiX 5
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "8.0.x"
+
+      - name: Build portable Windows Python runtime & launcher
+        shell: cmd
+        env:
+          CI: "true"
+        run: call build_runtime.bat
+
+      - name: Build single-file Windows installer EXE
+        shell: pwsh
+        run: |
+          $ver = "${{ needs.prepare.outputs.version }}"
+          powershell -NoProfile -ExecutionPolicy Bypass -File "installer\build_msi.ps1" -Version "$ver"
+          $exe = "XXTAssistant_v${ver}_x64_Windows.exe"
+          if (-not (Test-Path $exe)) {
+            throw "未找到 Windows 构建产物: $exe"
+          }
+          New-Item -ItemType Directory -Path "ci_dist\windows" -Force | Out-Null
+          Copy-Item -Path $exe -Destination "ci_dist\windows\" -Force
+          Get-ChildItem "ci_dist\windows" | Format-Table Name, Length
+
+      - name: Upload Windows artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: dist-windows
+          path: ci_dist/windows/*.exe
+          if-no-files-found: error
+          retention-days: 14
+
+  build-macos:
+    name: Build macOS (Apple Silicon DMG)
+    needs: prepare
+    runs-on: macos-15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Build macOS arm64 portable runtime
+        shell: bash
+        run: bash build_runtime_macos.sh
+
+      - name: Build macOS arm64 .app & .dmg
+        shell: bash
+        env:
+          APP_NAME: "XXT助手"
+          APP_VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          set -euo pipefail
+          bash build_macos_app.sh
+          DMG="dist_macos/XXTAssistant_v${APP_VERSION}_arm64_macOS.dmg"
+          if [ ! -f "$DMG" ]; then
+            echo "::error::未找到 macOS 构建产物: $DMG"
+            ls -la dist_macos || true
+            exit 1
+          fi
+          mkdir -p ci_dist/macos
+          cp -f "$DMG" ci_dist/macos/
+          ls -lh ci_dist/macos/
+
+      - name: Upload macOS artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: dist-macos
+          path: ci_dist/macos/*.dmg
+          if-no-files-found: error
+          retention-days: 14
+
+  build-android:
+    name: Build Android (Main + 4 Plugin APKs)
+    needs: prepare
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Java 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Setup Python 3.13 (for Chaquopy & CLI fetcher)
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Setup Gradle caching
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Install Android SDK Platform 37 & Build-Tools
+        shell: bash
+        run: |
+          set -euo pipefail
+          SDK_ROOT="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}"
+          SDKMANAGER="$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager"
+          if [ ! -x "$SDKMANAGER" ]; then
+            SDKMANAGER="$(find "$SDK_ROOT" -name sdkmanager -type f 2>/dev/null | head -n 1)"
+          fi
+          echo "Using sdkmanager: $SDKMANAGER (SDK_ROOT=$SDK_ROOT)"
+          yes | "$SDKMANAGER" --sdk_root="$SDK_ROOT" --licenses >/dev/null 2>&1 || true
+
+          PLAT_PKG="$("$SDKMANAGER" --sdk_root="$SDK_ROOT" --list 2>/dev/null | grep -oE 'platforms;android-37(\.[0-9]+)?' | head -n 1 || true)"
+          BT_PKG="$("$SDKMANAGER" --sdk_root="$SDK_ROOT" --list 2>/dev/null | grep -oE 'build-tools;37\.[0-9]+\.[0-9]+(-rc[0-9]+)?' | sort -V | tail -n 1 || true)"
+
+          if [ -z "$PLAT_PKG" ] || [ -z "$BT_PKG" ]; then
+            PLAT_PKG="${PLAT_PKG:-$("$SDKMANAGER" --sdk_root="$SDK_ROOT" --channel=3 --list 2>/dev/null | grep -oE 'platforms;android-37(\.[0-9]+)?' | head -n 1 || echo 'platforms;android-37')}"
+            BT_PKG="${BT_PKG:-$("$SDKMANAGER" --sdk_root="$SDK_ROOT" --channel=3 --list 2>/dev/null | grep -oE 'build-tools;37\.[0-9]+\.[0-9]+(-rc[0-9]+)?' | sort -V | tail -n 1 || echo 'build-tools;37.0.0')}"
+            (yes || true) | "$SDKMANAGER" --sdk_root="$SDK_ROOT" --channel=3 --install "$PLAT_PKG" "$BT_PKG" "platform-tools"
+          else
+            (yes || true) | "$SDKMANAGER" --sdk_root="$SDK_ROOT" --install "$PLAT_PKG" "$BT_PKG" "platform-tools"
+          fi
+          echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
+
+      - name: Restore Android release signing keystores from Secrets
+        shell: bash
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          ANDROID_PLUGIN_SIGNER_P12_BASE64: ${{ secrets.ANDROID_PLUGIN_SIGNER_P12_BASE64 }}
+        run: |
+          set -euo pipefail
+          for var in ANDROID_KEYSTORE_BASE64 ANDROID_KEYSTORE_PASSWORD ANDROID_KEY_ALIAS ANDROID_KEY_PASSWORD ANDROID_PLUGIN_SIGNER_P12_BASE64; do
+            if [ -z "${!var:-}" ]; then
+              echo "::error::缺少必需的 GitHub Secret: $var"
+              exit 1
+            fi
+          done
+
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" | tr -d '\r\n' | base64 --decode > mobile/android/xxt_release.jks
+          printf '%s' "$ANDROID_PLUGIN_SIGNER_P12_BASE64" | tr -d '\r\n' | base64 --decode > mobile/android/app/plugin_signer.p12
+          cat > mobile/android/keystore.properties <<EOF
+          storeFile=xxt_release.jks
+          storePassword=${ANDROID_KEYSTORE_PASSWORD}
+          keyAlias=${ANDROID_KEY_ALIAS}
+          keyPassword=${ANDROID_KEY_PASSWORD}
+          EOF
+
+      - name: Build Android Release Main APK & all 4 Plugin APKs
+        working-directory: mobile/android
+        shell: bash
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          chmod +x gradlew
+          ./gradlew :app:assembleRelease \
+            -PXXT_VERSION_NAME="${{ needs.prepare.outputs.version }}" \
+            -PXXT_VERSION_CODE="${{ needs.prepare.outputs.version_code }}" \
+            --no-daemon --stacktrace
+
+      - name: Verify APK signatures & stage Android release artifacts
+        shell: bash
+        run: |
+          set -euo pipefail
+          VER="${{ needs.prepare.outputs.version }}"
+          OUT_DIR="mobile/android/app/release"
+          mkdir -p ci_dist/android
+
+          EXPECTED=(
+            "aaaXxtAssistant_v${VER}_Android.apk"
+            "XxtAssistant-Plugin-exam.apk"
+            "XxtAssistant-Plugin-agy.apk"
+            "XxtAssistant-Plugin-claude.apk"
+            "XxtAssistant-Plugin-codex.apk"
+          )
+
+          SDK_ROOT="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          APKSIGNER="$(find "$SDK_ROOT/build-tools" -name apksigner -type f 2>/dev/null | sort -V | tail -n 1 || true)"
+
+          for apk in "${EXPECTED[@]}"; do
+            SRC="$OUT_DIR/$apk"
+            if [ ! -f "$SRC" ]; then
+              echo "::error::缺少 Android 构建产物: $SRC"
+              ls -la "$OUT_DIR" || true
+              exit 1
+            fi
+            if [ -n "$APKSIGNER" ]; then
+              "$APKSIGNER" verify --print-certs "$SRC" | head -n 4
+            fi
+            cp -f "$SRC" "ci_dist/android/$apk"
+          done
+          ls -lh ci_dist/android/
+
+      - name: Clean temporary signing files
+        if: always()
+        shell: bash
+        run: rm -f mobile/android/xxt_release.jks mobile/android/keystore.properties mobile/android/app/plugin_signer.p12
+
+      - name: Upload Android artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: dist-android
+          path: ci_dist/android/*.apk
+          if-no-files-found: error
+          retention-days: 14
+
+  publish:
+    name: Attest & Publish Release
+    needs: [prepare, build-windows, build-macos, build-android]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - name: Download Windows artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: dist-windows
+          path: release_assets
+
+      - name: Download macOS artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: dist-macos
+          path: release_assets
+
+      - name: Download Android artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: dist-android
+          path: release_assets
+
+      - name: Generate SHA256SUMS.txt
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd release_assets
+          sha256sum *.exe *.dmg *.apk > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Generate GitHub Build Provenance Attestations (SLSA)
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: |
+            release_assets/*.exe
+            release_assets/*.dmg
+            release_assets/*.apk
+
+      - name: Upload combined verified bundle artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-bundle-v${{ needs.prepare.outputs.version }}
+          path: release_assets/*
+          retention-days: 14
+
+      - name: Publish GitHub Release
+        if: needs.prepare.outputs.should_publish == 'true'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ needs.prepare.outputs.tag_name }}
+          name: "XXT助手 ${{ needs.prepare.outputs.tag_name }}"
+          prerelease: ${{ needs.prepare.outputs.is_prerelease == 'true' }}
+          generate_release_notes: true
+          body: |
+            ## 云端可信构建说明（GitHub Actions）
+
+            本版本全部安装包均由 GitHub Actions 官方云端环境直接从公开源码编译，并附带 **SLSA 构建溯源证明（Build Provenance Attestation）** 与 `SHA256SUMS.txt` 校验文件。
+
+            - **构建日志**：${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+            - **源码提交**：`${{ github.sha }}`
+            - **Android 内部版本号（versionCode）**：`${{ needs.prepare.outputs.version_code }}`
+
+            ### 如何验证安装包未经篡改？
+            安装 [GitHub CLI (`gh`)](https://cli.github.com/) 后，对下载的任意安装包执行：
+            ```bash
+            gh attestation verify <下载的安装包文件名> --repo ${{ github.repository }}
+            ```
+          files: |
+            release_assets/*.exe
+            release_assets/*.dmg
+            release_assets/*.apk
+            release_assets/SHA256SUMS.txt

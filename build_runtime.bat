@@ -21,7 +21,7 @@ if exist "%PY_EXE%" (
       "Remove-Item $zip -Force"
     if errorlevel 1 (
         echo [错误] 下载或解压嵌入式 Python 失败！
-        pause
+        if not defined CI pause
         exit /b 1
     )
 )
@@ -60,7 +60,7 @@ if errorlevel 1 "%PY_EXE%" -m pip install pywebview --no-build-isolation --no-wa
 "%PY_EXE%" -c "import webview, clr; print('[OK] pywebview + WebView2 桥接就绪')"
 if errorlevel 1 (
     echo [错误] 环境校验失败！
-    pause
+    if not defined CI pause
     exit /b 1
 )
 
@@ -79,4 +79,4 @@ echo ============================================================
 echo 精简运行环境构建完成！
 echo 直接双击【XxtAssistant.exe】即可启动（支持固定到任务栏）。
 echo ============================================================
-pause
+if not defined CI pause

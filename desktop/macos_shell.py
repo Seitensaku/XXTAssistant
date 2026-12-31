@@ -1164,9 +1164,9 @@ def launch_macos_shell(
 
         app_menu_item = NSMenuItem.alloc().init()
         menubar.addItem_(app_menu_item)
-        app_menu = NSMenu.alloc().initWithTitle_("超星学习通【破解版】")
-        app_menu.addItemWithTitle_action_keyEquivalent_("隐藏超星学习通【破解版】", "hide:", "h")
-        app_menu.addItemWithTitle_action_keyEquivalent_("退出超星学习通【破解版】", "terminate:", "q")
+        app_menu = NSMenu.alloc().initWithTitle_("XXT助手")
+        app_menu.addItemWithTitle_action_keyEquivalent_("隐藏 XXT助手", "hide:", "h")
+        app_menu.addItemWithTitle_action_keyEquivalent_("退出 XXT助手", "terminate:", "q")
         app_menu_item.setSubmenu_(app_menu)
 
         edit_menu_item = NSMenuItem.alloc().init()
@@ -1213,7 +1213,7 @@ def launch_macos_shell(
         NSBackingStoreBuffered,
         False,
     )
-    window.setTitle_("超星学习通【破解版】")
+    window.setTitle_("XXT助手")
     window.setTitleVisibility_(NSWindowTitleHidden)
     window.setTitlebarAppearsTransparent_(True)
     window.setMinSize_(NSMakeSize(960.0, 620.0))
@@ -1683,7 +1683,7 @@ def launch_macos_shell(
     def save_text_file_panel(default_name: str, content: str, title: str = "导出调试日志") -> dict[str, Any]:
         panel = NSSavePanel.savePanel()
         panel.setTitle_(title or "导出调试日志")
-        panel.setNameFieldStringValue_(default_name or "xxtcracked_debug.log")
+        panel.setNameFieldStringValue_(default_name or "XxtAssistant_debug.log")
         panel.setCanCreateDirectories_(True)
         desktop_dir = Path.home() / "Desktop"
         if desktop_dir.is_dir():

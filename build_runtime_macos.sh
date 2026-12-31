@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 构建超星学习通【破解版】macOS (Apple Silicon / arm64) 精简独立运行环境（系统原生 WKWebView）
+# 构建 XXT助手 macOS (Apple Silicon / arm64) 精简独立运行环境（系统原生 WKWebView）
 set -euo pipefail
 
 SCRIPT_DIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"

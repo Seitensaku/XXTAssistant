@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 一键打包超星学习通【破解版】macOS (Apple Silicon / arm64) 独立 .app 与 .dmg 安装镜像
+# 一键打包 XXT助手 macOS (Apple Silicon / arm64) 独立 .app 与 .dmg 安装镜像
 set -euo pipefail
 
 SCRIPT_DIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
@@ -10,13 +10,16 @@ if [ "$(uname -s)" != "Darwin" ] || [ "$(uname -m)" != "arm64" ]; then
   exit 1
 fi
 
-APP_NAME="超星学习通【破解版】"
-BUNDLE_ID="com.xxtcracked.macos"
-APP_VERSION="1.0.0"
+DEFAULT_VERSION="$(sed -nE 's/^[[:space:]]*version[[:space:]]*=[[:space:]]*"([^"]+)".*/\1/p' "$SCRIPT_DIR/pyproject.toml" 2>/dev/null | head -n 1 || true)"
+APP_NAME="${APP_NAME:-XXT助手}"
+BUNDLE_ID="${BUNDLE_ID:-com.xxtcracked.macos}"
+APP_VERSION="${APP_VERSION:-${DEFAULT_VERSION:-2.4.0}}"
+APP_VERSION="${APP_VERSION#v}"
+APP_VERSION="${APP_VERSION#V}"
 RUNTIME_DIR="$SCRIPT_DIR/runtime_macos"
 DIST_DIR="$SCRIPT_DIR/dist_macos"
 APP_BUNDLE="$DIST_DIR/${APP_NAME}.app"
-DMG_PATH="$DIST_DIR/${APP_NAME}-macOS-arm64.dmg"
+DMG_PATH="${DMG_PATH:-$DIST_DIR/XXTAssistant_v${APP_VERSION}_arm64_macOS.dmg}"
 
 if [ ! -x "$RUNTIME_DIR/bin/python3" ]; then
   echo "[0/5] 未检测到 runtime_macos，先自动构建 macOS 独立运行环境..."

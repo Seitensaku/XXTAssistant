@@ -30,6 +30,7 @@ import hashlib
 import io
 import json
 import lzma
+import os
 import re
 import shutil
 import struct
@@ -79,8 +80,17 @@ def _urlopen(req: urllib.request.Request, timeout: int = 60) -> Any:
     return urllib.request.urlopen(req, timeout=timeout)
 
 
+def _build_headers(url: str) -> dict[str, str]:
+    headers = {"User-Agent": USER_AGENT}
+    token = (os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN") or "").strip()
+    if token and "api.github.com" in url.lower():
+        headers["Authorization"] = f"Bearer {token}"
+        headers["Accept"] = "application/vnd.github+json"
+    return headers
+
+
 def _fetch_bytes(url: str, timeout: int = 60) -> bytes:
-    req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
+    req = urllib.request.Request(url, headers=_build_headers(url))
     with _urlopen(req, timeout=timeout) as resp:
         return resp.read()
 
@@ -90,7 +100,7 @@ def _fetch_text(url: str, timeout: int = 30) -> str:
 
 
 def _download(url: str, dest: Path, algo: str | None = None) -> str:
-    req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
+    req = urllib.request.Request(url, headers=_build_headers(url))
     h = hashlib.new(algo) if algo else None
     downloaded = 0
     last_mb = -1
