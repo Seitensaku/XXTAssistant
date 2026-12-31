@@ -89,6 +89,10 @@ class ChaoxingWebViewController(
     private var pendingNavStarted: Boolean = false
     private var pendingNavCallback: (() -> Unit)? = null
     private var pendingNavTimeoutRunnable: Runnable? = null
+    @Volatile
+    private var pendingSubmitResultUntilMs: Long = 0L
+    @Volatile
+    private var onManualSubmitResultDetected: (() -> Unit)? = null
 
     fun setFileChooserHandler(
         handler: ((ValueCallback<Array<Uri>>, WebChromeClient.FileChooserParams) -> Boolean)?,
@@ -335,6 +339,7 @@ class ChaoxingWebViewController(
                     onUrlChanged(url)
                     onPageLoaded(url)
                     maybeDispatchPendingNavReady(view, url)
+                    maybeCenterPostSubmitResult(view)
                 }
             }
 
@@ -591,6 +596,83 @@ class ChaoxingWebViewController(
                 callback(result ?: "null")
             }
         }
+    }
+
+    /**
+     * Triggers Chaoxing's real Submit button in the active WebView, centers & scales the confirm
+     * modal like a native dialog, and arms post-submit centering for the score / "待批阅" page.
+     */
+    fun triggerWebSubmitAndFocusDialog(
+        onSubmitResultDetected: () -> Unit,
+        onTriggerFinished: (Boolean, String) -> Unit,
+    ) {
+        mainHandler.post {
+            val wv = webView
+            if (wv == null) {
+                onTriggerFinished(false, "学习通页面未就绪")
+                return@post
+            }
+            onManualSubmitResultDetected = onSubmitResultDetected
+            pendingSubmitResultUntilMs = System.currentTimeMillis() + 35_000L
+
+            // Gently normalize extreme pinch-zoom so position:fixed dialogs center cleanly on screen
+            repeat(8) {
+                if (!wv.zoomOut()) return@repeat
+            }
+
+            val js = ChaoxingSubmitFocusInjector.buildTriggerSubmitAndWatchJs()
+            wv.evaluateJavascript(js) { raw ->
+                val parsed = parseEvaluatedJsonObject(raw)
+                val ok = parsed?.optBoolean("ok", false) == true && parsed.optBoolean("clicked", false)
+                val msg = parsed?.optString("message", "").orEmpty()
+                val label = parsed?.optString("label", "").orEmpty()
+                DebugLogExporter.recordAppEvent(
+                    "WebView",
+                    "manualSubmitTrigger ok=$ok label=$label msg=$msg",
+                )
+                if (!ok) {
+                    pendingSubmitResultUntilMs = 0L
+                }
+                onTriggerFinished(ok, msg.ifBlank { if (ok) "已触发提交" else "未找到提交按钮，请手动点击交卷" })
+            }
+        }
+    }
+
+    private fun maybeCenterPostSubmitResult(view: WebView) {
+        if (System.currentTimeMillis() > pendingSubmitResultUntilMs) return
+        val runCheck = {
+            if (System.currentTimeMillis() <= pendingSubmitResultUntilMs) {
+                val js = ChaoxingSubmitFocusInjector.buildCenterResultPageJs()
+                view.evaluateJavascript(js) { raw ->
+                    val obj = parseEvaluatedJsonObject(raw)
+                    val found = obj?.optBoolean("found", false) == true
+                    val submitted = obj?.optBoolean("submitted", false) == true
+                    if (found || submitted) {
+                        DebugLogExporter.recordAppEvent(
+                            "WebView",
+                            "postSubmitResultCentered found=$found submitted=$submitted text=${obj?.optString("text", "")}",
+                        )
+                        pendingSubmitResultUntilMs = 0L
+                        onManualSubmitResultDetected?.invoke()
+                    }
+                }
+            }
+        }
+        view.postDelayed(runCheck, 220L)
+        view.postDelayed(runCheck, 950L)
+    }
+
+    private fun parseEvaluatedJsonObject(raw: String?): org.json.JSONObject? {
+        val text = raw?.trim().orEmpty()
+        if (text.isEmpty() || text == "null") return null
+        return runCatching {
+            val unwrapped = if (text.startsWith("\"") && text.endsWith("\"")) {
+                org.json.JSONTokener(text).nextValue() as? String ?: text
+            } else {
+                text
+            }
+            org.json.JSONObject(unwrapped)
+        }.getOrNull()
     }
 
     fun evaluateJavascriptSync(script: String, timeoutMs: Long): String? {

@@ -33,6 +33,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.PlayCircleOutline
+import androidx.compose.material.icons.rounded.TaskAlt
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -179,6 +180,8 @@ fun GeminiStatusPill(
     showGlow: Boolean,
     showReturnHint: Boolean = false,
     compact: Boolean = false,
+    isSubmitAction: Boolean = false,
+    onClick: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val glowAlphaState = animateFloatAsState(
@@ -323,29 +326,46 @@ fun GeminiStatusPill(
                 }
             },
     ) {
-        Surface(
-            color = MaterialTheme.colorScheme.surfaceContainerHigh,
-            contentColor = MaterialTheme.colorScheme.onSurface,
-            shape = RoundedCornerShape(999.dp),
-            border = if (!showGlow) BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant) else null,
-            shadowElevation = if (showGlow) 2.dp else 3.dp,
-            modifier = Modifier.padding(1.dp),
-        ) {
+        val chaoxingSubmitBlue = Color(0xFF2F7CF6)
+        val surfaceColor = if (isSubmitAction) {
+            chaoxingSubmitBlue
+        } else {
+            MaterialTheme.colorScheme.surfaceContainerHigh
+        }
+        val contentColor = if (isSubmitAction) {
+            Color.White
+        } else {
+            MaterialTheme.colorScheme.onSurface
+        }
+        val pillBorder = when {
+            isSubmitAction -> null
+            !showGlow -> BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+            else -> null
+        }
+        val pillContent: @Composable () -> Unit = {
             Row(
                 modifier = Modifier.padding(
-                    horizontal = if (compact) 10.dp else 13.dp,
+                    horizontal = if (isSubmitAction) 13.dp else if (compact) 10.dp else 13.dp,
                     vertical = if (compact) 5.dp else 7.dp,
                 ),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Icon(
-                    imageVector = if (showGlow) Icons.Rounded.AutoAwesome else Icons.Rounded.PlayCircleOutline,
+                    imageVector = when {
+                        isSubmitAction -> Icons.Rounded.TaskAlt
+                        showGlow -> Icons.Rounded.AutoAwesome
+                        else -> Icons.Rounded.PlayCircleOutline
+                    },
                     contentDescription = null,
-                    tint = if (showGlow) Color(0xFF7B88FF) else MaterialTheme.colorScheme.primary,
+                    tint = when {
+                        isSubmitAction -> Color.White
+                        showGlow -> Color(0xFF7B88FF)
+                        else -> MaterialTheme.colorScheme.primary
+                    },
                     modifier = Modifier
                         .size(if (compact) 14.dp else 15.dp)
                         .graphicsLayer {
-                            if (showGlow) {
+                            if (showGlow && !isSubmitAction) {
                                 scaleX = sparkleScale.value
                                 scaleY = sparkleScale.value
                             }
@@ -355,12 +375,12 @@ fun GeminiStatusPill(
                 Text(
                     text = statusLabel,
                     style = if (compact) MaterialTheme.typography.labelMedium else MaterialTheme.typography.labelLarge,
-                    fontWeight = FontWeight.Medium,
+                    fontWeight = if (isSubmitAction) FontWeight.SemiBold else FontWeight.Medium,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f, fill = false),
                 )
-                if (showReturnHint) {
+                if (showReturnHint && !isSubmitAction) {
                     Spacer(Modifier.width(6.dp))
                     Text(
                         text = "双击返回",
@@ -370,6 +390,28 @@ fun GeminiStatusPill(
                     )
                 }
             }
+        }
+        if (onClick != null) {
+            Surface(
+                onClick = onClick,
+                color = surfaceColor,
+                contentColor = contentColor,
+                shape = RoundedCornerShape(999.dp),
+                border = pillBorder,
+                shadowElevation = if (isSubmitAction) 4.dp else if (showGlow) 2.dp else 3.dp,
+                modifier = Modifier.padding(1.dp),
+                content = pillContent,
+            )
+        } else {
+            Surface(
+                color = surfaceColor,
+                contentColor = contentColor,
+                shape = RoundedCornerShape(999.dp),
+                border = pillBorder,
+                shadowElevation = if (showGlow) 2.dp else 3.dp,
+                modifier = Modifier.padding(1.dp),
+                content = pillContent,
+            )
         }
     }
 }

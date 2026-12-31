@@ -1,0 +1,266 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>404 · 页面未找到 · XXT助手</title>
+  <meta name="robots" content="noindex" />
+  <link rel="icon" href="/assets/logo.png?v=314aa68b">
+  <script src="/shared.js"></script>
+  <link rel="stylesheet" href="/styles.css">
+  <style>
+    body {
+      min-height: 100dvh;
+      display: flex;
+      flex-direction: column;
+      background: var(--soft);
+    }
+    .error-wrap {
+      flex: 1;
+      display: grid;
+      place-items: center;
+      width: 100%;
+      max-width: 780px;
+      margin: 0 auto;
+      padding: clamp(44px, 7vw, 88px) 20px clamp(52px, 7vw, 80px);
+    }
+    .error-card {
+      width: 100%;
+      background: var(--bg);
+      border-radius: var(--radius-card);
+      padding: clamp(36px, 6vw, 64px) clamp(20px, 5vw, 48px);
+      box-shadow: var(--shadow);
+      text-align: center;
+      animation: enter .55s ease-out;
+    }
+    .status-tag {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      padding: 4px 13px;
+      border-radius: 999px;
+      background: var(--tray);
+      color: var(--muted);
+      font-size: 12px;
+      font-weight: 600;
+      letter-spacing: .02em;
+    }
+    .status-tag i {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: #ff9f0a;
+      box-shadow: 0 0 0 4px #ff9f0a22;
+      display: block;
+    }
+    .error-code {
+      display: block;
+      margin: 18px 0 8px;
+      font: 700 clamp(76px, 16vw, 136px)/1 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      letter-spacing: -.06em;
+      font-variant-numeric: tabular-nums;
+      background: linear-gradient(150deg, var(--muted) 5%, var(--text) 40%, var(--muted) 75%, var(--text));
+      -webkit-background-clip: text;
+      background-clip: text;
+      color: transparent;
+      user-select: none;
+    }
+    .error-card h1 {
+      margin: 0 0 12px;
+      font-size: clamp(24px, 4vw, 34px);
+      letter-spacing: -.03em;
+      line-height: 1.25;
+    }
+    .error-desc {
+      max-width: 440px;
+      margin: 0 auto;
+      font-size: 15px;
+      line-height: 1.7;
+      color: var(--muted);
+    }
+    .missing-path {
+      display: inline-block;
+      max-width: min(100%, 460px);
+      margin: 18px auto 0;
+      padding: 6px 14px;
+      border-radius: 12px;
+      background: var(--soft);
+      border: 1px solid var(--line);
+      color: var(--muted);
+      font: 500 13px/1.45 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      word-break: break-all;
+    }
+    .missing-path[hidden] {
+      display: none;
+    }
+    .error-actions {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: center;
+      gap: 12px;
+      margin-top: 28px;
+    }
+    .error-actions .pill {
+      min-width: 152px;
+      min-height: 48px;
+      font-size: 15px;
+      font-weight: 600;
+    }
+    .btn-outline {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      min-width: 152px;
+      min-height: 48px;
+      padding: 0 24px;
+      border-radius: 99px;
+      background: var(--bg);
+      color: var(--text);
+      border: 1px solid var(--line);
+      font-size: 15px;
+      font-weight: 600;
+      transition: border-color .2s, background-color .2s, transform .2s;
+    }
+    .btn-outline:hover {
+      border-color: var(--muted);
+      background: var(--soft);
+      transform: translateY(-2px);
+    }
+    .btn-outline:active {
+      transform: scale(.97);
+    }
+    .error-links {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: center;
+      gap: 8px 22px;
+      margin-top: 26px;
+      padding-top: 22px;
+      border-top: 1px solid var(--line);
+      font-size: 13px;
+      color: var(--muted);
+    }
+    .error-links a,
+    .error-links button {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      min-height: 40px;
+      color: var(--muted);
+      transition: color .2s;
+    }
+    .error-links a:hover,
+    .error-links button:hover {
+      color: var(--text);
+      text-decoration: underline;
+      text-underline-offset: .25em;
+    }
+    .error-links svg {
+      width: 15px;
+      height: 15px;
+    }
+    @supports (corner-shape: squircle) {
+      .error-card, .missing-path {
+        corner-shape: superellipse(1.55);
+      }
+    }
+    @media (max-width: 650px) {
+      .tools { margin-right: 0; }
+      .error-wrap { padding: 34px 5% 44px; }
+      .error-card { border-radius: 26px; padding: 32px 18px 26px; }
+      .error-actions {
+        display: grid;
+        grid-template-columns: 1fr;
+        max-width: 280px;
+        margin-inline: auto;
+      }
+      .error-actions .pill,
+      .btn-outline {
+        width: 100%;
+      }
+    }
+  </style>
+</head>
+<body>
+  <header class="topbar">
+    <div class="container bar">
+      <a class="identity" href="/"><img src="/assets/logo.png?v=314aa68b" alt="">XXT助手</a>
+      <div class="tools">
+        <a class="git" href="https://github.com/Seitensaku/XXTAssistant" aria-label="GitHub">
+          <svg viewBox="0 0 24 24"><path fill="currentColor" stroke="none" d="M12 .7a11.6 11.6 0 0 0-3.67 22.6c.58.1.79-.25.79-.56v-2.16c-3.23.7-3.9-1.38-3.9-1.38-.53-1.34-1.29-1.7-1.29-1.7-1.05-.72.08-.7.08-.7 1.17.08 1.78 1.19 1.78 1.19 1.04 1.78 2.72 1.27 3.38.97.1-.75.4-1.27.74-1.56-2.58-.3-5.29-1.3-5.29-5.74 0-1.27.45-2.3 1.2-3.12-.12-.3-.52-1.48.12-3.08 0 0 .98-.31 3.2 1.19a11 11 0 0 1 5.81 0c2.22-1.5 3.19-1.19 3.19-1.19.64 1.6.24 2.78.12 3.08.75.82 1.2 1.85 1.2 3.12 0 4.45-2.71 5.43-5.3 5.72.42.36.79 1.07.79 2.16v3.2c0 .31.21.67.8.56A11.6 11.6 0 0 0 12 .7Z"/></svg>
+          <span>GitHub</span>
+        </a>
+        <div class="theme">
+          <button type="button" class="theme-button" aria-label="外观主题" aria-haspopup="menu" aria-expanded="false" aria-controls="theme-menu"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 3a9 9 0 0 0 0 18Z" fill="currentColor"/></svg></button>
+          <div class="theme-menu" id="theme-menu" role="menu" aria-label="外观主题">
+            <button type="button" role="menuitemradio" data-value="auto" aria-checked="true"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="2.5" y="4" width="19" height="13" rx="2.5"/><path d="M8 21h8m-4-4v4"/></svg><span>跟随系统</span><svg class="theme-check" viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12 5 5 9-10"/></svg></button>
+            <button type="button" role="menuitemradio" data-value="light" aria-checked="false"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M4.9 4.9l1.4 1.4m11.4 11.4 1.4 1.4M4.9 19.1l1.4-1.4m11.4-11.4 1.4-1.4"/></svg><span>浅色</span><svg class="theme-check" viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12 5 5 9-10"/></svg></button>
+            <button type="button" role="menuitemradio" data-value="dark" aria-checked="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20.5 14.2A8.5 8.5 0 0 1 9.8 3.5a8.5 8.5 0 1 0 10.7 10.7Z"/></svg><span>深色</span><svg class="theme-check" viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12 5 5 9-10"/></svg></button>
+          </div>
+        </div>
+        <a class="pill small" href="/download/">下载中心</a>
+      </div>
+    </div>
+  </header>
+
+  <main class="error-wrap">
+    <section class="error-card" aria-labelledby="error-title">
+      <span class="status-tag"><i></i>HTTP 404 · Not Found</span>
+      <span class="error-code" aria-hidden="true">404</span>
+      <h1 id="error-title">这个页面走丢了</h1>
+      <p class="error-desc">你访问的地址可能已经移动、被删除，或者链接拼写有误。</p>
+      <code class="missing-path" id="missingPath" hidden></code>
+      <div class="error-actions">
+        <a class="pill" href="/">
+          <svg viewBox="0 0 24 24"><path d="M3 10.5 12 3l9 7.5M5.5 9.5V20h13V9.5"/></svg>
+          返回主页
+        </a>
+        <a class="btn-outline" href="/download/">
+          <svg viewBox="0 0 24 24"><path d="M12 2v14m-6-6 6 6 6-6M3 16v3q0 2 2 2h14q2 0 2-2v-3"/></svg>
+          前往下载中心
+        </a>
+      </div>
+      <div class="error-links">
+        <button type="button" id="btnGoBack" hidden>
+          <svg viewBox="0 0 24 24"><path d="m15 18-6-6 6-6"/></svg>
+          返回上一页
+        </button>
+        <a href="https://github.com/Seitensaku/XXTAssistant/releases">
+          GitHub Releases
+          <svg viewBox="0 0 24 24"><path d="M5 19 19 5M6 5h13v13"/></svg>
+        </a>
+        <a href="https://github.com/Seitensaku/XXTAssistant/issues">
+          反馈问题
+          <svg viewBox="0 0 24 24"><path d="M5 19 19 5M6 5h13v13"/></svg>
+        </a>
+      </div>
+    </section>
+  </main>
+
+  <script>
+    (function () {
+      var pathEl = document.getElementById("missingPath");
+      var rawPath = (window.location && window.location.pathname) || "";
+      if (pathEl && rawPath && rawPath !== "/" && !/\/404(?:\.html)?$/i.test(rawPath)) {
+        try {
+          pathEl.textContent = decodeURIComponent(rawPath);
+        } catch (_) {
+          pathEl.textContent = rawPath;
+        }
+        pathEl.hidden = false;
+      }
+
+      var backBtn = document.getElementById("btnGoBack");
+      if (backBtn && window.history && window.history.length > 1) {
+        backBtn.hidden = false;
+        backBtn.addEventListener("click", function () {
+          window.history.back();
+        });
+      }
+    })();
+  </script>
+</body>
+</html>

@@ -960,6 +960,7 @@ fun StudyWorkspaceV2Content(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .fillMaxWidth()
+                .zIndex(5f)
                 .padding(bottom = promptBottomOffset),
         ) {
             val msg = lockToastMessage.orEmpty()

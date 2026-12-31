@@ -8,6 +8,7 @@ import json
 import mimetypes
 import os
 import platform
+import plistlib
 import queue
 import re
 import sys
@@ -104,14 +105,38 @@ _EXAM_BRIDGE_TOKEN: str | None = None
 WINDOWS_VERSIONS_JSON_URL = "https://xxt.reistone.top/download/files/versions.json"
 WINDOWS_UPDATE_ASSET_KEY = "XXTAssistant-Windows.exe"
 WINDOWS_UPDATE_FALLBACK_URL = "https://xxt.reistone.top/download/files/XXTAssistant-Windows.exe"
+MACOS_UPDATE_ASSET_KEY = "XXTAssistant-macOS.dmg"
+MACOS_UPDATE_FALLBACK_URL = "https://xxt.reistone.top/download/files/XXTAssistant-macOS.dmg"
 _WINDOWS_UPDATE_ALLOWED_PREFIX = "https://xxt.reistone.top/download/files/"
 _WINDOWS_EXE_NAME_RE = re.compile(
     r"^xxtassistant[_-]v?[\d.]+[_-]x64[_-](?:windows|installer)\.exe$",
     re.IGNORECASE,
 )
+_MACOS_DMG_NAME_RE = re.compile(
+    r"^xxtassistant[_-]v?[\d.]+[_-](?:arm64|universal|x64)[_-]macos\.dmg$",
+    re.IGNORECASE,
+)
 
 
 def get_local_app_version() -> str:
+    # Packaged macOS .app puts APP_VERSION in Contents/Info.plist (NEO_ROOT is Contents/Resources)
+    if sys.platform == "darwin":
+        info_plist = NEO_ROOT.parent / "Info.plist"
+        if info_plist.is_file():
+            try:
+                with info_plist.open("rb") as fp:
+                    plist_data = plistlib.load(fp)
+                raw_ver = str(
+                    plist_data.get("CFBundleShortVersionString")
+                    or plist_data.get("CFBundleVersion")
+                    or ""
+                ).strip().lstrip("vV")
+                m_plist = re.match(r"([0-9]+(?:\.[0-9]+){1,3})", raw_ver)
+                if m_plist:
+                    return m_plist.group(1)
+            except Exception:
+                pass
+
     pyproject = NEO_ROOT / "pyproject.toml"
     try:
         text = pyproject.read_text(encoding="utf-8")
@@ -143,13 +168,25 @@ def compare_semver(remote: str, local: str) -> int:
     return 0
 
 
-def check_windows_app_update(timeout_sec: int = 10) -> dict[str, Any]:
+def check_desktop_app_update(
+    timeout_sec: int = 10,
+    platform_name: str | None = None,
+) -> dict[str, Any]:
+    plat = platform_name or sys.platform
+    is_mac = plat == "darwin"
+    asset_key = MACOS_UPDATE_ASSET_KEY if is_mac else WINDOWS_UPDATE_ASSET_KEY
+    asset_re = _MACOS_DMG_NAME_RE if is_mac else _WINDOWS_EXE_NAME_RE
+    fallback_url = MACOS_UPDATE_FALLBACK_URL if is_mac else WINDOWS_UPDATE_FALLBACK_URL
+    ua_platform = "macOS" if is_mac else "Windows"
+    resp_platform = "macos" if is_mac else "windows"
+    app_name = "XXT助手 macOS 主程序" if is_mac else "XXT助手 Windows 主程序"
+
     local_ver = get_local_app_version()
     req = urllib.request.Request(
         WINDOWS_VERSIONS_JSON_URL,
         headers={
             "Accept": "application/json",
-            "User-Agent": f"XxtAssistant-Windows/{local_ver}",
+            "User-Agent": f"XxtAssistant-{ua_platform}/{local_ver}",
         },
         method="GET",
     )
@@ -160,6 +197,8 @@ def check_windows_app_update(timeout_sec: int = 10) -> dict[str, Any]:
     except Exception as e:
         return {
             "ok": False,
+            "platform": resp_platform,
+            "app_name": app_name,
             "current_version": local_ver,
             "update_available": False,
             "error": str(e),
@@ -169,30 +208,34 @@ def check_windows_app_update(timeout_sec: int = 10) -> dict[str, Any]:
     files = data.get("files") if isinstance(data, dict) else None
     if not isinstance(files, dict):
         files = {}
-    entry = files.get(WINDOWS_UPDATE_ASSET_KEY)
+    entry = files.get(asset_key)
     if not isinstance(entry, dict):
         for fname, val in files.items():
-            if isinstance(val, dict) and _WINDOWS_EXE_NAME_RE.match(str(fname)):
+            if isinstance(val, dict) and asset_re.match(str(fname)):
                 entry = val
                 break
 
     if not isinstance(entry, dict):
         return {
             "ok": True,
+            "platform": resp_platform,
+            "app_name": app_name,
             "current_version": local_ver,
             "latest_version": str((data or {}).get("latest_version") or "").lstrip("vV"),
             "latest_summary": latest_summary,
             "update_available": False,
             "filename": "",
-            "download_url": WINDOWS_UPDATE_FALLBACK_URL,
+            "download_url": fallback_url,
         }
 
     remote_ver = str(entry.get("version") or entry.get("tag") or "").strip().lstrip("vV")
     filename = str(entry.get("filename") or "").strip()
-    download_url = str(entry.get("url") or "").strip() or WINDOWS_UPDATE_FALLBACK_URL
+    download_url = str(entry.get("url") or "").strip() or fallback_url
     update_available = bool(remote_ver and compare_semver(remote_ver, local_ver) > 0)
     return {
         "ok": True,
+        "platform": resp_platform,
+        "app_name": app_name,
         "current_version": local_ver,
         "latest_version": remote_ver,
         "latest_summary": latest_summary,
@@ -200,6 +243,10 @@ def check_windows_app_update(timeout_sec: int = 10) -> dict[str, Any]:
         "filename": filename,
         "download_url": download_url,
     }
+
+
+def check_windows_app_update(timeout_sec: int = 10) -> dict[str, Any]:
+    return check_desktop_app_update(timeout_sec=timeout_sec, platform_name="win32")
 
 
 def set_exam_bridge_token(token: str | None) -> str:
@@ -445,7 +492,7 @@ class NeoAppServer:
                             "ok": True,
                             "config": cfg,
                             "app_version": get_local_app_version(),
-                            "desktop_update_supported": (sys.platform == "win32"),
+                            "desktop_update_supported": sys.platform in ("win32", "darwin"),
                             "presets": get_presets_payload(cli_auth_hints=cli_auth_hints),
                             "platform": server_ref.controller.bridge.platform_name,
                             "theme": server_ref.controller.bridge.get_system_theme(),
@@ -586,13 +633,18 @@ class NeoAppServer:
                         return
 
                     if path == "/api/app/check-update":
-                        self._send_json(check_windows_app_update(timeout_sec=10))
+                        self._send_json(check_desktop_app_update(timeout_sec=10))
                         return
 
                     if path == "/api/app/open-update-download":
                         url = str(body.get("url") or "").strip()
+                        fallback_url = (
+                            MACOS_UPDATE_FALLBACK_URL
+                            if sys.platform == "darwin"
+                            else WINDOWS_UPDATE_FALLBACK_URL
+                        )
                         if not url.startswith(_WINDOWS_UPDATE_ALLOWED_PREFIX):
-                            url = WINDOWS_UPDATE_FALLBACK_URL
+                            url = fallback_url
                         server_ref.controller.bridge.open_external_url(url)
                         self._send_json({"ok": True, "url": url})
                         return

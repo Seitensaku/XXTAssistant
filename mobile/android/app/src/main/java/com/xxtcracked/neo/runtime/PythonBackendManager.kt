@@ -506,6 +506,34 @@ object PythonBackendManager {
         }
     }
 
+    fun triggerManualWebSubmit(onResult: (Boolean, String) -> Unit) {
+        val ctrl = chaoxingController
+        if (ctrl == null) {
+            onResult(false, "学习通页面未就绪")
+            return
+        }
+        ctrl.triggerWebSubmitAndFocusDialog(
+            onSubmitResultDetected = {
+                val cur = _liveState.value
+                if (!cur.running && cur.stage == "pending_submit") {
+                    _liveState.value = cur.copy(
+                        stage = "submitted",
+                        shortCriticalText = "已提交",
+                        subtitle = "已提交完成",
+                    )
+                    scope.launch {
+                        delay(4500L)
+                        val latest = _liveState.value
+                        if (!latest.running && latest.stage == "submitted") {
+                            _liveState.value = latest.copy(stage = "", shortCriticalText = "待命中")
+                        }
+                    }
+                }
+            },
+            onTriggerFinished = onResult,
+        )
+    }
+
     fun openExternalUrl(url: String) {
         val ctx = appContext ?: return
         if (url.isBlank()) return

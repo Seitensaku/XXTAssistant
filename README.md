@@ -1,11 +1,14 @@
 # XXT助手（XXTAssistant）
 
+[![Release Build & Attest](https://github.com/Seitensaku/XXTAssistant/actions/workflows/release.yml/badge.svg)](https://github.com/Seitensaku/XXTAssistant/actions/workflows/release.yml)
+
 跨平台学习通辅助工作台：**纯 Python 标准库核心（`core/`） + 响应式 HTML/CSS/JS 前端（`web/`） + 系统原生外壳（Windows Edge WebView2 / Android Jetpack Compose + WebView / macOS WKWebView）**。
 
-业务核心与前端面板跨端共享，并提供统一的下载中心与版本自动检测。
+业务核心与前端面板跨端共享，所有正式版三端安装包均由 **GitHub Actions 云端干净环境直接从公开源码编译并签发 SLSA 溯源证明**，并提供统一官网、下载中心与版本自动检测。
 
-## 下载与发布
+## 官网与下载发布
 
+- **官方网站**：https://xxt.reistone.top/
 - **下载中心（自动识别设备并加速分发）**：https://xxt.reistone.top/download/
 - **GitHub Releases**：https://github.com/Seitensaku/XXTAssistant/releases
 - **版本规则**：正式版 tag 统一使用标准三段式 `vX.Y.Z`（例如 `v2.2.7`）。Cloudflare Pages 反代（[functions/download/files/[[name]].js](functions/download/files/[[name]].js)）会按单个文件独立聚合最新正式版与对应 tag 直链（`/download/files/<tag>/<filename>`），因此单独发布某个插件的新版本时，主包与未更新插件不会误报更新。
@@ -14,11 +17,48 @@
 | :--- | :--- | :--- | :--- |
 | **Windows (x64)** | WinForms + 系统自带 Edge WebView2 | `installer_maker.bat` | `XXTAssistant_v<版本>_x64_Windows.exe` |
 | **Android (`com.XxtAssistant.mobile`)** | Jetpack Compose + WebView + Chaquopy | `mobile/android/build_release.bat` | `mobile/android/app/release/` 下主包 `aaaXxtAssistant_v<版本>_Android.apk` 及 4 个独立插件 APK |
-| **macOS (Apple Silicon / arm64)** | AppKit + 系统自带 WKWebView（实验性/敬请期待） | `./build_macos_app.sh` | `.app` / `.dmg`（`dist_macos/`） |
+| **macOS (Apple Silicon / arm64)** | AppKit + 系统自带 WKWebView | `./build_macos_app.sh` | `XXTAssistant_v<版本>_arm64_macOS.dmg` |
 | **iOS** | WKWebView（敬请期待，见 [mobile/ios/README.md](mobile/ios/README.md)） | Xcode | — |
 | **Linux / Termux / 纯网页** | `--web-only` 本地 HTTP + SSE | 系统 Python 3.10+ | — |
 
 > Android 独立插件包含：`XxtAssistant-Plugin-exam.apk`（XXT考试助手）、`XxtAssistant-Plugin-agy.apk`（Antigravity CLI）、`XxtAssistant-Plugin-claude.apk`（Claude Code CLI）、`XxtAssistant-Plugin-codex.apk`（Codex CLI）。主包纯净无嵌套 APK，减少安全软件误报。
+
+## 云端可信构建与安全验证
+
+为了让每一位用户都能放心安装、确认自己拿到手的安装包 **100% 对应本仓库公开源码且未经任何篡改**，本项目已全面启用 **GitHub Actions 云端透明编译 + SLSA 溯源证明**：
+
+- **全平台官方干净环境现编**：Windows (`windows-latest`)、macOS Apple Silicon (`macos-15`)、Android (`ubuntu-latest`) 三端安装包及 4 个独立插件 APK，全部由 [.github/workflows/release.yml](.github/workflows/release.yml) 在 GitHub 托管的一次性隔离虚拟机中直接从源码编译产出，完全绕过个人电脑打包环节，杜绝本地环境污染或私下夹带未公开代码。
+- **零黑盒预编译二进制**：桌面端便携 Python 运行环境（`python.org` 官方嵌入式包 / `astral-sh/python-build-standalone`）与 Android 端 CLI 均在云端构建时直接从上游官方源实时拉取，仓库中不提交来路不明的预编译二进制文件。
+- **构建全过程公开可审计**：每一次云端构建的完整执行步骤、源码提交哈希（commit SHA）与产出校验值均公开留存于 [GitHub Actions 构建记录](https://github.com/Seitensaku/XXTAssistant/actions/workflows/release.yml)，任何人均可随时审计；Android 正式签名密钥仅加密存放于 GitHub Secrets，在构建结束时即刻清理，且全部 APK 均会在云端经过 `apksigner` 验签。
+- **GitHub 官方 SLSA 构建溯源证明（Build Provenance Attestation）**：所有正式发布的 `.exe`、`.dmg`、`.apk` 均通过 GitHub 官方 `actions/attest-build-provenance`（基于 OIDC + Sigstore）签发不可伪造的密码学构建溯源证书，并随 Release 附带 `SHA256SUMS.txt` 哈希清单。
+
+### 如何验证下载的安装包未经篡改？
+
+**1. 校验 GitHub 官方 SLSA 构建溯源证明（推荐）**
+
+安装 [GitHub CLI (`gh`)](https://cli.github.com/) 后，对任意下载的安装包执行：
+
+```bash
+gh attestation verify <下载的安装包文件名> --repo Seitensaku/XXTAssistant
+```
+
+若终端输出 `Verification succeeded!`，即可在密码学层面确认该文件**确由本仓库的 GitHub Actions 从公开源码直接编译生成**，中途未被任何人修改或替换。
+
+**2. 校验 SHA-256 文件哈希**
+
+同时从 Release 页面下载 `SHA256SUMS.txt`，与本地安装包比对：
+
+```powershell
+# Windows (PowerShell)
+Get-FileHash .\XXTAssistant_v<版本>_x64_Windows.exe -Algorithm SHA256
+```
+
+```bash
+# macOS / Linux
+sha256sum -c SHA256SUMS.txt --ignore-missing
+```
+
+> **关于系统安全提示的说明**：由于开源个人项目未购买商业代码签名证书（Windows EV 证书 / Apple Developer 公证年费），首次打开安装包时可能会触发 Windows SmartScreen 或 macOS“未知开发者”拦截。这仅代表文件不含商业付费签名，并不代表存在恶意行为；建议先按上方命令完成 **SLSA 溯源或 SHA-256 校验** 确认无误后再放行安装，或自行按下方文档从源码本地编译。
 
 ## 核心特性
 
@@ -46,7 +86,7 @@
 - 支持原生 HSV 调色盘自定义收起态悬浮球外环与对勾颜色（默认学习通蓝 `#0199FE`，支持一键恢复）。
 
 ### 5. 自动与手动更新检测
-- **每天首次打开静默检查**：Android 检查主包 + 所有已安装插件，Windows 检查主程序。
+- **每天首次打开静默检查**：Android 检查主包 + 所有已安装插件，Windows 与 macOS 检查各自平台主程序。
 - 统一更新弹窗列出待更新项（每项独立「立即更新」按钮），支持「忽略本次更新」（直到新版本号出现）与「暂时忽略本次更新」（仅当天有效）。
 - 设置页「检查更新」与插件卡片内独立「检查更新 → 立即更新」相互配合，点击直链通过系统浏览器下载。
 
@@ -59,6 +99,7 @@
 
 ```text
 .
+├── .github/workflows/       # GitHub Actions 三端云端编译、SLSA 溯源证明与 Release 流水线
 ├── app.py                   # 统一启动入口（按平台启动桌面壳，支持 --web-only）
 ├── pyproject.toml           # 桌面端版本号与项目元信息
 ├── core/                    # 跨端纯 Python 核心（配置、DOM 脚本、AI 引擎、CLI 管理、签到、壁纸、HTTP/SSE）

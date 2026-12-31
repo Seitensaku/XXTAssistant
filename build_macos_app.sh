@@ -60,6 +60,10 @@ fi
 echo "[3/5] 正在复制共享核心 (core/、web/、desktop/、app.py) 与内置 runtime_macos..."
 RES_DIR="$APP_BUNDLE/Contents/Resources"
 cp "$SCRIPT_DIR/app.py" "$RES_DIR/app.py"
+if [ -f "$SCRIPT_DIR/pyproject.toml" ]; then
+  sed -E "s/^([[:space:]]*version[[:space:]]*=[[:space:]]*\")[^\"]+(\")/\1${APP_VERSION}\2/" \
+    "$SCRIPT_DIR/pyproject.toml" > "$RES_DIR/pyproject.toml"
+fi
 rsync -a --exclude '__pycache__' --exclude '*.pyc' --exclude '.DS_Store' \
   "$SCRIPT_DIR/core" "$SCRIPT_DIR/desktop" "$SCRIPT_DIR/web" "$RES_DIR/"
 rsync -a --exclude '__pycache__' --exclude '*.pyc' --exclude '.DS_Store' \

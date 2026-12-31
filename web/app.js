@@ -6194,9 +6194,14 @@ function openDesktopUpdateModal(info) {
 
   const meta = document.createElement("div");
   meta.className = "update-item-meta";
+  const isMac =
+    info.platform === "macos" ||
+    (!info.platform && /Mac/i.test(navigator.platform || navigator.userAgent || ""));
   const nameEl = document.createElement("div");
   nameEl.className = "update-item-name";
-  nameEl.textContent = "XXT助手 Windows 主程序";
+  nameEl.textContent =
+    String(info.app_name || "").trim() ||
+    (isMac ? "XXT助手 macOS 主程序" : "XXT助手 Windows 主程序");
   const verEl = document.createElement("div");
   verEl.className = "update-item-ver";
   verEl.textContent = `当前 v${curVer} → 最新 v${latestVer}`;
@@ -6210,7 +6215,11 @@ function openDesktopUpdateModal(info) {
   actBtn.addEventListener("click", async () => {
     try {
       await api("/api/app/open-update-download", "POST", { url: downloadUrl });
-      showToast("已在浏览器打开下载链接，下载完成后请运行安装程序");
+      showToast(
+        isMac
+          ? "已在浏览器打开下载链接，下载完成后请打开 DMG 并拖入「应用程序」覆盖更新"
+          : "已在浏览器打开下载链接，下载完成后请运行安装程序"
+      );
     } catch (_) {
       showToast("打开下载链接失败，请稍后重试");
     }
@@ -6290,7 +6299,7 @@ function initDesktopUpdateButton(supported) {
     }
   });
 
-  // Daily first-launch silent update check for Windows
+  // Daily first-launch silent update check for Desktop (Windows / macOS)
   setTimeout(async () => {
     const today = getLocalDateKey();
     let lastAuto = "";

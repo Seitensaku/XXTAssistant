@@ -1,9 +1,10 @@
 const device = recommendedDevice(navigator);
 const packages = {
   windows: {name: "Windows x64", alias: "XXTAssistant-Windows.exe"},
+  macos: {name: "macOS", alias: "XXTAssistant-macOS.dmg"},
   android: {name: "Android", alias: "XxtAssistant-Android.apk"}
 };
-let selected = device.os;
+let selected = packages[device.os] ? device.os : "windows";
 const byId = id => document.getElementById(id);
 
 function updateDownload() {
@@ -23,10 +24,20 @@ function updateDownload() {
 }
 
 function switcher(attribute, initial, onChange) {
-  const buttons = document.querySelectorAll(`[data-${attribute}]`);
+  const buttons = Array.from(document.querySelectorAll(`[data-${attribute}]`));
+  const group = buttons[0]?.parentElement;
+  if (group) group.style.setProperty("--count", String(buttons.length));
   function choose(value) {
-    buttons.forEach(button => button.setAttribute("aria-pressed", button.dataset[attribute] === value));
-    buttons[0].parentElement.classList.toggle("second", buttons[1].dataset[attribute] === value);
+    let activeIndex = 0;
+    buttons.forEach((button, idx) => {
+      const matched = button.dataset[attribute] === value;
+      button.setAttribute("aria-pressed", matched);
+      if (matched) activeIndex = idx;
+    });
+    if (group) {
+      group.style.setProperty("--index", String(activeIndex));
+      group.classList.toggle("second", activeIndex === 1 && buttons.length === 2);
+    }
     onChange(value);
   }
   buttons.forEach(button => button.addEventListener("click", () => choose(button.dataset[attribute])));

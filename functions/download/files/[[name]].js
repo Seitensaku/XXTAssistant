@@ -345,6 +345,7 @@ async function fetchRecentReleases(env) {
 const ASSET_ALIAS_PATTERNS = {
   "XxtAssistant-Android.apk": /^(?:aaa)?xxtassistant[_-]v?[\d.]+[_-]android\.apk$/i,
   "XXTAssistant-Windows.exe": /^xxtassistant[_-]v?[\d.]+[_-]x64[_-](?:windows|installer)\.exe$/i,
+  "XXTAssistant-macOS.dmg": /^xxtassistant[_-]v?[\d.]+[_-](?:arm64|universal|x64)[_-]macos\.dmg$/i,
 };
 
 function findAliasRegex(filename) {

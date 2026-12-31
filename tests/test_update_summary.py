@@ -9,7 +9,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from core.server import check_windows_app_update
+from core.server import check_desktop_app_update, check_windows_app_update
 
 ROOT = Path(__file__).resolve().parents[1]
 FUNCTIONS_JS = ROOT / "functions" / "download" / "files" / "[[name]].js"
@@ -99,6 +99,39 @@ class WindowsUpdateSummaryTests(unittest.TestCase):
         self.assertEqual(info["latest_version"], "3.0.0")
         self.assertEqual(info["latest_summary"], "Fresh release summary")
 
+    def test_macos_desktop_update_matches_dmg_alias(self):
+        payload = {
+            "ok": True,
+            "latest_tag": "v2.5.0",
+            "latest_version": "2.5.0",
+            "latest_summary": "macOS auto-update ready",
+            "files": {
+                "XXTAssistant-macOS.dmg": {
+                    "filename": "XXTAssistant_v2.5.0_arm64_macOS.dmg",
+                    "version": "2.5.0",
+                    "url": "https://xxt.reistone.top/download/files/v2.5.0/XXTAssistant_v2.5.0_arm64_macOS.dmg",
+                }
+            },
+        }
+        with (
+            patch("core.server.get_local_app_version", return_value="2.4.0"),
+            patch(
+                "core.server.urllib.request.urlopen",
+                return_value=_FakeUrlopenResponse(payload),
+            ),
+        ):
+            info = check_desktop_app_update(timeout_sec=3, platform_name="darwin")
+        self.assertTrue(info["ok"])
+        self.assertEqual(info["platform"], "macos")
+        self.assertEqual(info["app_name"], "XXT助手 macOS 主程序")
+        self.assertTrue(info["update_available"])
+        self.assertEqual(info["latest_version"], "2.5.0")
+        self.assertEqual(info["filename"], "XXTAssistant_v2.5.0_arm64_macOS.dmg")
+        self.assertEqual(
+            info["download_url"],
+            "https://xxt.reistone.top/download/files/v2.5.0/XXTAssistant_v2.5.0_arm64_macOS.dmg",
+        )
+
 
 JS_VERIFY_SCRIPT = r"""
 import fs from "node:fs";
@@ -183,6 +216,11 @@ const asset = (version) => [
     browser_download_url: `https://github.com/Seitensaku/XXTAssistant/releases/download/v${version}/XXTAssistant_v${version}_x64_windows.exe`,
     size: 1,
   },
+  {
+    name: `XXTAssistant_v${version}_arm64_macOS.dmg`,
+    browser_download_url: `https://github.com/Seitensaku/XXTAssistant/releases/download/v${version}/XXTAssistant_v${version}_arm64_macOS.dmg`,
+    size: 2,
+  },
 ];
 const withSummary = await callVersions([
   {
@@ -206,6 +244,12 @@ const withSummary = await callVersions([
 ]);
 assertEqual(withSummary.latest_version, "2.4.0", "latest version");
 assertEqual(withSummary.latest_summary, "最终英文关键词简介", "latest summary from latest formal release");
+assertTrue(Boolean(withSummary.files["XXTAssistant-macOS.dmg"]), "macOS alias present in versions.json");
+assertEqual(
+  withSummary.files["XXTAssistant-macOS.dmg"].filename,
+  "XXTAssistant_v2.4.0_arm64_macOS.dmg",
+  "macOS alias maps to arm64 dmg",
+);
 
 const noSummaryLatest = await callVersions([
   {

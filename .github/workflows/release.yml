@@ -12,7 +12,7 @@ on:
         default: ""
         type: string
       publish_release:
-        description: "是否发布为 GitHub Release（首次试跑建议保持关闭，仅生成 Artifacts 检查）"
+        description: "是否创建 GitHub Release 草稿（生成后需你修改文案并手动点 Publish release 正式发布）"
         required: false
         default: false
         type: boolean
@@ -360,12 +360,13 @@ jobs:
           path: release_assets/*
           retention-days: 14
 
-      - name: Publish GitHub Release
+      - name: Create Draft GitHub Release (manual publish after editing notes)
         if: needs.prepare.outputs.should_publish == 'true'
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ needs.prepare.outputs.tag_name }}
           name: "XXT助手 ${{ needs.prepare.outputs.tag_name }}"
+          draft: true
           prerelease: ${{ needs.prepare.outputs.is_prerelease == 'true' }}
           generate_release_notes: true
           body: |

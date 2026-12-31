@@ -127,12 +127,16 @@ h1 span { white-space: nowrap; display: block; color: var(--muted) }
 .lead { font-size: clamp(15px,1.42vw,19px); line-height: 1.72; letter-spacing: .005em }
 .download-box { margin-top: 34px }
 .segments {
-  display: inline-grid; grid-template-columns: repeat(2,minmax(0,1fr)); border-radius: var(--radius-control);
+  --count: 2;
+  --index: 0;
+  display: inline-grid; grid-template-columns: repeat(var(--count),minmax(0,1fr)); border-radius: var(--radius-control);
   background: var(--tray); padding: 4px; position: relative; max-width: 100%;
 }
+.segments.segments-3 { --count: 3 }
 .segments::before {
-  content: ""; inset: 4px auto 4px 4px; width: calc(50% - 4px); position: absolute;
+  content: ""; inset: 4px auto 4px 4px; width: calc((100% - 8px) / var(--count)); position: absolute;
   background: var(--selected); border-radius: 12px; box-shadow: 0 1px 4px #0002,0 0 0 1px #00000006;
+  transform: translateX(calc(var(--index) * 100%));
   transition: transform .28s cubic-bezier(.2,.7,.3,1);
 }
 .segments.second::before { transform: translateX(100%) }
@@ -140,8 +144,10 @@ h1 span { white-space: nowrap; display: block; color: var(--muted) }
   font-size: 15px; display: flex; align-items: center; gap: 9px; justify-content: center; color: var(--muted);
   font-weight: 500; border-radius: 12px; position: relative; min-height: 37px; min-width: 146px; line-height: 1.25; white-space: nowrap;
 }
+.segments.segments-3 button { min-width: 112px; gap: 7px; padding-inline: 10px }
 .segments button[aria-pressed=true] { color: var(--text); font-weight: 600 }
 .segments svg { width: 18px; height: 18px }
+.segments [data-os=macos] svg { width: 19px; height: 19px }
 .segments [data-os=android] svg { width: 23px; height: 23px }
 .actions { flex-wrap: wrap; gap: 25px; margin: 22px 0 14px }
 .download-box .pill { min-width: 166px; min-height: 52px; font-size: 17px; font-weight: 600 }
@@ -301,7 +307,7 @@ article p { margin-bottom: 30px }
 .engine-panels [hidden] { display: none }
 .engine-panels>div:not([hidden]) { animation: enter .3s ease-out }
 .engine-panels p { margin-top: 22px }
-.platforms { grid-template-columns: 1fr 1fr }
+.platforms { grid-template-columns: repeat(3,minmax(0,1fr)) }
 .platforms article { padding-bottom: 0; align-items: start }
 .platforms h3 { display: flex; align-items: center; gap: 12px; flex-wrap: wrap }
 .platforms h3 svg { width: 1.12em; height: 1.12em }
@@ -310,7 +316,17 @@ article p { margin-bottom: 30px }
 .platforms .pill { font-size: 14px; min-height: 42px; padding-inline: 22px; margin-top: auto }
 .crop { width: 100%; height: 245px; margin-top: 38px; overflow: hidden; padding: 25px 8% 0; background: var(--soft); border-radius: 20px 20px 0 0 }
 .crop>div { width: 100%; height: 100%; box-shadow: var(--shadow); border-radius: 14px 14px 0 0; border: 1px solid var(--line) }
-.platforms aside { display: flex; justify-content: space-between; align-items: center; padding-block: 24px; font-size: 20px; font-weight: 600 }
+.mac-preview { display: flex; flex-direction: column; overflow: hidden; background: var(--screen) }
+.mac-chrome {
+  display: flex; align-items: center; gap: 6px; padding: 9px 12px;
+  background: var(--glass); border-bottom: 1px solid var(--line);
+}
+.mac-chrome i { width: 8px; height: 8px; border-radius: 50%; background: #ff5f57; display: block; flex: none }
+.mac-chrome i:nth-child(2) { background: #febc2e }
+.mac-chrome i:nth-child(3) { background: #28c840 }
+.mac-chrome span { margin-left: 6px; font-size: 11px; font-weight: 600; color: var(--muted) }
+.mac-preview .console { flex: 1; width: 100%; min-height: 0 }
+.platforms aside { grid-column: 1 / -1; display: flex; justify-content: space-between; align-items: center; padding-block: 24px; font-size: 20px; font-weight: 600 }
 .platforms aside span { border-radius: 30px; border: 1px dashed var(--line); color: var(--muted); font-size: 13px; padding: 6px 16px; font-weight: 400 }
 .philosophy { padding-inline: 5% }
 .philosophy h2 { line-height: 1.35; font-size: clamp(24px,7.8vw,50px) }
@@ -354,6 +370,8 @@ footer p:first-of-type { border-top: 1px solid var(--line); padding-top: 24px; m
   .container { width: 91% }
   .actions { gap: 16px }
   .download-box .pill { min-width: 146px }
+  .segments.segments-3 button { min-width: 100px; font-size: 14px; padding-inline: 8px }
+  .platforms { grid-template-columns: 1fr 1fr }
   .tools { gap: 14px }
   .git span { display: none }
   .stage { width: 103% }
@@ -382,6 +400,7 @@ footer p:first-of-type { border-top: 1px solid var(--line); padding-top: 24px; m
   .download-box { margin-top: 24px }
   .download-box .pill { min-width: 130px; min-height: 45px; font-size: 15px; padding-inline: 20px }
   .segments button { min-width: 130px; font-size: 14px }
+  .segments.segments-3 button { min-width: 92px; font-size: 13px; gap: 5px; padding-inline: 6px }
   .download-box .actions { margin: 16px 0 12px }
   .link { font-size: 14px }
   .highlights { padding-block: 26px; font-size: 13px }
@@ -410,10 +429,11 @@ footer p:first-of-type { border-top: 1px solid var(--line); padding-top: 24px; m
   .hero { display: flex; flex-direction: column; padding: 58px 0 44px }
   .pitch { width: 100%; text-align: center }
   .download-box,.segments { width: min(100%,344px); margin-inline: auto }
-  .segments { display: grid; padding: 0 }
-  .segments button { min-width: 0; min-height: 48px; font-size: 15px; gap: 8px }
-  .segments::before { width: calc(50% - 8px) }
-  .segments.second::before { transform: translateX(calc(100% + 8px)) }
+  .segments { display: grid; padding: 4px }
+  .segments button { min-width: 0; min-height: 44px; font-size: 15px; gap: 8px }
+  .segments.segments-3 button { font-size: 14px; gap: 5px; padding-inline: 4px }
+  .segments.segments-3 svg { width: 16px; height: 16px }
+  .segments.segments-3 [data-os=android] svg { width: 19px; height: 19px }
   .download-box .actions { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin: 16px 0 12px }
   .download-box .pill { min-width: 0; min-height: 48px; font-size: 16px; padding-inline: 10px }
   .download-box .link { min-height: 48px; font-size: 15px }
@@ -469,6 +489,7 @@ footer p:first-of-type { border-top: 1px solid var(--line); padding-top: 24px; m
   .tools { gap: 0 }
   .pill.small { font-size: 13px; padding-inline: 12px }
   .download-box .link,.segments button { font-size: 14px }
+  .segments.segments-3 button { font-size: 13px; gap: 4px }
   .actions { gap: 12px }
   .lead { font-size: 12.8px }
 }

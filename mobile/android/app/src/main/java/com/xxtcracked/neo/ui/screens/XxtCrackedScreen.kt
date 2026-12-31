@@ -660,6 +660,20 @@ fun XxtCrackedScreen(
                 onGhostPillDoubleTap = ghostPillDoubleTap,
                 onRegisterGhostPillHandler = onRegisterGhostPillHandler,
                 onTitleReserveWidthChanged = { pillTitleReserveTarget.value = it },
+                onTriggerSubmitClick = {
+                    studyConsoleExpanded = false
+                    PythonBackendManager.triggerManualWebSubmit { ok, msg ->
+                        if (!ok && msg.isNotBlank()) {
+                            coroutineScope.launch {
+                                snackbarHostState.currentSnackbarData?.dismiss()
+                                snackbarHostState.showSnackbar(
+                                    msg,
+                                    duration = SnackbarDuration.Short,
+                                )
+                            }
+                        }
+                    }
+                },
                 modifier = Modifier
                     .align(Alignment.CenterStart)
                     .fillMaxWidth(),
@@ -983,11 +997,14 @@ private fun TopBarTaskPill(
     onGhostPillDoubleTap: () -> Unit,
     onRegisterGhostPillHandler: (bounds: Rect?, onDoubleTap: () -> Unit) -> Unit,
     onTitleReserveWidthChanged: (Dp) -> Unit,
+    onTriggerSubmitClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val liveState by PythonBackendManager.liveState.collectAsState()
-    val isPostSolveBanner = liveState.stage == "pending_submit" || liveState.stage == "submitted"
-    val topPillLabel = liveState.compactPillLabel()
+    val isPendingSubmit = !liveState.running && liveState.stage == "pending_submit"
+    val isPostSolveBanner = isPendingSubmit || liveState.stage == "submitted"
+    val isSubmitActionPill = isPendingSubmit && isOnTaskPage
+    val topPillLabel = if (isSubmitActionPill) "提交" else liveState.compactPillLabel()
     val hasActiveTaskPill = !onboardingFullscreen && (liveState.running || liveState.needsAttention || isPostSolveBanner) && topPillLabel.isNotBlank()
     val showCenteredTopBarPill = hasActiveTaskPill && !isOnTaskPage
     var prevCenteredPill by remember { mutableStateOf(false) }
@@ -1001,6 +1018,44 @@ private fun TopBarTaskPill(
         }
         prevCenteredPill = showCenteredTopBarPill
     }
+
+    // Show a one-time bottom reminder per pending_submit cycle:
+    // - Immediately if the user is already on the WebPage/console screen when AI finishes filling;
+    // - Deferred until the user double-taps the floating "待提交" pill back to the WebPage if away.
+    var pendingSubmitSessionId by remember { mutableIntStateOf(0) }
+    var lastNotifiedSubmitSessionId by remember { mutableIntStateOf(0) }
+    var wasPendingSubmit by remember { mutableStateOf(false) }
+    LaunchedEffect(isPendingSubmit) {
+        if (isPendingSubmit && !wasPendingSubmit) {
+            pendingSubmitSessionId++
+        }
+        wasPendingSubmit = isPendingSubmit
+    }
+    LaunchedEffect(isPendingSubmit, isOnTaskPage, pendingSubmitSessionId) {
+        if (isPendingSubmit &&
+            isOnTaskPage &&
+            pendingSubmitSessionId > 0 &&
+            lastNotifiedSubmitSessionId != pendingSubmitSessionId
+        ) {
+            lastNotifiedSubmitSessionId = pendingSubmitSessionId
+            kotlinx.coroutines.delay(140L)
+            snackbarHostState.currentSnackbarData?.dismiss()
+            snackbarHostState.showSnackbar(
+                "已填完，核对无误后点右上角「提交」",
+                duration = SnackbarDuration.Long,
+            )
+        }
+    }
+
+    var lastSubmitTapElapsedMs by remember { mutableStateOf(0L) }
+    val handleSubmitPillClick: () -> Unit = {
+        val now = android.os.SystemClock.uptimeMillis()
+        if (now - lastSubmitTapElapsedMs >= 1_200L) {
+            lastSubmitTapElapsedMs = now
+            onTriggerSubmitClick()
+        }
+    }
+
     val density = LocalDensity.current
     val screenWidthDp = LocalConfiguration.current.screenWidthDp.dp
     val pillMaxWidthDp = (screenWidthDp / 2f - rightActionsReserveDp).coerceIn(76.dp, 168.dp)
@@ -1008,12 +1063,13 @@ private fun TopBarTaskPill(
     var topBarWidthPx by remember { mutableIntStateOf(0) }
     var pillWidthPx by remember { mutableIntStateOf(0) }
 
-    // Ghost-pill bounds: plain slot + stable registration, no Compose State written per layout pass.
+    // Ghost-pill bounds: register double-tap return ONLY when not in single-tap "提交" action mode.
+    val shouldRegisterGhostDoubleTap = hasActiveTaskPill && !isSubmitActionPill
     val boundsSlot = remember { arrayOfNulls<Rect>(1) }
     val latestOnRegister by rememberUpdatedState(onRegisterGhostPillHandler)
     val latestDoubleTap by rememberUpdatedState(onGhostPillDoubleTap)
-    DisposableEffect(hasActiveTaskPill) {
-        if (hasActiveTaskPill) {
+    DisposableEffect(shouldRegisterGhostDoubleTap) {
+        if (shouldRegisterGhostDoubleTap) {
             latestOnRegister(boundsSlot[0]) { latestDoubleTap() }
         } else {
             latestOnRegister(null) {}
@@ -1094,15 +1150,17 @@ private fun TopBarTaskPill(
                         abs(oldBounds.bottom - newBounds.bottom) >= GhostPillBoundsEpsilonPx
                     if (!moved) return@onGloballyPositioned
                     boundsSlot[0] = newBounds
-                    if (hasActiveTaskPill) {
+                    if (shouldRegisterGhostDoubleTap) {
                         latestOnRegister(newBounds) { latestDoubleTap() }
                     }
                 },
         ) {
             GeminiStatusPill(
                 statusLabel = topPillLabel,
-                showGlow = liveState.shouldShowGeminiGlow(),
+                showGlow = !isSubmitActionPill && liveState.shouldShowGeminiGlow(),
                 compact = true,
+                isSubmitAction = isSubmitActionPill,
+                onClick = if (isSubmitActionPill) handleSubmitPillClick else null,
             )
         }
     }

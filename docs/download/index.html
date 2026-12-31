@@ -352,12 +352,12 @@
               </div>
               <a class="btn" href="./files/XxtAssistant-Android.apk">直接下载</a>
             </li>
-            <li class="file-item is-upcoming">
+            <li class="file-item" data-asset-alias="XXTAssistant-macOS.dmg">
               <div class="file-meta">
-                <div class="file-name">macOS 客户端</div>
-                <div class="file-desc">Apple Silicon / Intel 桌面版</div>
+                <div class="file-name">XXTAssistant-macOS.dmg</div>
+                <div class="file-desc">macOS Apple Silicon 客户端（arm64，自动同步最新版）</div>
               </div>
-              <span class="btn-upcoming">全力开发中</span>
+              <a class="btn" href="./files/XXTAssistant-macOS.dmg">直接下载</a>
             </li>
             <li class="file-item is-upcoming">
               <div class="file-meta">
@@ -430,13 +430,21 @@
             fallbackHref: "./files/XxtAssistant-Android.apk"
           };
         }
+        if (device.os === "macos") {
+          return {
+            alias: "XXTAssistant-macOS.dmg",
+            title: "macOS 客户端（Apple Silicon）",
+            badge: "检测到 macOS 设备",
+            hint: "已根据您的设备自动推荐 macOS (Apple Silicon / arm64) 客户端。",
+            fallbackFile: "XXTAssistant-macOS.dmg",
+            fallbackHref: "./files/XXTAssistant-macOS.dmg"
+          };
+        }
         return {
           alias: "XXTAssistant-Windows.exe",
           title: "Windows x64 客户端",
           badge: device.name ? "检测到 " + device.name + " 设备" : "推荐桌面版",
-          hint: device.upcoming
-            ? "macOS 版正在全力开发中，很快就能与大家见面。当前下载的是 Windows x64 版。"
-            : "已根据您的设备自动推荐 Windows x64 客户端。",
+          hint: "已根据您的设备自动推荐 Windows x64 客户端。",
           fallbackFile: "XXTAssistant-Windows.exe",
           fallbackHref: "./files/XXTAssistant-Windows.exe"
         };

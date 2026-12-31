@@ -89,7 +89,7 @@ function recommendedDevice({userAgent, platform, maxTouchPoints}) {
   const ipad = /Macintosh|MacIntel/i.test(`${userAgent} ${platform}`) && maxTouchPoints > 1;
   if (ipad || /iPhone|iPad|iPod/i.test(userAgent)) return {os: "android", name: "iOS", upcoming: true};
   if (/Android/i.test(userAgent)) return {os: "android", name: "Android"};
-  if (/Mac/i.test(`${userAgent} ${platform}`)) return {os: "windows", name: "macOS", upcoming: true};
+  if (/Mac/i.test(`${userAgent} ${platform}`)) return {os: "macos", name: "macOS"};
   const windows = /Windows/i.test(userAgent) || /^Win/i.test(platform);
   return {os: "windows", name: windows ? "Windows" : ""};
 }
