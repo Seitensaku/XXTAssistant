@@ -111,9 +111,11 @@
 }
 
 :root[data-platform="macos"] .header-sidebar-btn {
+  width: 92px;
+  height: 28px;
+  padding: 0 10px;
   border-radius: var(--mac-pill-radius);
-  padding: 4px 11px;
-  font-size: 11.5px;
+  font-size: 12px;
   font-weight: 500;
   background: var(--btn-bg);
   border: 0.5px solid var(--card-border);
@@ -240,7 +242,9 @@
   padding: 10px 14px 18px;
 }
 
-:root[data-platform="macos"] .card {
+:root[data-platform="macos"] .card,
+:root[data-platform="macos"] .desktop-update-dl-item,
+:root[data-platform="macos"] .settings-footer-row > .btn {
   border-radius: var(--mac-card-radius);
   background: var(--card);
   border: 0.5px solid var(--card-border);
@@ -248,6 +252,10 @@
   backdrop-filter: blur(var(--mac-blur)) saturate(160%);
   -webkit-backdrop-filter: blur(var(--mac-blur)) saturate(160%);
   transition: box-shadow 220ms var(--mac-ease-spring), border-color 220ms ease, background 220ms ease;
+}
+
+:root[data-platform="macos"] .settings-footer-row > .btn:hover:not(:disabled) {
+  background: var(--btn-hover);
 }
 
 :root[data-platform="macos"] .card-title {
@@ -409,11 +417,15 @@
 }
 
 /* ==================== 壁纸叠加时保持液态玻璃可读性 ==================== */
-:root[data-platform="macos"] body.wp-on .card {
+:root[data-platform="macos"] body.wp-on .card,
+:root[data-platform="macos"] body.wp-on .desktop-update-dl-item,
+:root[data-platform="macos"] body.wp-on .settings-footer-row > .btn {
   background: rgba(255, 255, 255, 0.66);
 }
 
-:root[data-platform="macos"][data-theme="dark"] body.wp-on .card {
+:root[data-platform="macos"][data-theme="dark"] body.wp-on .card,
+:root[data-platform="macos"][data-theme="dark"] body.wp-on .desktop-update-dl-item,
+:root[data-platform="macos"][data-theme="dark"] body.wp-on .settings-footer-row > .btn {
   background: rgba(26, 30, 38, 0.62);
 }
 

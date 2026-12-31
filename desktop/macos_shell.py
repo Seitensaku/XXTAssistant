@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import json
 import threading
+import time
 import webbrowser
 from pathlib import Path
 from typing import Any
@@ -1449,7 +1450,7 @@ def launch_macos_shell(
     url_pill.addSubview_(url_field)
 
     # Only shown when the user collapses the right assistant panel from Appearance Settings
-    EXPAND_BTN_W = 94.0
+    EXPAND_BTN_W = 92.0
     btn_expand_sidebar = _SafariNavButton.alloc().initWithFrame_(
         NSMakeRect(max(120.0, init_left_w - EXPAND_BTN_W - 12.0), 8.0, EXPAND_BTN_W, 28.0)
     )
@@ -1594,55 +1595,204 @@ def launch_macos_shell(
         finally:
             layout_state["applying"] = False
 
-    def set_sidebar_collapsed(collapsed: bool) -> dict[str, Any]:
-        want = bool(collapsed)
-        if onboarding_state["fullscreen"]:
-            return sync_chaoxing_zoom(broadcast=True)
+    SIDEBAR_ANIM_DURATION_S = 0.22
+    sidebar_anim: dict[str, Any] = {
+        "active": False,
+        "collapsing": False,
+        "webviews_locked": False,
+        "start_t": 0.0,
+        "start_pos": 0.0,
+        "target_pos": 0.0,
+        "timer": None,
+    }
+    shell_ctrl_ref: list[Any] = [None]
+
+    def lock_webviews_for_gpu_slide(total_w: float, right_fixed_w: float) -> None:
+        """Keep WKWebView frames fixed during the slide so Core Animation / Metal composites
+        them cleanly on GPU without per-frame HTML/CSS reflow."""
         try:
-            if want == layout_state["sidebar_collapsed"]:
-                return sync_chaoxing_zoom(broadcast=False)
-            if want:
-                cur_w = float(left_pane.frame().size.width)
-                if cur_w >= 420.0:
-                    onboarding_state["saved_divider"] = cur_w
-                layout_state["sidebar_collapsed"] = True
+            total_h = max(100.0, float(split_view.bounds().size.height))
+            top_used = TOOLBAR_H + (LOCK_BANNER_H if lock_state["locked"] else 0.0)
+            cx_h = max(100.0, total_h - top_used)
+            right_pane.setWantsLayer_(True)
+            if right_pane.layer() is not None:
+                right_pane.layer().setMasksToBounds_(True)
+            ui_wv.setAutoresizingMask_(0)
+            ui_wv.setFrame_(NSMakeRect(0.0, 0.0, max(200.0, right_fixed_w), total_h))
+            if chaoxing_state["wv"] is not None:
+                chaoxing_host.setWantsLayer_(True)
+                if chaoxing_host.layer() is not None:
+                    chaoxing_host.layer().setMasksToBounds_(True)
+                chaoxing_state["wv"].setAutoresizingMask_(0)
+                chaoxing_state["wv"].setFrame_(NSMakeRect(0.0, 0.0, max(400.0, total_w), cx_h))
+            sidebar_anim["webviews_locked"] = True
+        except Exception as ex:
+            log.warning(f"锁定 macOS WKWebView 尺寸以启用 GPU 滑移失败: {ex}")
+
+    def unlock_webviews_after_gpu_slide() -> None:
+        if not sidebar_anim.get("webviews_locked"):
+            return
+        sidebar_anim["webviews_locked"] = False
+        try:
+            ui_wv.setAutoresizingMask_(NSViewWidthSizable | NSViewHeightSizable)
+            if chaoxing_state["wv"] is not None:
+                chaoxing_state["wv"].setAutoresizingMask_(NSViewWidthSizable | NSViewHeightSizable)
+        except Exception:
+            pass
+
+    def stop_sidebar_animation() -> None:
+        tmr = sidebar_anim.get("timer")
+        if tmr is not None:
+            try:
+                tmr.invalidate()
+            except Exception:
+                pass
+            sidebar_anim["timer"] = None
+        sidebar_anim["active"] = False
+        unlock_webviews_after_gpu_slide()
+
+    def step_sidebar_animation() -> None:
+        if not sidebar_anim["active"]:
+            stop_sidebar_animation()
+            return
+        try:
+            elapsed = max(0.0, time.perf_counter() - float(sidebar_anim["start_t"]))
+            progress = min(1.0, elapsed / SIDEBAR_ANIM_DURATION_S)
+            eased = 1.0 - (1.0 - progress) ** 3
+            s_pos = float(sidebar_anim["start_pos"])
+            t_pos = float(sidebar_anim["target_pos"])
+            cur_pos = s_pos + (t_pos - s_pos) * eased
+
+            if progress < 1.0:
                 layout_state["applying"] = True
                 try:
+                    split_view.setPosition_ofDividerAtIndex_(cur_pos, 0)
+                finally:
+                    layout_state["applying"] = False
+                layout_left_pane()
+                return
+
+            collapsing = bool(sidebar_anim["collapsing"])
+            stop_sidebar_animation()
+            layout_state["applying"] = True
+            try:
+                if collapsing:
                     total_w = float(split_view.bounds().size.width)
                     right_pane.setHidden_(True)
                     split_view.setPosition_ofDividerAtIndex_(total_w, 0)
                     split_view.adjustSubviews()
                     left_pane.setFrame_(split_view.bounds())
                     split_view.setNeedsDisplay_(True)
-                finally:
-                    layout_state["applying"] = False
+                else:
+                    split_view.adjustSubviews()
+                    split_view.setPosition_ofDividerAtIndex_(t_pos, 0)
+                    split_view.setNeedsDisplay_(True)
+            finally:
+                layout_state["applying"] = False
+            if collapsing:
                 btn_expand_sidebar.setHidden_(False)
-                layout_left_pane()
-                window.makeFirstResponder_(None)
+            layout_left_pane()
+            layout_right_pane()
+            window.makeFirstResponder_(None)
+            sync_chaoxing_zoom(broadcast=True)
+        except Exception as ex:
+            log.warning(f"macOS 右侧助手栏过渡动画帧失败: {ex}")
+            stop_sidebar_animation()
+
+    def set_sidebar_collapsed(collapsed: bool) -> dict[str, Any]:
+        want = bool(collapsed)
+        if onboarding_state["fullscreen"]:
+            return sync_chaoxing_zoom(broadcast=True)
+        try:
+            if want == layout_state["sidebar_collapsed"] and not sidebar_anim["active"]:
+                return sync_chaoxing_zoom(broadcast=False)
+            total_w = max(960.0, float(split_view.bounds().size.width))
+            ctrl_obj = shell_ctrl_ref[0]
+            if want:
+                cur_w = float(left_pane.frame().size.width)
+                if not layout_state["sidebar_collapsed"] and not sidebar_anim["active"] and cur_w >= 420.0:
+                    onboarding_state["saved_divider"] = cur_w
+                layout_state["sidebar_collapsed"] = True
+                if ctrl_obj is not None:
+                    right_fixed_w = max(316.0, float(ui_wv.frame().size.width) if sidebar_anim["webviews_locked"] else (total_w - cur_w - 1.0))
+                    stop_sidebar_animation()
+                    lock_webviews_for_gpu_slide(total_w, right_fixed_w)
+                    sidebar_anim.update({
+                        "active": True,
+                        "collapsing": True,
+                        "start_t": time.perf_counter(),
+                        "start_pos": cur_w,
+                        "target_pos": total_w,
+                    })
+                    sidebar_anim["timer"] = NSTimer.scheduledTimerWithTimeInterval_target_selector_userInfo_repeats_(
+                        1.0 / 60.0, ctrl_obj, "onSidebarAnimTick:", None, True
+                    )
+                else:
+                    layout_state["applying"] = True
+                    try:
+                        right_pane.setHidden_(True)
+                        split_view.setPosition_ofDividerAtIndex_(total_w, 0)
+                        split_view.adjustSubviews()
+                        left_pane.setFrame_(split_view.bounds())
+                        split_view.setNeedsDisplay_(True)
+                    finally:
+                        layout_state["applying"] = False
+                    btn_expand_sidebar.setHidden_(False)
+                    layout_left_pane()
+                    window.makeFirstResponder_(None)
+                    return sync_chaoxing_zoom(broadcast=True)
             else:
                 layout_state["sidebar_collapsed"] = False
-                right_pane.setHidden_(False)
                 btn_expand_sidebar.setHidden_(True)
-                total_w = max(960.0, float(split_view.bounds().size.width))
                 panes = compute_pane_widths(total_w, divider_logical_w=1.0)
                 saved = float(onboarding_state["saved_divider"])
                 if layout_state["user_dragged"] and panes["min_left_w"] <= saved <= panes["max_left_w"]:
                     target = saved
                 else:
                     target = float(panes["left_w"])
-                layout_state["applying"] = True
-                try:
-                    split_view.adjustSubviews()
-                    split_view.setPosition_ofDividerAtIndex_(target, 0)
-                    split_view.setNeedsDisplay_(True)
-                finally:
-                    layout_state["applying"] = False
-                layout_left_pane()
-                layout_right_pane()
-                window.makeFirstResponder_(None)
+                if ctrl_obj is not None:
+                    was_hidden = bool(right_pane.isHidden())
+                    start_pos = total_w if was_hidden else float(left_pane.frame().size.width)
+                    stop_sidebar_animation()
+                    layout_state["applying"] = True
+                    try:
+                        right_pane.setHidden_(False)
+                        if was_hidden:
+                            split_view.setPosition_ofDividerAtIndex_(total_w, 0)
+                    finally:
+                        layout_state["applying"] = False
+                    lock_webviews_for_gpu_slide(total_w, max(316.0, total_w - target - 1.0))
+                    layout_left_pane()
+                    sidebar_anim.update({
+                        "active": True,
+                        "collapsing": False,
+                        "start_t": time.perf_counter(),
+                        "start_pos": start_pos,
+                        "target_pos": target,
+                    })
+                    sidebar_anim["timer"] = NSTimer.scheduledTimerWithTimeInterval_target_selector_userInfo_repeats_(
+                        1.0 / 60.0, ctrl_obj, "onSidebarAnimTick:", None, True
+                    )
+                else:
+                    right_pane.setHidden_(False)
+                    layout_state["applying"] = True
+                    try:
+                        split_view.adjustSubviews()
+                        split_view.setPosition_ofDividerAtIndex_(target, 0)
+                        split_view.setNeedsDisplay_(True)
+                    finally:
+                        layout_state["applying"] = False
+                    layout_left_pane()
+                    layout_right_pane()
+                    window.makeFirstResponder_(None)
+                    return sync_chaoxing_zoom(broadcast=True)
         except Exception as ex:
             log.warning(f"切换 macOS 右侧助手栏失败: {ex}")
-        return sync_chaoxing_zoom(broadcast=True)
+            stop_sidebar_animation()
+        vp = dict(bridge._viewport_state)
+        vp["sidebar_collapsed"] = bool(layout_state["sidebar_collapsed"])
+        bridge._viewport_state = dict(vp)
+        return vp
 
     def layout_left_pane() -> None:
         b = left_pane.bounds()
@@ -1662,13 +1812,14 @@ def launch_macos_shell(
         lock_label.setFrame_(NSMakeRect(8.0, 4.0, max(120.0, lw - 16.0), 20.0))
         chaoxing_host.setFrame_(NSMakeRect(0.0, 0.0, lw, max(100.0, lh - top_used)))
         lock_shield.setFrame_(NSMakeRect(0.0, 0.0, lw, lh))
-        if chaoxing_state["wv"] is not None:
+        if chaoxing_state["wv"] is not None and not sidebar_anim["webviews_locked"]:
             chaoxing_state["wv"].setFrame_(chaoxing_host.bounds())
-        if not drag_state["window"]:
+        if not drag_state["window"] and not sidebar_anim["active"]:
             sync_chaoxing_zoom(broadcast=True)
 
     def layout_right_pane() -> None:
-        ui_wv.setFrame_(right_pane.bounds())
+        if not sidebar_anim["webviews_locked"]:
+            ui_wv.setFrame_(right_pane.bounds())
 
     def sync_mac_fullscreen_attr(active: bool) -> None:
         val = "on" if active else "off"
@@ -1680,7 +1831,7 @@ def launch_macos_shell(
             pass
 
     def notify_ui_drag() -> None:
-        active = bool(drag_state["split"] or drag_state["window"])
+        active = bool(drag_state["split"] or drag_state["window"] or sidebar_anim["active"])
         try:
             flag = "true" if active else "false"
             ui_wv.evaluateJavaScript_completionHandler_(
@@ -2107,8 +2258,12 @@ def launch_macos_shell(
             layout_left_pane()
             layout_right_pane()
 
+        def onSidebarAnimTick_(self, _timer: Any) -> None:
+            step_sidebar_animation()
+
         def windowWillClose_(self, _notif: Any) -> None:
             try:
+                stop_sidebar_animation()
                 lock_timer.invalidate()
                 theme_timer.invalidate()
             except Exception:
@@ -2134,6 +2289,7 @@ def launch_macos_shell(
             app.terminate_(None)
 
     shell_ctrl = _ShellController.alloc().init()
+    shell_ctrl_ref[0] = shell_ctrl
     build_main_menu(shell_ctrl)
     btn_back.setTarget_(shell_ctrl)
     btn_back.setAction_("onBack:")

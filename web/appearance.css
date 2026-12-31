@@ -227,12 +227,30 @@ body.acrylic-on .tab-content {
   background: transparent;
 }
 
-body.acrylic-on .card {
+body.acrylic-on .card,
+body.acrylic-on .desktop-update-dl-item {
   background: var(--glass-card);
   border: 1px solid var(--glass-border);
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.22), var(--glass-shadow);
   backdrop-filter: blur(46px) saturate(1.7);
   -webkit-backdrop-filter: blur(46px) saturate(1.7);
+}
+
+body.acrylic-on .desktop-update-dl-track {
+  background: var(--glass-well);
+}
+
+body.acrylic-on .settings-footer-row > .btn {
+  background: var(--glass-card);
+  border: 1px solid var(--glass-border);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.22), var(--glass-shadow);
+  backdrop-filter: blur(46px) saturate(1.7);
+  -webkit-backdrop-filter: blur(46px) saturate(1.7);
+}
+
+body.acrylic-on .settings-footer-row > .btn:hover:not(:disabled) {
+  background: var(--glass-well);
+  border-color: rgba(var(--primary-rgb), 0.42);
 }
 
 body.acrylic-on .log-box {
@@ -677,24 +695,33 @@ body.acrylic-on .ai-card-header {
 .header-sidebar-btn {
   display: inline-flex;
   align-items: center;
+  justify-content: center;
   gap: 5px;
-  padding: 4px 10px;
+  width: 92px;
+  height: 28px;
+  padding: 0 10px;
+  box-sizing: border-box;
   border-radius: 999px;
   border: 1px solid var(--border);
   background: var(--btn-bg);
   color: var(--text);
   font: inherit;
-  font-size: 11.5px;
+  font-size: 12px;
   font-weight: 500;
+  line-height: 1;
   white-space: nowrap;
   flex-shrink: 0;
   cursor: pointer;
-  transition: background var(--dur-fast) ease, border-color var(--dur-fast) ease, color var(--dur-fast) ease;
+  transition: background var(--dur-fast) ease, border-color var(--dur-fast) ease, color var(--dur-fast) ease, transform var(--dur-micro) ease;
 }
 
 .header-sidebar-btn:hover {
   background: var(--btn-hover);
   border-color: rgba(var(--primary-rgb), 0.4);
+}
+
+.header-sidebar-btn:active {
+  transform: scale(0.97);
 }
 
 .header-sidebar-btn.hidden {

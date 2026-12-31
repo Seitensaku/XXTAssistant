@@ -19,6 +19,7 @@ import json
 import math
 import os
 import threading
+import time
 import webbrowser
 import winreg
 from pathlib import Path
@@ -943,6 +944,8 @@ def launch_desktop_shell(
     from System.Drawing import (  # type: ignore
         Color,
         Font,
+        FontStyle,
+        GraphicsUnit,
         Icon,
         Pen,
         Point,
@@ -952,10 +955,13 @@ def launch_desktop_shell(
         SolidBrush,
         StringAlignment,
         StringFormat,
+        StringFormatFlags,
     )
     from System.Drawing.Drawing2D import (  # type: ignore
         CompositingMode,
         GraphicsPath,
+        LineCap,
+        LineJoin,
         PixelOffsetMode,
         SmoothingMode,
     )
@@ -1091,16 +1097,39 @@ def launch_desktop_shell(
             # --- Left pane: themed browser toolbar + Chaoxing WebView2 ---
             nav_panel = Panel()
             nav_panel.Dock = DockStyle.Top
-            nav_panel.Height = 40
+            nav_panel.Height = 44
             configure_chrome_paint(nav_panel)
             enable_double_buffer(nav_panel)
+
+            def current_dpi_scale() -> float:
+                hwnd = form.Handle.ToInt64() if form.IsHandleCreated else 0
+                return _get_window_dpi_scale(hwnd)
+
+            def px(logical_px: float, scale: float | None = None) -> int:
+                sc = current_dpi_scale() if scale is None else scale
+                return max(1, int(round(float(logical_px) * sc)))
+
+            def make_chrome_font(logical_px: float, scale: float) -> Any:
+                return Font(
+                    "Microsoft YaHei UI",
+                    Single(round(float(logical_px) * max(1.0, float(scale)), 1)),
+                    FontStyle.Regular,
+                    GraphicsUnit.Pixel,
+                )
 
             def paint_chrome(g: Any) -> None:
                 g.CompositingMode = CompositingMode.SourceCopy
                 g.Clear(Color.Transparent if nav_palette["mica"] else nav_palette["bg_bar"])
                 g.CompositingMode = CompositingMode.SourceOver
 
-            btn_font = Font("Microsoft YaHei UI", 9.0)
+            init_sc = current_dpi_scale()
+            chrome_fonts: dict[str, Any] = {
+                "dpi": init_sc,
+                "btn": make_chrome_font(12.0, init_sc),
+                "url": make_chrome_font(12.5, init_sc),
+                "lock": make_chrome_font(12.0, init_sc),
+            }
+            btn_font = chrome_fonts["btn"]
 
             def build_squircle_path(
                 x: float, y: float, w: float, h: float, radius: float, n: float = 3.0, steps: int = 10
@@ -1148,11 +1177,18 @@ def launch_desktop_shell(
 
             nav_panel.Paint += on_nav_panel_paint
 
-            def make_nav_btn(text: str, x: int, w: int = 68) -> Any:
+            def make_nav_btn(
+                text: str,
+                x: int,
+                w: int = 68,
+                *,
+                pill: bool = False,
+                sidebar_icon: bool = False,
+            ) -> Any:
                 b = Button()
                 b.Text = text
-                b.Font = btn_font
-                b.Location = Point(x, 6)
+                b.Font = chrome_fonts["btn"]
+                b.Location = Point(x, 8)
                 b.Size = Size(w, 28)
                 b.FlatStyle = FlatStyle.Flat
                 b.FlatAppearance.BorderSize = 0
@@ -1180,33 +1216,104 @@ def launch_desktop_shell(
 
                 def on_paint(_s: Any, pe: Any) -> None:
                     g = pe.Graphics
+                    sc = current_dpi_scale()
                     paint_chrome(g)
                     g.SmoothingMode = SmoothingMode.AntiAlias
                     g.PixelOffsetMode = PixelOffsetMode.HighQuality
-                    g.TextRenderingHint = TextRenderingHint.AntiAliasGridFit
                     fill_col = (
                         nav_palette["bg_btn_down"]
                         if btn_state["down"]
                         else (nav_palette["bg_btn_hover"] if btn_state["hover"] else nav_palette["bg_btn"])
                     )
-                    path = build_squircle_path(0.5, 0.5, b.Width - 1.5, b.Height - 1.5, 11.5)
+                    pen_w = max(1.0, round(sc, 1))
+                    inset = pen_w * 0.5
+                    bw = max(4.0, float(b.Width) - pen_w - 0.5)
+                    bh = max(4.0, float(b.Height) - pen_w - 0.5)
+                    radius = (bh * 0.5) if pill else (11.5 * sc)
+                    path = build_squircle_path(
+                        inset,
+                        inset,
+                        bw,
+                        bh,
+                        radius,
+                        n=(2.0 if pill else 3.0),
+                        steps=(12 if pill else 10),
+                    )
+                    border_col = nav_palette["border"]
+                    if pill and btn_state["hover"]:
+                        ac = nav_palette["accent"]
+                        border_col = Color.FromArgb(140, ac.R, ac.G, ac.B)
                     brush = SolidBrush(fill_col)
-                    pen = Pen(nav_palette["border"], Single(1.0))
+                    pen = Pen(border_col, Single(pen_w))
                     txt_brush = SolidBrush(nav_palette["fg"])
-                    sf = StringFormat()
-                    sf.Alignment = StringAlignment.Center
+                    sf = StringFormat(StringFormat.GenericTypographic)
+                    sf.FormatFlags = sf.FormatFlags | StringFormatFlags.NoWrap | StringFormatFlags.MeasureTrailingSpaces
+                    sf.Alignment = StringAlignment.Near
                     sf.LineAlignment = StringAlignment.Center
+                    icon_pen = None
+                    icon_path = None
                     try:
                         g.FillPath(brush, path)
                         g.DrawPath(pen, path)
+
+                        # Use native ClearType subpixel rendering with PixelOffsetMode.Default
+                        # on opaque button fill so CJK text is razor-sharp at every DPI.
+                        g.PixelOffsetMode = PixelOffsetMode.Default
+                        g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit
+                        g.TextContrast = 4
+                        text_sz = g.MeasureString(b.Text, b.Font, PointF(Single(0.0), Single(0.0)), sf)
+                        tw = float(text_sz.Width)
+                        if sidebar_icon:
+                            icon_sz = 13.0 * sc
+                            gap_px = 5.0 * sc
+                            total_w = icon_sz + gap_px + tw
+                            start_x = (float(b.Width) - total_w) * 0.5
+                            iy = (float(b.Height) - icon_sz) * 0.5
+                            unit = icon_sz / 16.0
+                            g.PixelOffsetMode = PixelOffsetMode.HighQuality
+                            icon_pen = Pen(nav_palette["fg"], Single(max(1.15, 1.35 * sc)))
+                            icon_pen.StartCap = LineCap.Round
+                            icon_pen.EndCap = LineCap.Round
+                            icon_pen.LineJoin = LineJoin.Round
+                            icon_path = build_squircle_path(
+                                start_x + 1.5 * unit,
+                                iy + 2.5 * unit,
+                                13.0 * unit,
+                                11.0 * unit,
+                                2.0 * unit,
+                                n=2.0,
+                                steps=6,
+                            )
+                            g.DrawPath(icon_pen, icon_path)
+                            div_x = Single(start_x + 10.2 * unit)
+                            g.DrawLine(
+                                icon_pen,
+                                div_x,
+                                Single(iy + 2.5 * unit),
+                                div_x,
+                                Single(iy + 13.5 * unit),
+                            )
+                            g.PixelOffsetMode = PixelOffsetMode.Default
+                            tx = start_x + icon_sz + gap_px
+                        else:
+                            tx = (float(b.Width) - tw) * 0.5
                         g.DrawString(
                             b.Text,
                             b.Font,
                             txt_brush,
-                            RectangleF(Single(0.0), Single(0.0), Single(b.Width), Single(b.Height)),
+                            RectangleF(
+                                Single(tx),
+                                Single(0.0),
+                                Single(tw + 6.0 * sc),
+                                Single(float(b.Height)),
+                            ),
                             sf,
                         )
                     finally:
+                        if icon_path is not None:
+                            icon_path.Dispose()
+                        if icon_pen is not None:
+                            icon_pen.Dispose()
                         sf.Dispose()
                         txt_brush.Dispose()
                         brush.Dispose()
@@ -1223,11 +1330,11 @@ def launch_desktop_shell(
             btn_back = make_nav_btn("← 后退", 6)
             btn_reload = make_nav_btn("↻ 刷新", 78)
             btn_home = make_nav_btn("⌂ 首页", 150)
-            btn_expand_sidebar = make_nav_btn("展开助手", 620, w=86)
+            btn_expand_sidebar = make_nav_btn("展开助手", 620, w=92, pill=True, sidebar_icon=True)
             btn_expand_sidebar.Visible = False
 
             url_wrap = Panel()
-            url_wrap.Location = Point(224, 6)
+            url_wrap.Location = Point(224, 8)
             url_wrap.Size = Size(480, 28)
             configure_chrome_paint(url_wrap)
             enable_double_buffer(url_wrap)
@@ -1235,14 +1342,22 @@ def launch_desktop_shell(
 
             def on_url_wrap_paint(_s: Any, pe: Any) -> None:
                 g = pe.Graphics
+                sc = current_dpi_scale()
                 paint_chrome(g)
                 g.SmoothingMode = SmoothingMode.AntiAlias
                 g.PixelOffsetMode = PixelOffsetMode.HighQuality
-                path = build_squircle_path(0.5, 0.5, url_wrap.Width - 1.5, url_wrap.Height - 1.5, 11.5)
+                pen_w_val = (1.5 if url_focus["focused"] else 1.0) * max(1.0, round(sc, 1))
+                inset = pen_w_val * 0.5
+                path = build_squircle_path(
+                    inset,
+                    inset,
+                    max(4.0, float(url_wrap.Width) - pen_w_val - 0.5),
+                    max(4.0, float(url_wrap.Height) - pen_w_val - 0.5),
+                    11.5 * sc,
+                )
                 brush = SolidBrush(nav_palette["bg_input"])
                 pen_col = nav_palette["accent"] if url_focus["focused"] else nav_palette["border"]
-                pen_w = Single(1.5 if url_focus["focused"] else 1.0)
-                pen = Pen(pen_col, pen_w)
+                pen = Pen(pen_col, Single(pen_w_val))
                 try:
                     g.FillPath(brush, path)
                     g.DrawPath(pen, path)
@@ -1255,19 +1370,11 @@ def launch_desktop_shell(
             url_wrap.Resize += lambda _s, _e: url_wrap.Invalidate()
 
             url_box = TextBox()
-            url_box.Font = btn_font
+            url_box.Font = chrome_fonts["url"]
             url_box.BorderStyle = getattr(BorderStyle, "None")
             url_box.Location = Point(10, 5)
             url_box.Size = Size(460, 18)
             url_box.Text = CHAOXING_HOME_URL
-
-            def current_dpi_scale() -> float:
-                hwnd = form.Handle.ToInt64() if form.IsHandleCreated else 0
-                return _get_window_dpi_scale(hwnd)
-
-            def px(logical_px: float, scale: float | None = None) -> int:
-                sc = current_dpi_scale() if scale is None else scale
-                return max(1, int(round(float(logical_px) * sc)))
 
             def sync_nav_layout(_s: Any = None, _e: Any = None, force_repaint: bool = False) -> None:
                 try:
@@ -1278,12 +1385,14 @@ def launch_desktop_shell(
                     inner_pad = px(10, sc)
                     right_reserve = pad_r
                     if btn_expand_sidebar.Visible:
-                        exp_w = px(86, sc)
-                        exp_h = url_wrap.Height
-                        exp_x = max(url_wrap.Left + px(90, sc), nav_panel.ClientSize.Width - exp_w - pad_r)
-                        btn_expand_sidebar.Location = Point(exp_x, url_wrap.Top)
+                        exp_w = px(92, sc)
+                        exp_h = px(28, sc)
+                        pad_exp_r = px(12, sc)
+                        exp_x = max(url_wrap.Left + px(90, sc), nav_panel.ClientSize.Width - exp_w - pad_exp_r)
+                        exp_y = max(2, (nav_panel.Height - exp_h) // 2)
+                        btn_expand_sidebar.Location = Point(exp_x, exp_y)
                         btn_expand_sidebar.Size = Size(exp_w, exp_h)
-                        right_reserve = exp_w + pad_r + px(6, sc)
+                        right_reserve = exp_w + pad_exp_r + px(8, sc)
                     w = max(px(80, sc), nav_panel.ClientSize.Width - url_wrap.Left - right_reserve)
                     bw = max(px(40, sc), w - inner_pad * 2)
                     resized = url_wrap.Width != w
@@ -1357,7 +1466,7 @@ def launch_desktop_shell(
                 __import__("System.Drawing", fromlist=["ContentAlignment"]),
                 "ContentAlignment",
             ).MiddleCenter
-            lock_banner.Font = Font("Microsoft YaHei UI", Single(9.0))
+            lock_banner.Font = chrome_fonts["lock"]
             lock_banner.BackColor = Color.FromArgb(224, 240, 255)
             lock_banner.ForeColor = Color.FromArgb(16, 72, 140)
 
@@ -1407,7 +1516,7 @@ def launch_desktop_shell(
             def notify_ui_drag() -> None:
                 # Only pause background animation; retain the page's existing
                 # material/compositor layers throughout either resize gesture.
-                active = bool(splitter_drag["active"] or window_resize["active"])
+                active = bool(splitter_drag["active"] or window_resize["active"] or sidebar_anim["active"])
                 try:
                     if ui_wv is not None and ui_wv.CoreWebView2 is not None:
                         flag = "true" if active else "false"
@@ -1427,6 +1536,7 @@ def launch_desktop_shell(
                     and not splitter.Panel1Collapsed
                     and splitter.SplitterRectangle.Contains(e.Location)
                 ):
+                    stop_sidebar_animation()
                     splitter_drag["active"] = True
                     splitter_drag["hover"] = False
                     splitter_drag["offset"] = int(e.X - splitter.SplitterDistance)
@@ -1483,39 +1593,256 @@ def launch_desktop_shell(
                         pass
                 return vp
 
+            SIDEBAR_ANIM_DURATION_S = 0.22
+            sidebar_anim: dict[str, Any] = {
+                "active": False,
+                "collapsing": False,
+                "webviews_locked": False,
+                "start_t": 0.0,
+                "start_dist": 0,
+                "target_dist": 0,
+                "p1_min": 25,
+                "p2_min": 25,
+                "split_w": 6,
+            }
+            sidebar_anim_timer = WinFormsTimer()
+            sidebar_anim_timer.Interval = 8
+
+            def lock_webviews_for_gpu_slide(total_w: int, p2_fixed_w: int) -> None:
+                """Keep both WebView2 surfaces at fixed size during the slide so DWM composites
+                their existing DirectComposition GPU textures without per-frame HTML/CSS reflow."""
+                try:
+                    total_h = max(1, int(splitter.ClientSize.Height or form.ClientSize.Height or 1))
+                    cx_top = int(nav_panel.Height) + (int(lock_banner.Height) if lock_banner.Visible else 0)
+                    cx_h = max(1, total_h - cx_top)
+                    dock_none = getattr(DockStyle, "None")
+
+                    if chaoxing_wv.Dock != dock_none:
+                        chaoxing_wv.Dock = dock_none
+                    chaoxing_wv.Location = Point(0, cx_top)
+                    chaoxing_wv.Size = Size(max(1, int(total_w)), cx_h)
+
+                    if ui_wv.Dock != dock_none:
+                        ui_wv.Dock = dock_none
+                    ui_wv.Location = Point(0, 0)
+                    ui_wv.Size = Size(max(120, int(p2_fixed_w)), total_h)
+                    sidebar_anim["webviews_locked"] = True
+                except Exception as ex:
+                    log.warning(f"锁定 WebView2 尺寸以启用 GPU 合成滑移失败: {ex}")
+
+            def unlock_webviews_after_gpu_slide() -> None:
+                if not sidebar_anim.get("webviews_locked"):
+                    return
+                sidebar_anim["webviews_locked"] = False
+                try:
+                    if not form.IsDisposed:
+                        if chaoxing_wv.Dock != DockStyle.Fill:
+                            chaoxing_wv.Dock = DockStyle.Fill
+                        if ui_wv.Dock != DockStyle.Fill:
+                            ui_wv.Dock = DockStyle.Fill
+                except Exception:
+                    pass
+
+            def compute_expanded_splitter_metrics(
+                force_auto: bool = False,
+                saved_dist: int = 0,
+            ) -> tuple[int, int, int, int]:
+                total_w = int(splitter.ClientSize.Width or form.ClientSize.Width or 0)
+                sc = current_dpi_scale()
+                split_w = px(6, sc)
+                logical_w = total_w / sc if sc > 0.0 else float(total_w)
+                panes = compute_pane_widths(logical_w, divider_logical_w=6.0)
+                target_p2_px = px(panes["right_w"], sc)
+                p2_min = min(px(panes["min_right_w"], sc), max(120, int(total_w * 0.36)))
+                p1_min = min(px(panes["min_left_w"], sc), max(160, int(total_w - p2_min - split_w - 20)))
+                p2_min = min(p2_min, max(100, int(total_w - p1_min - split_w)))
+                max_dist = max(p1_min, int(total_w - p2_min - split_w))
+                if not force_auto and saved_dist > 0:
+                    target_dist = max(p1_min, min(max_dist, int(saved_dist)))
+                elif not force_auto and layout_state["user_dragged"]:
+                    target_dist = max(p1_min, min(max_dist, int(splitter.SplitterDistance)))
+                else:
+                    target_dist = max(p1_min, min(max_dist, int(total_w - target_p2_px - split_w)))
+                return target_dist, p1_min, p2_min, split_w
+
+            def stop_sidebar_animation() -> None:
+                was_active = bool(sidebar_anim["active"])
+                sidebar_anim["active"] = False
+                try:
+                    sidebar_anim_timer.Stop()
+                except Exception:
+                    pass
+                unlock_webviews_after_gpu_slide()
+                if was_active:
+                    notify_ui_drag()
+
+            def on_sidebar_anim_tick(_s: Any = None, _e: Any = None) -> None:
+                if form.IsDisposed or not sidebar_anim["active"]:
+                    stop_sidebar_animation()
+                    return
+                try:
+                    elapsed = max(0.0, time.perf_counter() - float(sidebar_anim["start_t"]))
+                    progress = min(1.0, elapsed / SIDEBAR_ANIM_DURATION_S)
+                    # Cubic ease-out (Windows 11 Fluent decelerate curve)
+                    eased = 1.0 - (1.0 - progress) ** 3
+                    total_w = int(splitter.ClientSize.Width or form.ClientSize.Width or 0)
+                    split_w = int(sidebar_anim["split_w"])
+                    max_safe = max(1, total_w - split_w - 1)
+                    s_dist = int(sidebar_anim["start_dist"])
+                    t_dist = int(sidebar_anim["target_dist"])
+                    cur_dist = int(round(s_dist + (t_dist - s_dist) * eased))
+                    cur_dist = max(1, min(max_safe, cur_dist))
+
+                    if progress < 1.0:
+                        if splitter.SplitterDistance != cur_dist:
+                            splitter.SplitterDistance = cur_dist
+                        sync_nav_layout()
+                        return
+
+                    # Animation finished: commit final state and restore Dock=Fill
+                    collapsing = bool(sidebar_anim["collapsing"])
+                    p1_min = int(sidebar_anim["p1_min"])
+                    p2_min = int(sidebar_anim["p2_min"])
+                    sidebar_anim["active"] = False
+                    try:
+                        sidebar_anim_timer.Stop()
+                    except Exception:
+                        pass
+
+                    if collapsing:
+                        splitter.Panel2Collapsed = True
+                        unlock_webviews_after_gpu_slide()
+                        btn_expand_sidebar.Visible = True
+                        sync_nav_layout(force_repaint=True)
+                    else:
+                        final_dist = max(p1_min, min(max_safe, t_dist))
+                        splitter.Panel1MinSize = 0
+                        splitter.Panel2MinSize = 0
+                        splitter.SplitterDistance = final_dist
+                        splitter.Panel1MinSize = p1_min
+                        splitter.Panel2MinSize = p2_min
+                        unlock_webviews_after_gpu_slide()
+                        sync_nav_layout(force_repaint=True)
+                    notify_ui_drag()
+                    sync_chaoxing_zoom(broadcast=True)
+                except Exception as ex:
+                    log.warning(f"右侧助手栏过渡动画帧失败: {ex}")
+                    stop_sidebar_animation()
+
+            sidebar_anim_timer.Tick += on_sidebar_anim_tick
+
             def set_sidebar_collapsed(collapsed: bool) -> dict[str, Any]:
                 want = bool(collapsed)
                 if form.IsDisposed or splitter.Panel1Collapsed:
                     return sync_chaoxing_zoom(broadcast=True)
                 try:
-                    if want == layout_state["sidebar_collapsed"]:
+                    if want == layout_state["sidebar_collapsed"] and not sidebar_anim["active"]:
                         return sync_chaoxing_zoom(broadcast=False)
-                    if want:
-                        if splitter.SplitterDistance > 0:
-                            layout_state["saved_sidebar_dist"] = int(splitter.SplitterDistance)
-                        layout_state["sidebar_collapsed"] = True
-                        splitter.Panel2Collapsed = True
-                        btn_expand_sidebar.Visible = True
+                    total_w = int(splitter.ClientSize.Width or form.ClientSize.Width or 0)
+                    sc = current_dpi_scale()
+                    split_w = px(6, sc)
+                    if total_w < 300:
+                        stop_sidebar_animation()
+                        layout_state["sidebar_collapsed"] = want
+                        splitter.Panel2Collapsed = want
+                        btn_expand_sidebar.Visible = want
                         sync_nav_layout(force_repaint=True)
+                        return sync_chaoxing_zoom(broadcast=True)
+
+                    max_safe = max(1, total_w - split_w - 1)
+                    if want:
+                        if not layout_state["sidebar_collapsed"] and not sidebar_anim["active"] and splitter.SplitterDistance > 0:
+                            layout_state["saved_sidebar_dist"] = int(splitter.SplitterDistance)
+                        cur_dist = int(splitter.SplitterDistance) if not splitter.Panel2Collapsed else max_safe
+                        p2_fixed_w = max(
+                            px(316, sc),
+                            int(ui_wv.Width if sidebar_anim["webviews_locked"] else (total_w - cur_dist - split_w)),
+                        )
+                        lock_webviews_for_gpu_slide(total_w, p2_fixed_w)
+                        layout_state["sidebar_collapsed"] = True
+                        splitter.Panel1MinSize = 0
+                        splitter.Panel2MinSize = 0
+                        sidebar_anim.update({
+                            "active": True,
+                            "collapsing": True,
+                            "start_t": time.perf_counter(),
+                            "start_dist": max(1, min(max_safe, cur_dist)),
+                            "target_dist": max_safe,
+                            "p1_min": 25,
+                            "p2_min": 25,
+                            "split_w": split_w,
+                        })
+                        notify_ui_drag()
+                        sidebar_anim_timer.Start()
                     else:
-                        layout_state["sidebar_collapsed"] = False
-                        btn_expand_sidebar.Visible = False
-                        splitter.Panel2Collapsed = False
                         saved_d = int(layout_state.get("saved_sidebar_dist") or 0)
-                        apply_adaptive_splitter_layout(
+                        target_dist, p1_min, p2_min, split_w = compute_expanded_splitter_metrics(
                             force_auto=(saved_d <= 0 or not layout_state["user_dragged"]),
                             saved_dist=saved_d,
                         )
+                        max_safe = max(1, total_w - split_w - 1)
+                        clamped_target = max(p1_min, min(max_safe, target_dist))
+                        p2_fixed_w = max(p2_min, total_w - clamped_target - split_w)
+                        layout_state["sidebar_collapsed"] = False
+                        btn_expand_sidebar.Visible = False
+                        splitter.Panel1MinSize = 0
+                        splitter.Panel2MinSize = 0
+                        if splitter.Panel2Collapsed:
+                            splitter.Panel2Collapsed = False
+                            lock_webviews_for_gpu_slide(total_w, p2_fixed_w)
+                            splitter.SplitterDistance = max_safe
+                            start_dist = max_safe
+                        else:
+                            lock_webviews_for_gpu_slide(total_w, p2_fixed_w)
+                            start_dist = max(1, min(max_safe, int(splitter.SplitterDistance)))
                         sync_nav_layout(force_repaint=True)
+                        sidebar_anim.update({
+                            "active": True,
+                            "collapsing": False,
+                            "start_t": time.perf_counter(),
+                            "start_dist": start_dist,
+                            "target_dist": clamped_target,
+                            "p1_min": p1_min,
+                            "p2_min": p2_min,
+                            "split_w": split_w,
+                        })
+                        notify_ui_drag()
+                        sidebar_anim_timer.Start()
                 except Exception as ex:
                     log.warning(f"切换 Windows 右侧助手栏失败: {ex}")
-                return sync_chaoxing_zoom(broadcast=True)
+                    stop_sidebar_animation()
+                # Return updated sidebar_collapsed immediately so HTTP API responds without waiting 220ms;
+                # final zoom & width will broadcast when the slide animation completes.
+                vp = dict(bridge._viewport_state)
+                vp["sidebar_collapsed"] = bool(layout_state["sidebar_collapsed"])
+                bridge._viewport_state = dict(vp)
+                return vp
 
             def apply_dpi_chrome_layout() -> float:
-                """Scale left browser toolbar, buttons, URL bar, lock banner & form min size to the active monitor DPI."""
+                """Scale left browser toolbar, buttons, URL bar, lock banner, fonts & form min size to the active monitor DPI."""
                 sc = current_dpi_scale()
                 try:
-                    nav_h = px(40, sc)
+                    if abs(sc - float(chrome_fonts.get("dpi") or 0.0)) > 0.01:
+                        old_fonts = [chrome_fonts.get("btn"), chrome_fonts.get("url"), chrome_fonts.get("lock")]
+                        new_btn_font = make_chrome_font(12.0, sc)
+                        new_url_font = make_chrome_font(12.5, sc)
+                        new_lock_font = make_chrome_font(12.0, sc)
+                        chrome_fonts["dpi"] = sc
+                        chrome_fonts["btn"] = new_btn_font
+                        chrome_fonts["url"] = new_url_font
+                        chrome_fonts["lock"] = new_lock_font
+                        for b_ctrl in (btn_back, btn_reload, btn_home, btn_expand_sidebar):
+                            b_ctrl.Font = new_btn_font
+                        url_box.Font = new_url_font
+                        lock_banner.Font = new_lock_font
+                        for old_f in old_fonts:
+                            if old_f is not None:
+                                try:
+                                    old_f.Dispose()
+                                except Exception:
+                                    pass
+
+                    nav_h = px(44, sc)
                     btn_w = px(68, sc)
                     btn_h = px(28, sc)
                     btn_y = max(2, (nav_h - btn_h) // 2)
@@ -1552,7 +1879,7 @@ def launch_desktop_shell(
 
             def apply_adaptive_splitter_layout(force_auto: bool = False, saved_dist: int = 0) -> None:
                 """Auto-size right HTML control panel to a comfortable logical CSS width across any DPI/laptop screen."""
-                if form.IsDisposed or splitter.Panel1Collapsed or layout_state["applying"]:
+                if form.IsDisposed or splitter.Panel1Collapsed or layout_state["applying"] or sidebar_anim["active"]:
                     return
                 if layout_state["sidebar_collapsed"] or splitter.Panel2Collapsed:
                     sync_nav_layout()
@@ -1567,22 +1894,10 @@ def launch_desktop_shell(
                 try:
                     sc = current_dpi_scale()
                     layout_state["last_dpi"] = sc
-                    split_w = px(6, sc)
-                    logical_w = total_w / sc
-
-                    panes = compute_pane_widths(logical_w, divider_logical_w=6.0)
-                    target_p2_px = px(panes["right_w"], sc)
-                    p2_min = min(px(panes["min_right_w"], sc), max(120, int(total_w * 0.36)))
-                    p1_min = min(px(panes["min_left_w"], sc), max(160, int(total_w - p2_min - split_w - 20)))
-                    p2_min = min(p2_min, max(100, int(total_w - p1_min - split_w)))
-                    max_dist = max(p1_min, int(total_w - p2_min - split_w))
-
-                    if not force_auto and saved_dist > 0:
-                        target_dist = max(p1_min, min(max_dist, int(saved_dist)))
-                    elif not force_auto and layout_state["user_dragged"]:
-                        target_dist = max(p1_min, min(max_dist, int(splitter.SplitterDistance)))
-                    else:
-                        target_dist = max(p1_min, min(max_dist, int(total_w - target_p2_px - split_w)))
+                    target_dist, p1_min, p2_min, split_w = compute_expanded_splitter_metrics(
+                        force_auto=force_auto,
+                        saved_dist=saved_dist,
+                    )
 
                     # Reset min sizes first so WinForms SplitContainer never throws InvalidOperationException on DPI/width changes
                     splitter.Panel1MinSize = 25
@@ -1652,6 +1967,7 @@ def launch_desktop_shell(
             splitter.MouseLeave += on_splitter_mouse_leave
 
             def on_window_resize_begin(_s: Any, _e: Any) -> None:
+                stop_sidebar_animation()
                 window_resize["active"] = True
                 notify_ui_drag()
 
@@ -1670,7 +1986,7 @@ def launch_desktop_shell(
             def on_form_size_changed(_s: Any, _e: Any) -> None:
                 if form.IsDisposed or form.WindowState == FormWindowState.Minimized:
                     return
-                if splitter.Panel1Collapsed or splitter_drag["active"] or window_resize["active"]:
+                if splitter.Panel1Collapsed or splitter_drag["active"] or window_resize["active"] or sidebar_anim["active"]:
                     return
                 cur_sc = current_dpi_scale()
                 if abs(cur_sc - layout_state["last_dpi"]) > 0.01:
@@ -1683,6 +1999,7 @@ def launch_desktop_shell(
             def on_dpi_changed(_s: Any, _e: Any) -> None:
                 if form.IsDisposed:
                     return
+                stop_sidebar_animation()
                 layout_state["user_dragged"] = False
                 apply_dpi_chrome_layout()
                 if not splitter.Panel1Collapsed:
@@ -1745,22 +2062,22 @@ def launch_desktop_shell(
                 ar, ag, ab = _hex_to_rgb(str(info.get("primary") or ("#60cdff" if is_dark else "#005fb8")))
                 accent_col = Color.FromArgb(255, ar, ag, ab)
 
-                # Windows 11 Fluent Design 官方中性色板
+                # Windows 11 Fluent Design 官方中性色板（按钮使用不透明底色，确保 ClearType 亚像素文字在 Mica 上零边缘伪影）
                 if is_dark:
                     bg_main = Color.FromArgb(255, 32, 32, 32)       # #202020 Win11 SolidBackgroundFillColorBase
                     bg_bar = Color.FromArgb(255, 32, 32, 32)        # #202020
-                    bg_btn = Color.FromArgb(225, 48, 48, 48) if effective_mica else Color.FromArgb(255, 43, 43, 43)
-                    bg_btn_hover = Color.FromArgb(240, 60, 60, 60) if effective_mica else Color.FromArgb(255, 56, 56, 56)
-                    bg_btn_down = Color.FromArgb(245, 70, 70, 70) if effective_mica else Color.FromArgb(255, 62, 62, 62)
+                    bg_btn = Color.FromArgb(255, 45, 45, 45)
+                    bg_btn_hover = Color.FromArgb(255, 58, 58, 58)
+                    bg_btn_down = Color.FromArgb(255, 68, 68, 68)
                     bg_input = Color.FromArgb(255, 43, 43, 43)      # #2b2b2b (与 url_box 完全一致的不透明底色)
                     border_col = Color.FromArgb(255, 68, 68, 68)    # #444444
                     fg_text = Color.FromArgb(255, 245, 245, 245)    # #f5f5f5
                 else:
                     bg_main = Color.FromArgb(255, 243, 243, 243)    # #f3f3f3 Win11 SolidBackgroundFillColorBase
                     bg_bar = Color.FromArgb(255, 243, 243, 243)     # #f3f3f3
-                    bg_btn = Color.FromArgb(235, 255, 255, 255) if effective_mica else Color.FromArgb(255, 255, 255, 255)
-                    bg_btn_hover = Color.FromArgb(245, 246, 246, 246) if effective_mica else Color.FromArgb(255, 232, 232, 232)
-                    bg_btn_down = Color.FromArgb(255, 230, 230, 230) if effective_mica else Color.FromArgb(255, 214, 214, 214)
+                    bg_btn = Color.FromArgb(255, 255, 255, 255)
+                    bg_btn_hover = Color.FromArgb(255, 240, 240, 240)
+                    bg_btn_down = Color.FromArgb(255, 226, 226, 226)
                     bg_input = Color.FromArgb(255, 255, 255, 255)   # #ffffff (与 url_box 完全一致的不透明底色)
                     border_col = Color.FromArgb(255, 214, 214, 214) # #d6d6d6
                     fg_text = Color.FromArgb(255, 26, 26, 26)       # #1a1a1a
@@ -1823,7 +2140,7 @@ def launch_desktop_shell(
             apply_native_theme(initial_theme, broadcast=False)
 
             def sync_windows_theme_if_changed() -> None:
-                if form.IsDisposed or splitter_drag["active"] or window_resize["active"]:
+                if form.IsDisposed or splitter_drag["active"] or window_resize["active"] or sidebar_anim["active"]:
                     return
                 new_info = read_windows_theme_info()
                 new_sig = json.dumps(new_info, sort_keys=True)
@@ -2103,11 +2420,13 @@ def launch_desktop_shell(
                     if form.IsDisposed:
                         return
                     if want:
+                        stop_sidebar_animation()
                         if not splitter.Panel1Collapsed and splitter.SplitterDistance > 0:
                             onboarding_ui_state["saved_distance"] = int(splitter.SplitterDistance)
                         onboarding_ui_state["fullscreen"] = True
                         splitter.Panel1Collapsed = True
                     else:
+                        stop_sidebar_animation()
                         onboarding_ui_state["fullscreen"] = False
                         layout_state["sidebar_collapsed"] = False
                         btn_expand_sidebar.Visible = False
@@ -2244,6 +2563,11 @@ def launch_desktop_shell(
             browser_lock_timer.Start()
 
             def on_closing(_s: Any, _e: Any) -> None:
+                try:
+                    stop_sidebar_animation()
+                    sidebar_anim_timer.Dispose()
+                except Exception:
+                    pass
                 try:
                     browser_lock_timer.Stop()
                     browser_lock_timer.Dispose()

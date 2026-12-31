@@ -45,6 +45,7 @@ from .cli_manager import (
     check_cli_status,
     cli_auth_manager,
     cli_installer,
+    get_installed_cli_versions,
     get_local_cli_auth_hint,
     get_portable_cli_path,
     invoke_cli_prompt,
@@ -518,6 +519,22 @@ class NeoAppServer:
                             "portable_clis": portable,
                             "sign_history": load_sign_history(),
                             "wallpaper_current": wallpaper_current_summary(),
+                        }
+                    )
+                    return
+
+                if path == "/api/app/about":
+                    cfg = load_config()
+                    plugins = (
+                        get_installed_cli_versions(cfg)
+                        if sys.platform in ("win32", "darwin")
+                        else []
+                    )
+                    self._send_json(
+                        {
+                            "ok": True,
+                            "app_version": get_local_app_version(),
+                            "plugins": plugins,
                         }
                     )
                     return

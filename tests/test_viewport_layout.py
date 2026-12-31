@@ -203,6 +203,79 @@ class ViewportApiTests(unittest.TestCase):
         self.assertIn(".card:not(.ai-card)", narrow_block)
         self.assertIn(".card.ai-card", narrow_block)
 
+    def test_sidebar_toggle_buttons_have_unified_dimensions_crisp_font_and_animation(self):
+        root = Path(__file__).resolve().parent.parent
+        appearance_css = (root / "web" / "appearance.css").read_text(encoding="utf-8")
+        macos_css = (root / "web" / "macos.css").read_text(encoding="utf-8")
+        win_shell = (root / "desktop" / "webview2_shell.py").read_text(encoding="utf-8")
+        mac_shell = (root / "desktop" / "macos_shell.py").read_text(encoding="utf-8")
+
+        for css_text in (appearance_css, macos_css):
+            self.assertIn("width: 92px;", css_text)
+            self.assertIn("height: 28px;", css_text)
+
+        self.assertIn("btn_expand_sidebar = make_nav_btn(\"展开助手\", 620, w=92, pill=True, sidebar_icon=True)", win_shell)
+        self.assertIn("exp_w = px(92, sc)", win_shell)
+        self.assertIn("exp_h = px(28, sc)", win_shell)
+        self.assertIn("TextRenderingHint.ClearTypeGridFit", win_shell)
+        self.assertIn("GraphicsUnit.Pixel", win_shell)
+        self.assertIn("SIDEBAR_ANIM_DURATION_S", win_shell)
+        self.assertIn("on_sidebar_anim_tick", win_shell)
+
+        self.assertIn("EXPAND_BTN_W = 92.0", mac_shell)
+        self.assertIn("SIDEBAR_ANIM_DURATION_S", mac_shell)
+        self.assertIn("onSidebarAnimTick_", mac_shell)
+
+    def test_share_app_button_desktop_clipboard_and_android_native_share(self):
+        root = Path(__file__).resolve().parent.parent
+        html = (root / "web" / "index.html").read_text(encoding="utf-8")
+        js = (root / "web" / "app.js").read_text(encoding="utf-8")
+        slots = (
+            root / "mobile" / "android" / "app" / "src" / "main" / "java"
+            / "com" / "xxtcracked" / "neo" / "ui" / "components" / "WorkspaceWebViewSlots.kt"
+        ).read_text(encoding="utf-8")
+        injector = (
+            root / "mobile" / "android" / "app" / "src" / "main" / "java"
+            / "com" / "xxtcracked" / "neo" / "ui" / "theme" / "Material3WebInjector.kt"
+        ).read_text(encoding="utf-8")
+
+        self.assertIn(">重看教程<", html)
+        self.assertIn('id="btnShareApp"', html)
+        self.assertIn('id="btnAboutApp"', html)
+        self.assertIn("分享XXT助手", html)
+        self.assertIn("关于XXT助手", html)
+        self.assertIn('class="settings-footer-divider desktop-only"', html)
+        self.assertIn('id="modalAboutApp"', html)
+        self.assertIn("https://github.com/Seitensaku/XXTAssistant/issues", html)
+        self.assertIn("https://xxt.reistone.top/", js)
+        self.assertIn("window.__neoOpenAboutModal", js)
+        self.assertIn('addJavascriptInterface', slots)
+        self.assertIn('"AndroidShareBridge"', slots)
+        self.assertIn("Intent.ACTION_SEND", slots)
+        self.assertIn("Intent.createChooser", slots)
+        self.assertIn("fun openExternalUrl", slots)
+        self.assertIn("fun getAppVersion", slots)
+        self.assertIn("__neo_android_share_app_btn", injector)
+        self.assertIn("__neo_android_about_app_btn", injector)
+        self.assertIn("neo-settings-footer-divider", injector)
+        self.assertIn("window.AndroidShareBridge", injector)
+        self.assertIn("https://xxt.reistone.top/", injector)
+
+    def test_about_endpoint_returns_version_and_plugins(self):
+        bridge = DummyDesktopBridge()
+        controller = PipelineController(bridge)
+        server = NeoAppServer(controller)
+        server.start()
+        try:
+            with patch("core.server.get_installed_cli_versions", return_value=[{"id": "agy", "name": "Antigravity (agy)", "version": "v1.2.3"}]):
+                status, res = self._req(server.port, "/api/app/about")
+            self.assertEqual(status, 200)
+            self.assertTrue(res["ok"])
+            self.assertTrue(res["app_version"])
+            self.assertEqual(res["plugins"][0]["version"], "v1.2.3")
+        finally:
+            server.stop()
+
 
 if __name__ == "__main__":
     unittest.main()

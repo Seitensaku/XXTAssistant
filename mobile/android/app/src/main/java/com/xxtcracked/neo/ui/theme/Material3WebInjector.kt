@@ -319,6 +319,40 @@ object Material3WebInjector {
               line-height: 1.18 !important;
               padding: 5px 8px !important;
             }
+            #btnShareApp,
+            #btnAboutApp,
+            .settings-footer-divider,
+            .settings-footer-row-secondary {
+              display: none !important;
+            }
+            .neo-settings-footer-divider {
+              height: 1px !important;
+              width: 100% !important;
+              background: ${colorScheme.outlineVariant.hex()} !important;
+              opacity: 0.55 !important;
+              margin: 12px 0 10px !important;
+            }
+            .neo-settings-footer-share {
+              display: flex !important;
+              align-items: stretch !important;
+              justify-content: stretch !important;
+              gap: 10px !important;
+              width: 100% !important;
+              margin-top: 0 !important;
+            }
+            #__neo_android_share_app_btn,
+            #__neo_android_about_app_btn {
+              flex: 1 1 0 !important;
+              width: 50% !important;
+              min-width: 0 !important;
+              min-height: 44px !important;
+              display: inline-flex !important;
+              align-items: center !important;
+              justify-content: center !important;
+              text-align: center !important;
+              font-size: calc(14.5px * var(--m3-fs, 1)) !important;
+              padding: 0 10px !important;
+            }
             button.btn:disabled {
               opacity: 0.52 !important;
               filter: grayscale(0.4) !important;
@@ -855,6 +889,17 @@ object Material3WebInjector {
               border-radius: 28px !important;
               border: none !important;
               background: ${colorScheme.surfaceContainerHigh.hex()} !important;
+            }
+            #modalAboutApp.modal {
+              padding: 14px !important;
+            }
+            #modalAboutApp .about-modal-card {
+              width: 100% !important;
+              max-width: none !important;
+            }
+            #modalAboutApp .about-link-item {
+              min-height: 44px !important;
+              border-radius: 16px !important;
             }
             .fluent-flyout {
               border-radius: 20px !important;
@@ -1420,6 +1465,46 @@ object Material3WebInjector {
                   footerRow.appendChild(dbgBtn);
                 }
 
+                // Android-only: divider + two equal buttons below the 4 footer buttons ([分享XXT助手] | [关于XXT助手])
+                if (footerRow && footerRow.parentNode && !document.getElementById('__neo_android_share_app_btn')) {
+                  var dividerEl = document.createElement('div');
+                  dividerEl.className = 'neo-settings-footer-divider';
+                  dividerEl.setAttribute('aria-hidden', 'true');
+
+                  var shareRow = document.createElement('div');
+                  shareRow.className = 'neo-settings-footer-share';
+
+                  var shareBtn = document.createElement('button');
+                  shareBtn.type = 'button';
+                  shareBtn.id = '__neo_android_share_app_btn';
+                  shareBtn.className = 'btn btn-xs';
+                  shareBtn.textContent = '分享XXT助手';
+                  shareBtn.addEventListener('click', function() {
+                    var shareUrl = 'https://xxt.reistone.top/';
+                    if (window.AndroidShareBridge && window.AndroidShareBridge.shareText) {
+                      window.AndroidShareBridge.shareText(shareUrl, '分享XXT助手');
+                    } else if (navigator.share) {
+                      navigator.share({ title: 'XXT助手', text: shareUrl, url: shareUrl }).catch(function() {});
+                    }
+                  });
+
+                  var aboutBtn = document.createElement('button');
+                  aboutBtn.type = 'button';
+                  aboutBtn.id = '__neo_android_about_app_btn';
+                  aboutBtn.className = 'btn btn-xs';
+                  aboutBtn.textContent = '关于XXT助手';
+                  aboutBtn.addEventListener('click', function() {
+                    if (window.__neoOpenAboutModal) {
+                      window.__neoOpenAboutModal();
+                    }
+                  });
+
+                  shareRow.appendChild(shareBtn);
+                  shareRow.appendChild(aboutBtn);
+                  footerRow.parentNode.insertBefore(dividerEl, footerRow.nextSibling);
+                  footerRow.parentNode.insertBefore(shareRow, dividerEl.nextSibling);
+                }
+
                 // Android-only: lightweight confirm overlay for deleting a download record
                 var androidDlConfirmCloseTimer = null;
                 function isAndroidDlConfirmMotionReduced() {
@@ -1539,15 +1624,17 @@ object Material3WebInjector {
                     list.forEach(function(rec) {
                       if (rec && typeof rec === 'object') validItems.push(rec);
                     });
-                    var settingsFooter = document.querySelector('#tab-settings .settings-footer-row');
-                    if (!settingsFooter || !settingsFooter.parentNode) return;
+                    var anchorFooter =
+                      document.querySelector('#tab-settings .neo-settings-footer-share') ||
+                      document.querySelector('#tab-settings .settings-footer-row');
+                    if (!anchorFooter || !anchorFooter.parentNode) return;
                     var box = document.getElementById('androidUpdateDownloadsBox');
                     if (!box) {
                       box = document.createElement('div');
                       box.id = 'androidUpdateDownloadsBox';
                     }
-                    if (settingsFooter.nextSibling !== box) {
-                      settingsFooter.parentNode.insertBefore(box, settingsFooter.nextSibling);
+                    if (anchorFooter.nextSibling !== box) {
+                      anchorFooter.parentNode.insertBefore(box, anchorFooter.nextSibling);
                     }
                     while (box.firstChild) {
                       box.removeChild(box.firstChild);

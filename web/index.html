@@ -545,8 +545,13 @@
           </button>
         </div>
 
+        <div class="settings-footer-divider desktop-only" aria-hidden="true"></div>
         <div class="settings-footer-row">
-          <button type="button" id="btnReplayOnboarding" class="btn btn-xs">重新查看使用教程</button>
+          <button type="button" id="btnReplayOnboarding" class="btn btn-xs">重看教程</button>
+        </div>
+        <div class="settings-footer-row settings-footer-row-secondary desktop-only">
+          <button type="button" id="btnShareApp" class="btn btn-xs">分享XXT助手</button>
+          <button type="button" id="btnAboutApp" class="btn btn-xs">关于XXT助手</button>
         </div>
         <div class="settings-cmd-note">
           安全说明：使用 Antigravity (Gemini)、Claude Code 或 Codex 等本地 AI 命令行工具检测状态、刷新模型或答题时，屏幕上偶尔会弹出黑色命令行（CMD）窗口并在几秒内自动关闭。这是本地 AI 工具在后台临时启动推理服务或加载插件的正常现象，并非异常程序或安全风险，请放心使用。
@@ -1380,6 +1385,57 @@
         <div class="update-modal-actions">
           <button type="button" id="btnDesktopDlDeleteCancel" class="btn flex-1">取消</button>
           <button type="button" id="btnDesktopDlDeleteConfirm" class="btn btn-danger flex-1">确认删除</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ==================== 弹窗：关于 XXT助手 ==================== -->
+  <div id="modalAboutApp" class="modal hidden">
+    <div class="modal-card about-modal-card">
+      <div class="modal-header">
+        <span>关于 XXT助手</span>
+        <button type="button" id="btnAboutAppClose" class="btn btn-xs">关闭</button>
+      </div>
+      <div class="modal-body about-modal-body">
+        <div class="about-hero">
+          <img class="about-hero-logo" src="/logo.png" alt="XXT助手" />
+          <div class="about-hero-meta">
+            <div class="about-hero-name">XXT助手</div>
+            <div class="about-hero-ver" id="aboutAppVersion">当前版本：检测中...</div>
+          </div>
+        </div>
+
+        <div id="aboutPluginsSection" class="about-section hidden">
+          <div class="about-section-title">已安装的插件</div>
+          <div id="aboutPluginsList" class="about-plugin-list"></div>
+        </div>
+
+        <div class="about-section">
+          <div class="about-section-title">官方与开源</div>
+          <div class="about-links-list">
+            <button type="button" class="about-link-item" data-external-url="https://xxt.reistone.top/">
+              <svg class="about-link-icon" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <circle cx="12" cy="12" r="9.5"></circle>
+                <path d="M2.8 12h18.4"></path>
+                <path d="M12 2.5a14.5 14.5 0 0 1 0 19"></path>
+                <path d="M12 2.5a14.5 14.5 0 0 0 0 19"></path>
+              </svg>
+              <span class="about-link-label">XXT助手官网</span>
+            </button>
+            <button type="button" class="about-link-item" data-external-url="https://github.com/Seitensaku/XXTAssistant">
+              <svg class="about-link-icon" viewBox="0 0 24 24" width="16" height="16" fill="currentColor" aria-hidden="true">
+                <path d="M12 .5C5.65.5.5 5.65.5 12c0 5.08 3.29 9.39 7.86 10.91.58.11.79-.25.79-.56 0-.28-.01-1.02-.02-2-3.2.7-3.88-1.54-3.88-1.54-.52-1.33-1.28-1.69-1.28-1.69-1.05-.72.08-.7.08-.7 1.16.08 1.77 1.19 1.77 1.19 1.03 1.77 2.7 1.26 3.36.96.1-.75.4-1.26.73-1.55-2.55-.29-5.24-1.28-5.24-5.69 0-1.26.45-2.29 1.19-3.09-.12-.29-.52-1.46.11-3.05 0 0 .97-.31 3.18 1.18a11.05 11.05 0 0 1 5.8 0c2.2-1.49 3.17-1.18 3.17-1.18.63 1.59.23 2.76.11 3.05.74.8 1.19 1.83 1.19 3.09 0 4.42-2.69 5.4-5.26 5.68.42.36.79 1.06.79 2.14 0 1.55-.01 2.8-.01 3.18 0 .31.21.68.8.56A11.51 11.51 0 0 0 23.5 12C23.5 5.65 18.35.5 12 .5z"></path>
+              </svg>
+              <span class="about-link-label">GitHub</span>
+            </button>
+          </div>
+        </div>
+
+        <div class="about-feedback-tip">
+          想让 XXT助手 变得更好？诚邀您在
+          <button type="button" class="about-inline-link" data-external-url="https://github.com/Seitensaku/XXTAssistant/issues">Issues</button>
+          中为我们建言献策
         </div>
       </div>
     </div>

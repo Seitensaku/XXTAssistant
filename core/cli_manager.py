@@ -1702,6 +1702,61 @@ class AgyBackgroundDaemon:
                     return str(res.get("response") or "")
 
 
+def get_installed_cli_versions(config: dict[str, Any], timeout_sec: float = 2.5) -> list[dict[str, str]]:
+    """Return installed desktop CLI tools and their detected version strings (omitting uninstalled tools)."""
+    results: list[dict[str, str]] = []
+    ver_re = re.compile(r"(?:^|[^0-9])(v?\d+\.\d+(?:\.\d+)*(?:[-+._][0-9A-Za-z.-]+)?)")
+    for target in ("agy", "claude", "codex"):
+        disp = CLI_DISPLAY_NAMES.get(target, target)
+        cfg_key = f"{target}_path"
+        source_pref = (config.get(f"{target}_source") or "auto").strip().lower()
+        try:
+            bin_path = resolve_cli_binary(
+                config.get(cfg_key, target),
+                disp,
+                source=source_pref,
+                target_hint=target,
+            )
+        except FileNotFoundError:
+            continue
+        except Exception:
+            continue
+
+        version_text = ""
+        try:
+            res = subprocess.run(
+                [bin_path, "--version"],
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=timeout_sec,
+                **hidden_subprocess_kwargs(),
+            )
+            raw = f"{res.stdout or ''}\n{res.stderr or ''}".strip()
+            for line in raw.splitlines():
+                line_s = line.strip()
+                if not line_s:
+                    continue
+                m = ver_re.search(line_s)
+                if m:
+                    v = m.group(1).strip()
+                    version_text = v if v.lower().startswith("v") else f"v{v}"
+                    break
+        except Exception:
+            pass
+
+        results.append(
+            {
+                "id": target,
+                "name": disp,
+                "version": version_text or "已安装",
+            }
+        )
+    return results
+
+
 cli_installer = CLIInstallManager()
 cli_auth_manager = CLIAuthSessionManager()
 agy_daemon = AgyBackgroundDaemon()

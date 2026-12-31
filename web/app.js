@@ -6149,6 +6149,191 @@ function bindOnboardingEvents() {
   });
 
   $("btnReplayOnboarding")?.addEventListener("click", () => openOnboarding());
+
+  const SHARE_APP_URL = "https://xxt.reistone.top/";
+
+  function openExternalOfficialUrl(url) {
+    const targetUrl = String(url || "").trim();
+    if (!targetUrl) return;
+    try {
+      if (window.AndroidShareBridge && typeof window.AndroidShareBridge.openExternalUrl === "function") {
+        window.AndroidShareBridge.openExternalUrl(targetUrl);
+        return;
+      }
+    } catch (_) {}
+    try {
+      window.open(targetUrl, "_blank", "noopener,noreferrer");
+    } catch (_) {}
+  }
+
+  function formatVersionLabel(ver) {
+    const s = String(ver || "").trim();
+    if (!s) return "";
+    if (s === "已安装") return s;
+    return /^[vV]/.test(s) ? s : `v${s}`;
+  }
+
+  function renderAboutPlugins(plugins) {
+    const section = $("aboutPluginsSection");
+    const list = $("aboutPluginsList");
+    if (!section || !list) return;
+    const valid = (Array.isArray(plugins) ? plugins : []).filter((item) => item && item.name);
+    if (valid.length === 0) {
+      section.classList.add("hidden");
+      list.innerHTML = "";
+      return;
+    }
+    list.innerHTML = "";
+    for (const item of valid) {
+      const row = document.createElement("div");
+      row.className = "about-plugin-row";
+      const nameEl = document.createElement("span");
+      nameEl.className = "about-plugin-name";
+      nameEl.textContent = String(item.name);
+      const verEl = document.createElement("span");
+      verEl.className = "about-plugin-ver";
+      verEl.textContent = formatVersionLabel(item.version) || "已安装";
+      row.appendChild(nameEl);
+      row.appendChild(verEl);
+      list.appendChild(row);
+    }
+    section.classList.remove("hidden");
+  }
+
+  function collectAndroidInstalledPlugins() {
+    const plugins = [];
+    try {
+      if (window.AndroidExamPluginBridge && typeof window.AndroidExamPluginBridge.getStatusJson === "function") {
+        const st = JSON.parse(window.AndroidExamPluginBridge.getStatusJson() || "{}");
+        if (st && st.installed) {
+          plugins.push({
+            name: "考试插件",
+            version: st.versionName || "已安装",
+          });
+        }
+      }
+    } catch (_) {}
+    try {
+      if (window.AndroidCliPluginBridge && typeof window.AndroidCliPluginBridge.getPluginStatusesJson === "function") {
+        const raw = JSON.parse(window.AndroidCliPluginBridge.getPluginStatusesJson() || "{}");
+        const cliNames = { agy: "Antigravity (agy)", claude: "Claude Code", codex: "Codex CLI" };
+        if (Array.isArray(raw)) {
+          for (const item of raw) {
+            if (item && item.installed) {
+              plugins.push({
+                name: item.displayName || cliNames[item.target] || item.target || "CLI 插件",
+                version: item.installedVersion || item.version || "已安装",
+              });
+            }
+          }
+        } else if (raw && typeof raw === "object") {
+          for (const [k, item] of Object.entries(raw)) {
+            if (item && item.installed) {
+              plugins.push({
+                name: item.displayName || cliNames[k] || k,
+                version: item.installedVersion || item.version || "已安装",
+              });
+            }
+          }
+        }
+      }
+    } catch (_) {}
+    return plugins;
+  }
+
+  async function openAboutModal() {
+    const modal = $("modalAboutApp");
+    const verEl = $("aboutAppVersion");
+    if (!modal) return;
+
+    const isAndroid = !!(window.AndroidShareBridge || window.AndroidAppUpdateBridge || window.AndroidDebugLogBridge);
+    let appVer = state.appVersion || "";
+    if (isAndroid) {
+      try {
+        if (window.AndroidShareBridge && typeof window.AndroidShareBridge.getAppVersion === "function") {
+          const v = String(window.AndroidShareBridge.getAppVersion() || "").trim();
+          if (v) appVer = v;
+        }
+      } catch (_) {}
+    }
+    if (verEl) {
+      verEl.textContent = appVer ? `当前版本：${formatVersionLabel(appVer)}` : "当前版本：未知";
+    }
+
+    if (isAndroid) {
+      renderAboutPlugins(collectAndroidInstalledPlugins());
+    } else {
+      renderAboutPlugins([]);
+    }
+
+    modal.classList.remove("hidden");
+    syncModalOpenClass();
+
+    if (!isAndroid) {
+      try {
+        const res = await api("/api/app/about");
+        if (res && res.app_version && verEl) {
+          state.appVersion = String(res.app_version).trim();
+          verEl.textContent = `当前版本：${formatVersionLabel(state.appVersion)}`;
+        }
+        renderAboutPlugins(res?.plugins || []);
+      } catch (_) {
+        renderAboutPlugins([]);
+      }
+    }
+  }
+
+  function closeAboutModal() {
+    const modal = $("modalAboutApp");
+    if (!modal) return;
+    modal.classList.add("hidden");
+    syncModalOpenClass();
+  }
+
+  window.__neoOpenAboutModal = openAboutModal;
+
+  $("btnAboutApp")?.addEventListener("click", () => {
+    openAboutModal();
+  });
+  $("btnAboutAppClose")?.addEventListener("click", () => {
+    closeAboutModal();
+  });
+  $("modalAboutApp")?.addEventListener("click", (e) => {
+    if (e.target === $("modalAboutApp")) closeAboutModal();
+  });
+  document.querySelectorAll("#modalAboutApp [data-external-url]").forEach((el) => {
+    el.addEventListener("click", () => {
+      openExternalOfficialUrl(el.getAttribute("data-external-url") || "");
+    });
+  });
+
+  $("btnShareApp")?.addEventListener("click", async () => {
+    let copied = false;
+    try {
+      if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
+        await navigator.clipboard.writeText(SHARE_APP_URL);
+        copied = true;
+      }
+    } catch (_) {}
+    if (!copied) {
+      try {
+        const ta = document.createElement("textarea");
+        ta.value = SHARE_APP_URL;
+        ta.setAttribute("readonly", "");
+        ta.style.position = "fixed";
+        ta.style.opacity = "0";
+        document.body.appendChild(ta);
+        ta.select();
+        copied = document.execCommand("copy");
+        document.body.removeChild(ta);
+      } catch (_) {}
+    }
+    if (copied) {
+      showToast(`已复制分享链接：${SHARE_APP_URL}`);
+    } else {
+      showToast(`复制失败，请手动分享：${SHARE_APP_URL}`);
+    }
+  });
 }
 
 function getLocalDateKey() {
@@ -6410,16 +6595,18 @@ function handleDesktopUpdateDownloadEvent(data) {
 
 function renderDesktopUpdateDownloads(records) {
   if (!isDesktopUpdateUiActive()) return;
-  const settingsFooter = document.querySelector("#tab-settings .settings-footer-row");
-  if (!settingsFooter || !settingsFooter.parentNode) return;
+  const anchorFooter =
+    document.querySelector("#tab-settings .settings-footer-row-secondary") ||
+    document.querySelector("#tab-settings .settings-footer-row");
+  if (!anchorFooter || !anchorFooter.parentNode) return;
 
   let box = $("desktopUpdateDownloadsBox");
   if (!box) {
     box = document.createElement("div");
     box.id = "desktopUpdateDownloadsBox";
   }
-  if (settingsFooter.nextSibling !== box) {
-    settingsFooter.parentNode.insertBefore(box, settingsFooter.nextSibling);
+  if (anchorFooter.nextSibling !== box) {
+    anchorFooter.parentNode.insertBefore(box, anchorFooter.nextSibling);
   }
 
   const list = Array.isArray(records) ? records.filter((r) => r && typeof r === "object") : [];
@@ -6927,6 +7114,8 @@ async function init() {
     populateSelect($("cfgCodexSource"), cliSources, data.config.codex_source || "auto");
 
     applyConfigToUi(data.config);
+    state.platform = String(data.platform || "").trim();
+    state.appVersion = String(data.app_version || "").trim();
     state.bootstrapped = true;
     // 若已加载 Codex 模型列表且尚未保存过 Codex 模型/思考深度，持久化首次自动选中的默认值
     if ((state.cliModels.codex || []).length > 0) {

@@ -295,6 +295,45 @@ private class AndroidSubViewBridge {
     }
 }
 
+private class AndroidShareJsBridge(
+    private val context: Context,
+) {
+    @JavascriptInterface
+    fun shareText(text: String, title: String): Boolean {
+        val content = text.trim().ifEmpty { "https://xxt.reistone.top/" }
+        val chooserTitle = title.trim().ifEmpty { "分享XXT助手" }
+        return runCatching {
+            val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                type = "text/plain"
+                putExtra(Intent.EXTRA_TEXT, content)
+            }
+            val chooser = Intent.createChooser(sendIntent, chooserTitle).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            context.startActivity(chooser)
+            true
+        }.getOrDefault(false)
+    }
+
+    @JavascriptInterface
+    fun openExternalUrl(url: String): Boolean {
+        val target = url.trim()
+        if (!target.startsWith("https://")) return false
+        return runCatching {
+            val intent = Intent(Intent.ACTION_VIEW, android.net.Uri.parse(target)).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            context.startActivity(intent)
+            true
+        }.getOrDefault(false)
+    }
+
+    @JavascriptInterface
+    fun getAppVersion(): String {
+        return runCatching { com.xxtcracked.neo.BuildConfig.VERSION_NAME }.getOrDefault("")
+    }
+}
+
 private class AndroidAuthClipboardJsBridge(
     private val context: Context,
 ) {
@@ -771,6 +810,10 @@ fun ControlPanelWebViewSlot(
                 addJavascriptInterface(
                     AndroidSubViewBridge(),
                     "AndroidSubViewBridge",
+                )
+                addJavascriptInterface(
+                    AndroidShareJsBridge(ctx.applicationContext),
+                    "AndroidShareBridge",
                 )
                 layoutParams = ViewGroup.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,
