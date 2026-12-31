@@ -2662,6 +2662,8 @@ function connectSse() {
         handleAccountStateEvent(evt.data);
       } else if (evt.type === "cli_install") {
         renderCliDownloadState(evt.data);
+      } else if (evt.type === "app_update_download") {
+        handleDesktopUpdateDownloadEvent(evt.data);
       } else if (evt.type === "agy_daemon") {
         state.agyDaemon = evt.data || { status: "idle", message: "" };
         syncActiveAiSelectCard();
@@ -6213,15 +6215,32 @@ function openDesktopUpdateModal(info) {
   actBtn.className = "btn btn-sm btn-primary";
   actBtn.textContent = "立即更新";
   actBtn.addEventListener("click", async () => {
+    actBtn.disabled = true;
     try {
-      await api("/api/app/open-update-download", "POST", { url: downloadUrl });
-      showToast(
-        isMac
-          ? "已在浏览器打开下载链接，下载完成后请打开 DMG 并拖入「应用程序」覆盖更新"
-          : "已在浏览器打开下载链接，下载完成后请运行安装程序"
-      );
+      const appName =
+        String(info.app_name || "").trim() ||
+        (isMac ? "XXT助手 macOS 主程序" : "XXT助手 Windows 主程序");
+      const res = await api("/api/app/update-downloads/start", "POST", {
+        id: "main",
+        url: downloadUrl,
+        version: latestVer,
+        filename: String(info.filename || "").trim(),
+        display_name: appName,
+      });
+      closeDesktopUpdateModal();
+      if (res && res.ok) {
+        if (res.record && res.record.usedFallbackDir && res.record.fallbackReason) {
+          showToast(res.record.fallbackReason);
+        } else {
+          showToast(`开始下载 ${appName}，可在设置页底部查看进度`);
+        }
+      } else {
+        showToast((res && res.message) || "启动下载失败，请稍后重试");
+      }
     } catch (_) {
-      showToast("打开下载链接失败，请稍后重试");
+      showToast("启动下载失败，请稍后重试");
+    } finally {
+      actBtn.disabled = false;
     }
   });
 
@@ -6249,6 +6268,319 @@ function openDesktopUpdateModal(info) {
   }
 
   modal.classList.remove("hidden");
+}
+
+let desktopUpdateReadyModalBound = false;
+let desktopUpdateReadyRecordId = "";
+let desktopDlDeleteModalBound = false;
+let desktopDlDeleteRecordId = "";
+
+function isDesktopUpdateUiActive() {
+  return !window.AndroidAppUpdateBridge && !window.AndroidDebugLogBridge && !window.AndroidSubViewBridge;
+}
+
+function isMacDesktopEnv() {
+  return (
+    document.documentElement.dataset.platform === "macos" ||
+    /Mac/i.test(navigator.platform || navigator.userAgent || "")
+  );
+}
+
+function formatDesktopDlSpeed(bytesPerSec) {
+  let n = Number(bytesPerSec || 0);
+  if (!Number.isFinite(n) || n < 0) n = 0;
+  if (n >= 1048576) {
+    return `${(n / 1048576).toFixed(2).replace(/\.?0+$/, "")} MB/s`;
+  }
+  if (n >= 1024) {
+    return `${Math.round(n / 1024)} KB/s`;
+  }
+  return `${Math.round(n)} B/s`;
+}
+
+function closeDesktopUpdateReadyModal() {
+  const modal = $("modalDesktopUpdateReady");
+  if (modal) modal.classList.add("hidden");
+}
+
+function openDesktopUpdateReadyModal(record) {
+  if (!isDesktopUpdateUiActive() || !record) return;
+  const modal = $("modalDesktopUpdateReady");
+  const descEl = $("desktopUpdateReadyDesc");
+  const warnEl = $("desktopUpdateReadyTaskWarn");
+  if (!modal || !descEl) return;
+
+  desktopUpdateReadyRecordId = String(record.id || "main");
+  const rawVer = String(record.version || "").trim().replace(/^v/i, "");
+  const verLabel = rawVer ? ` v${rawVer}` : "";
+  const isMac = isMacDesktopEnv();
+
+  descEl.textContent = isMac
+    ? `XXT助手${verLabel} 安装包已下载完成。点击「立即更新」将打开安装包并关闭当前软件，随后将其拖入「应用程序」替换即可。`
+    : `XXT助手${verLabel} 已下载完成。点击「立即更新」将启动安装程序并自动关闭当前软件。`;
+
+  if (warnEl) {
+    warnEl.classList.toggle("hidden", !state.solving);
+  }
+
+  if (!desktopUpdateReadyModalBound) {
+    desktopUpdateReadyModalBound = true;
+    const dismiss = () => closeDesktopUpdateReadyModal();
+    $("btnDesktopUpdateReadyClose")?.addEventListener("click", dismiss);
+    $("btnDesktopUpdateReadyLater")?.addEventListener("click", dismiss);
+    $("btnDesktopUpdateReadyInstall")?.addEventListener("click", async () => {
+      const btn = $("btnDesktopUpdateReadyInstall");
+      if (btn) btn.disabled = true;
+      try {
+        const res = await api("/api/app/update-downloads/install", "POST", {
+          id: desktopUpdateReadyRecordId || "main",
+          exit_app: true,
+        });
+        if (res && res.ok) {
+          closeDesktopUpdateReadyModal();
+          showToast("正在启动安装程序并关闭当前软件...");
+        } else {
+          showToast((res && res.message) || "启动安装程序失败");
+        }
+      } catch (_) {
+        showToast("启动安装程序失败，请稍后重试");
+      } finally {
+        if (btn) btn.disabled = false;
+      }
+    });
+  }
+
+  modal.classList.remove("hidden");
+}
+
+function closeDesktopDlDeleteConfirm() {
+  const modal = $("modalDesktopDlDeleteConfirm");
+  if (modal) modal.classList.add("hidden");
+}
+
+function openDesktopDlDeleteConfirm(recId, label, active) {
+  const modal = $("modalDesktopDlDeleteConfirm");
+  const descEl = $("desktopDlDeleteDesc");
+  if (!modal || !descEl) return;
+  desktopDlDeleteRecordId = recId;
+  descEl.textContent = active
+    ? `确定取消并删除「${label}」的临时下载文件吗？`
+    : `确定删除「${label}」的下载记录和安装包文件吗？`;
+
+  if (!desktopDlDeleteModalBound) {
+    desktopDlDeleteModalBound = true;
+    const dismiss = () => closeDesktopDlDeleteConfirm();
+    $("btnDesktopDlDeleteClose")?.addEventListener("click", dismiss);
+    $("btnDesktopDlDeleteCancel")?.addEventListener("click", dismiss);
+    $("btnDesktopDlDeleteConfirm")?.addEventListener("click", async () => {
+      const idToDelete = desktopDlDeleteRecordId;
+      closeDesktopDlDeleteConfirm();
+      try {
+        await api("/api/app/update-downloads/delete", "POST", { id: idToDelete });
+      } catch (_) {
+        showToast("删除下载记录失败");
+      }
+    });
+  }
+
+  modal.classList.remove("hidden");
+}
+
+function handleDesktopUpdateDownloadEvent(data) {
+  if (!isDesktopUpdateUiActive() || !data) return;
+  if (Array.isArray(data.records)) {
+    renderDesktopUpdateDownloads(data.records);
+  }
+  if (data.just_completed) {
+    openDesktopUpdateReadyModal(data.just_completed);
+  }
+}
+
+function renderDesktopUpdateDownloads(records) {
+  if (!isDesktopUpdateUiActive()) return;
+  const settingsFooter = document.querySelector("#tab-settings .settings-footer-row");
+  if (!settingsFooter || !settingsFooter.parentNode) return;
+
+  let box = $("desktopUpdateDownloadsBox");
+  if (!box) {
+    box = document.createElement("div");
+    box.id = "desktopUpdateDownloadsBox";
+  }
+  if (settingsFooter.nextSibling !== box) {
+    settingsFooter.parentNode.insertBefore(box, settingsFooter.nextSibling);
+  }
+
+  const list = Array.isArray(records) ? records.filter((r) => r && typeof r === "object") : [];
+  box.textContent = "";
+  if (!list.length) {
+    box.classList.add("hidden");
+    return;
+  }
+  box.classList.remove("hidden");
+
+  let hasDownloading = false;
+  let totalSpeed = 0;
+  for (const rec of list) {
+    if (String(rec.status || "").toUpperCase() === "DOWNLOADING") {
+      hasDownloading = true;
+      const sp = Number(rec.speedBytesPerSec || 0);
+      if (Number.isFinite(sp) && sp > 0) totalSpeed += sp;
+    }
+  }
+
+  const titleBar = document.createElement("div");
+  titleBar.className = "desktop-update-dl-titlebar";
+  const titleEl = document.createElement("div");
+  titleEl.className = "desktop-update-dl-title";
+  titleEl.textContent = "下载历史";
+  const speedEl = document.createElement("div");
+  speedEl.className = "desktop-update-dl-speed";
+  speedEl.textContent = hasDownloading ? formatDesktopDlSpeed(totalSpeed) : "";
+  titleBar.appendChild(titleEl);
+  titleBar.appendChild(speedEl);
+  box.appendChild(titleBar);
+
+  for (const rec of list) {
+    const id = String(rec.id || "main");
+    const name = String(rec.displayName || "XXT助手 更新");
+    let ver = String(rec.version || "").trim();
+    if (ver && !/^v/i.test(ver)) ver = `v${ver}`;
+    const status = String(rec.status || "").toUpperCase();
+    let pct = Number(rec.progress || 0);
+    if (!Number.isFinite(pct)) pct = 0;
+    pct = Math.max(0, Math.min(100, Math.round(pct)));
+
+    const item = document.createElement("div");
+    item.className = "desktop-update-dl-item";
+
+    const head = document.createElement("div");
+    head.className = "desktop-update-dl-head";
+
+    const nameWrap = document.createElement("div");
+    nameWrap.className = "desktop-update-dl-name-wrap";
+    const nameEl = document.createElement("span");
+    nameEl.className = "desktop-update-dl-name";
+    nameEl.textContent = name;
+    nameWrap.appendChild(nameEl);
+    if (ver) {
+      const verEl = document.createElement("span");
+      verEl.className = "desktop-update-dl-version";
+      verEl.textContent = ver;
+      nameWrap.appendChild(verEl);
+    }
+    head.appendChild(nameWrap);
+
+    const pctEl = document.createElement("span");
+    pctEl.className = "desktop-update-dl-pct";
+    if (status === "COMPLETED") {
+      pctEl.textContent = "已完成 100%";
+    } else if (status === "FAILED") {
+      pctEl.textContent = "失败";
+    } else if (status === "PAUSED") {
+      pctEl.textContent = `已暂停 ${pct}%`;
+    } else {
+      const threads = Number(rec.threads || 0);
+      pctEl.textContent = threads > 1 ? `${pct}% · ${threads}线程` : `${pct}%`;
+    }
+    head.appendChild(pctEl);
+    item.appendChild(head);
+
+    const track = document.createElement("div");
+    track.className = "desktop-update-dl-track";
+    const bar = document.createElement("div");
+    bar.className =
+      "desktop-update-dl-bar" +
+      (status === "FAILED" ? " is-failed" : "") +
+      (status === "PAUSED" ? " is-paused" : "");
+    bar.style.width = `${status === "COMPLETED" ? 100 : pct}%`;
+    track.appendChild(bar);
+    item.appendChild(track);
+
+    if (status === "COMPLETED" && rec.filePath) {
+      const metaEl = document.createElement("div");
+      metaEl.className = "desktop-update-dl-meta";
+      metaEl.textContent = `已保存至：${rec.filePath}`;
+      item.appendChild(metaEl);
+    } else if (status === "FAILED" && rec.error) {
+      const errEl = document.createElement("div");
+      errEl.className = "desktop-update-dl-error";
+      errEl.textContent = String(rec.error);
+      item.appendChild(errEl);
+    }
+
+    const actions = document.createElement("div");
+    actions.className = "desktop-update-dl-actions";
+
+    const primaryBtn = document.createElement("button");
+    primaryBtn.type = "button";
+    primaryBtn.className = "btn btn-xs";
+    if (status === "DOWNLOADING") {
+      primaryBtn.textContent = "暂停";
+      primaryBtn.addEventListener("click", () => {
+        api("/api/app/update-downloads/pause", "POST", { id }).catch(() => {});
+      });
+    } else if (status === "PAUSED") {
+      primaryBtn.className = "btn btn-xs btn-primary";
+      primaryBtn.textContent = "继续";
+      primaryBtn.addEventListener("click", () => {
+        api("/api/app/update-downloads/resume", "POST", { id }).catch(() => {});
+      });
+    } else if (status === "COMPLETED") {
+      primaryBtn.className = "btn btn-xs btn-primary";
+      primaryBtn.textContent = "立即更新";
+      primaryBtn.addEventListener("click", () => openDesktopUpdateReadyModal(rec));
+    } else {
+      primaryBtn.textContent = "重试";
+      primaryBtn.addEventListener("click", () => {
+        api("/api/app/update-downloads/retry", "POST", { id }).catch(() => {});
+      });
+    }
+    actions.appendChild(primaryBtn);
+
+    if (status === "COMPLETED") {
+      const revealBtn = document.createElement("button");
+      revealBtn.type = "button";
+      revealBtn.className = "btn btn-xs";
+      revealBtn.textContent = "打开文件夹";
+      revealBtn.addEventListener("click", async () => {
+        try {
+          const res = await api("/api/app/update-downloads/reveal", "POST", { id });
+          if (res && !res.ok) showToast(res.message || "打开文件夹失败");
+        } catch (_) {
+          showToast("打开文件夹失败");
+        }
+      });
+      actions.appendChild(revealBtn);
+    } else if (status === "FAILED" && rec.url) {
+      const browserBtn = document.createElement("button");
+      browserBtn.type = "button";
+      browserBtn.className = "btn btn-xs";
+      browserBtn.textContent = "浏览器下载";
+      browserBtn.addEventListener("click", async () => {
+        try {
+          await api("/api/app/open-update-download", "POST", { url: rec.url });
+          showToast("已在系统浏览器中打开下载链接");
+        } catch (_) {
+          showToast("打开浏览器失败");
+        }
+      });
+      actions.appendChild(browserBtn);
+    }
+
+    const delBtn = document.createElement("button");
+    delBtn.type = "button";
+    delBtn.className = "btn btn-xs";
+    delBtn.textContent = "删除";
+    delBtn.addEventListener("click", () => {
+      const fullLabel = `${name}${ver ? ` ${ver}` : ""}`;
+      const active = status === "DOWNLOADING" || status === "PAUSED";
+      openDesktopDlDeleteConfirm(id, fullLabel, active);
+    });
+    actions.appendChild(delBtn);
+
+    item.appendChild(actions);
+    box.appendChild(item);
+  }
 }
 
 function initDesktopUpdateButton(supported) {
@@ -6563,6 +6895,9 @@ async function init() {
       document.documentElement.dataset.platform = "macos";
     }
     initDesktopUpdateButton(Boolean(data.desktop_update_supported));
+    if (data.desktop_update_supported && Array.isArray(data.desktop_update_downloads)) {
+      renderDesktopUpdateDownloads(data.desktop_update_downloads);
+    }
     $("platformBadge").textContent = badgeMap[data.platform] || data.platform || "已连接";
     $("inputNavUrl").value = data.current_url || "";
 

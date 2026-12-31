@@ -654,6 +654,18 @@ class WebView2Bridge(BrowserBridge):
         if self._auth_closer:
             self._run_on_ui(self._auth_closer)
 
+    def request_app_exit(self) -> bool:
+        if not self._form:
+            return False
+        def _close() -> None:
+            try:
+                if self._form and not self._form.IsDisposed:
+                    self._form.Close()
+            except Exception:
+                pass
+        self._run_on_ui(_close)
+        return True
+
     def get_system_theme_info(self) -> dict[str, Any]:
         return read_windows_theme_info()
 

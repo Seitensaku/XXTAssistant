@@ -23,10 +23,6 @@ import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
-import java.io.FileOutputStream
-import java.io.IOException
-import java.net.HttpURLConnection
-import java.net.URL
 import kotlin.coroutines.coroutineContext
 import kotlin.math.roundToInt
 
@@ -49,26 +45,23 @@ data class UpdateDownloadRecord(
     val filePath: String = "",
     val error: String = "",
     val speedBytesPerSec: Long = 0L,
+    val threads: Int = 0,
+    val boosted: Boolean = false,
 )
 
 /**
- * In-app concurrent downloader for main-app and standalone plugin APKs.
- * Downloads into cacheDir/plugin_apks and launches the system package installer
- * (with Android 8+ "install unknown apps" permission guidance).
+ * In-app multi-threaded downloader for main-app and standalone plugin APKs.
+ * Downloads into cacheDir/plugin_apks using [MultiThreadHttpDownloader] and launches
+ * the system package installer (with Android 8+ "install unknown apps" permission guidance).
  */
 object AppUpdateDownloadManager {
 
     private const val DOWNLOAD_DIR_NAME = "plugin_apks"
-    private const val CONNECT_TIMEOUT_MS = 15_000
-    private const val READ_TIMEOUT_MS = 30_000
-    private const val PROGRESS_THROTTLE_MS = 250L
-    private const val MAX_REDIRECTS = 6
-    private val REDIRECT_CODES = setOf(301, 302, 303, 307, 308)
 
     private val lock = Any()
     private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val jobs = mutableMapOf<String, Job>()
-    private val activeConnections = mutableMapOf<String, HttpURLConnection>()
+    private val activeHandles = mutableMapOf<String, MultiThreadHttpDownloader.CancelHandle>()
     private val pendingInstallPaths = mutableListOf<String>()
 
     private val _records = MutableStateFlow<List<UpdateDownloadRecord>>(emptyList())
@@ -93,6 +86,8 @@ object AppUpdateDownloadManager {
                     put("filePath", r.filePath)
                     put("error", r.error)
                     put("speedBytesPerSec", r.speedBytesPerSec)
+                    put("threads", r.threads)
+                    put("boosted", r.boosted)
                 },
             )
         }
@@ -137,11 +132,15 @@ object AppUpdateDownloadManager {
             val current = _records.value
             val existing = current.firstOrNull { it.id == normalizedItem.id }
             if (existing?.status == UpdateDownloadStatus.DOWNLOADING) return
-            jobs[normalizedItem.id]?.cancel()
+            activeHandles.remove(normalizedItem.id)?.cancel()
+            val prevJob = jobs[normalizedItem.id]
+            prevJob?.cancel()
 
             _records.value = replaceOrAppend(current, record)
+            val handle = MultiThreadHttpDownloader.CancelHandle()
+            activeHandles[normalizedItem.id] = handle
             val job = ioScope.launch(start = CoroutineStart.LAZY) {
-                performDownload(appCtx, normalizedItem, record)
+                performDownload(appCtx, normalizedItem, record, handle, resumeFromPart = false, previousJob = prevJob)
             }
             jobs[normalizedItem.id] = job
             jobToStart = job
@@ -181,7 +180,7 @@ object AppUpdateDownloadManager {
     fun pauseDownload(context: Context, id: String) {
         val appCtx = context.applicationContext
         var jobToCancel: Job? = null
-        var connectionToDisconnect: HttpURLConnection? = null
+        var handleToCancel: MultiThreadHttpDownloader.CancelHandle? = null
         synchronized(lock) {
             val current = _records.value
             val index = current.indexOfFirst { it.id == id }
@@ -196,10 +195,10 @@ object AppUpdateDownloadManager {
             )
             _records.value = mutable
             jobToCancel = jobs[id]
-            connectionToDisconnect = activeConnections[id]
+            handleToCancel = activeHandles[id]
         }
+        handleToCancel?.cancel()
         jobToCancel?.cancel()
-        runCatching { connectionToDisconnect?.disconnect() }
         syncLiveUpdate(appCtx)
     }
 
@@ -228,9 +227,13 @@ object AppUpdateDownloadManager {
                 downloadUrl = updated.url,
                 signatureToken = "",
             )
-            jobs[id]?.cancel()
+            activeHandles.remove(id)?.cancel()
+            val prevJob = jobs[id]
+            prevJob?.cancel()
+            val handle = MultiThreadHttpDownloader.CancelHandle()
+            activeHandles[id] = handle
             val job = ioScope.launch(start = CoroutineStart.LAZY) {
-                performDownload(appCtx, item, updated, resumeFromPart = true)
+                performDownload(appCtx, item, updated, handle, resumeFromPart = true, previousJob = prevJob)
             }
             jobs[id] = job
             jobToStart = job
@@ -242,19 +245,21 @@ object AppUpdateDownloadManager {
     fun deleteById(context: Context, id: String) {
         val appCtx = context.applicationContext
         val job: Job?
-        val connection: HttpURLConnection?
+        val handle: MultiThreadHttpDownloader.CancelHandle?
         val record: UpdateDownloadRecord?
         synchronized(lock) {
             record = _records.value.firstOrNull { it.id == id }
             job = jobs.remove(id)
-            connection = activeConnections.remove(id)
+            handle = activeHandles.remove(id)
             _records.value = _records.value.filter { it.id != id }
         }
+        handle?.cancel()
         job?.cancel()
-        runCatching { connection?.disconnect() }
         if (record != null) {
             val (apkFile, partFile) = resolveDownloadFiles(appCtx, record.id, record.version)
+            val metaFile = MultiThreadHttpDownloader.metaFileFor(partFile)
             runCatching { if (partFile.exists()) partFile.delete() }
+            runCatching { if (metaFile.exists()) metaFile.delete() }
             runCatching { if (apkFile.exists()) apkFile.delete() }
             if (record.filePath.isNotBlank()) {
                 runCatching { File(record.filePath).delete() }
@@ -363,12 +368,20 @@ object AppUpdateDownloadManager {
         appCtx: Context,
         item: UpdateSummaryItem,
         initialRecord: UpdateDownloadRecord,
+        handle: MultiThreadHttpDownloader.CancelHandle,
         resumeFromPart: Boolean = false,
+        previousJob: Job? = null,
     ) {
         val currentJob = coroutineContext[Job]
+        if (previousJob != null && previousJob !== currentJob) {
+            runCatching { previousJob.join() }
+        }
+        if (!currentCoroutineContext().isActive || handle.isCancelled) {
+            return
+        }
         File(appCtx.cacheDir, DOWNLOAD_DIR_NAME).mkdirs()
         val (apkFile, partFile) = resolveDownloadFiles(appCtx, item.id, item.latestVersion)
-        var connection: HttpURLConnection? = null
+        val metaFile = MultiThreadHttpDownloader.metaFileFor(partFile)
 
         fun shouldPreservePart(): Boolean = synchronized(lock) {
             val record = _records.value.firstOrNull { it.id == item.id }
@@ -381,96 +394,62 @@ object AppUpdateDownloadManager {
         try {
             if (!resumeFromPart) {
                 runCatching { if (partFile.exists()) partFile.delete() }
-            }
-            val existingBytes = if (resumeFromPart && partFile.exists()) {
-                partFile.length().coerceAtLeast(0L)
-            } else {
-                0L
-            }
-            val opened = openFollowingRedirects(initialRecord.url, item.id, existingBytes)
-            connection = opened.connection
-            val totalBytes = opened.totalBytes
-            val appendMode = opened.resumed && existingBytes > 0L
-            val startBytes = if (appendMode) existingBytes else 0L
-
-            updateRecord(item.id) {
-                it.copy(
-                    downloadedBytes = startBytes,
-                    totalBytes = totalBytes,
-                    progress = computeProgress(startBytes, totalBytes),
-                    speedBytesPerSec = 0L,
-                    error = "",
-                )
+                runCatching { if (metaFile.exists()) metaFile.delete() }
             }
 
-            var downloadedBytes = startBytes
-            var lastProgressAt = 0L
-            var lastSpeedAt = System.currentTimeMillis()
-            var bytesAtLastSpeed = startBytes
-            var lastSpeedBytesPerSec = 0L
-            connection.inputStream.use { input ->
-                FileOutputStream(partFile, appendMode).use { output ->
-                    val buffer = ByteArray(64 * 1024)
-                    while (true) {
-                        if (!currentCoroutineContext().isActive) throw CancellationException()
-                        val read = input.read(buffer)
-                        if (read < 0) break
-                        if (read == 0) continue
-                        if (!currentCoroutineContext().isActive) throw CancellationException()
-                        output.write(buffer, 0, read)
-                        downloadedBytes += read
-                        val now = System.currentTimeMillis()
-                        if (now - lastProgressAt >= PROGRESS_THROTTLE_MS) {
-                            if (!currentCoroutineContext().isActive) throw CancellationException()
-                            lastProgressAt = now
-                            val elapsed = now - lastSpeedAt
-                            val delta = downloadedBytes - bytesAtLastSpeed
-                            val speed = if (elapsed > 0L) {
-                                ((delta * 1000L) / elapsed).coerceAtLeast(0L)
+            val result = MultiThreadHttpDownloader.download(
+                url = initialRecord.url,
+                partFile = partFile,
+                resume = resumeFromPart,
+                config = MultiThreadHttpDownloader.Config(
+                    userAgent = "XxtAssistant-Android/${BuildConfig.VERSION_NAME}",
+                ),
+                handle = handle,
+                onProgress = { prog ->
+                    if (!handle.isCancelled) {
+                        val progressPct = computeProgress(prog.downloadedBytes, prog.totalBytes)
+                        updateRecord(item.id) {
+                            if (it.status != UpdateDownloadStatus.DOWNLOADING) {
+                                it
                             } else {
-                                lastSpeedBytesPerSec
-                            }
-                            if (elapsed > 0L) {
-                                lastSpeedAt = now
-                                bytesAtLastSpeed = downloadedBytes
-                                lastSpeedBytesPerSec = speed
-                            }
-                            val progress = computeProgress(downloadedBytes, totalBytes)
-                            updateRecord(item.id) {
                                 it.copy(
-                                    downloadedBytes = downloadedBytes,
-                                    totalBytes = totalBytes,
-                                    progress = progress,
-                                    speedBytesPerSec = if (it.status == UpdateDownloadStatus.PAUSED) {
-                                        0L
-                                    } else {
-                                        speed
-                                    },
+                                    downloadedBytes = prog.downloadedBytes,
+                                    totalBytes = prog.totalBytes,
+                                    progress = progressPct,
+                                    speedBytesPerSec = prog.speedBytesPerSec,
+                                    threads = prog.activeThreads,
+                                    boosted = prog.boosted,
+                                    error = "",
                                 )
                             }
-                            syncLiveUpdate(appCtx)
                         }
+                        syncLiveUpdate(appCtx)
                     }
-                    output.flush()
-                }
+                },
+            )
+
+            if (!currentCoroutineContext().isActive || handle.isCancelled) {
+                throw CancellationException()
             }
 
-            if (!currentCoroutineContext().isActive) throw CancellationException()
             runCatching { if (apkFile.exists()) apkFile.delete() }
             if (!partFile.renameTo(apkFile)) {
                 partFile.copyTo(apkFile, overwrite = true)
                 runCatching { partFile.delete() }
             }
+            runCatching { if (metaFile.exists()) metaFile.delete() }
 
             updateRecord(item.id) {
                 it.copy(
                     status = UpdateDownloadStatus.COMPLETED,
                     progress = 100,
-                    downloadedBytes = downloadedBytes,
-                    totalBytes = if (totalBytes > 0L) totalBytes else downloadedBytes,
+                    downloadedBytes = result.downloadedBytes,
+                    totalBytes = if (result.totalBytes > 0L) result.totalBytes else result.downloadedBytes,
                     filePath = apkFile.absolutePath,
                     error = "",
                     speedBytesPerSec = 0L,
+                    threads = result.peakThreads,
+                    boosted = result.boosted,
                 )
             }
             syncLiveUpdate(appCtx)
@@ -478,13 +457,15 @@ object AppUpdateDownloadManager {
         } catch (ce: CancellationException) {
             if (!shouldPreservePart()) {
                 runCatching { if (partFile.exists()) partFile.delete() }
+                runCatching { if (metaFile.exists()) metaFile.delete() }
             }
             throw ce
         } catch (err: Throwable) {
-            if (!currentCoroutineContext().isActive || shouldPreservePart()) {
+            if (!currentCoroutineContext().isActive || handle.isCancelled || shouldPreservePart()) {
                 throw CancellationException()
             }
             runCatching { if (partFile.exists()) partFile.delete() }
+            runCatching { if (metaFile.exists()) metaFile.delete() }
             val message = shortError(err)
             updateRecord(item.id) {
                 it.copy(
@@ -495,10 +476,10 @@ object AppUpdateDownloadManager {
             }
             syncLiveUpdate(appCtx)
         } finally {
-            runCatching { connection?.disconnect() }
+            handle.disconnectAll()
             synchronized(lock) {
-                if (connection != null && activeConnections[item.id] === connection) {
-                    activeConnections.remove(item.id)
+                if (activeHandles[item.id] === handle) {
+                    activeHandles.remove(item.id)
                 }
                 if (currentJob != null && jobs[item.id] === currentJob) {
                     jobs.remove(item.id)
@@ -507,100 +488,17 @@ object AppUpdateDownloadManager {
         }
     }
 
-    private data class OpenedDownload(
-        val connection: HttpURLConnection,
-        val totalBytes: Long,
-        val resumed: Boolean,
-    )
-
-    private fun openFollowingRedirects(
-        initialUrl: String,
-        id: String,
-        rangeStart: Long = 0L,
-    ): OpenedDownload {
-        var currentUrl = initialUrl
-        var redirectCount = 0
-        while (true) {
-            val conn = (URL(currentUrl).openConnection() as HttpURLConnection).apply {
-                requestMethod = "GET"
-                instanceFollowRedirects = false
-                connectTimeout = CONNECT_TIMEOUT_MS
-                readTimeout = READ_TIMEOUT_MS
-                useCaches = false
-                setRequestProperty("User-Agent", "XxtAssistant-Android/${BuildConfig.VERSION_NAME}")
-                if (rangeStart > 0L) {
-                    setRequestProperty("Range", "bytes=$rangeStart-")
-                }
-            }
-            synchronized(lock) {
-                activeConnections[id] = conn
-            }
-            try {
-                conn.connect()
-                val code = conn.responseCode
-                if (code in REDIRECT_CODES) {
-                    val location = conn.getHeaderField("Location")
-                    runCatching { conn.disconnect() }
-                    synchronized(lock) {
-                        if (activeConnections[id] === conn) activeConnections.remove(id)
-                    }
-                    if (location.isNullOrBlank()) throw IOException("重定向地址为空")
-                    redirectCount += 1
-                    if (redirectCount > MAX_REDIRECTS) throw IOException("重定向次数过多")
-                    currentUrl = if (
-                        location.startsWith("http://", ignoreCase = true) ||
-                        location.startsWith("https://", ignoreCase = true)
-                    ) {
-                        location
-                    } else {
-                        URL(URL(currentUrl), location).toString()
-                    }
-                    continue
-                }
-                if (code !in 200..299) {
-                    throw IOException("HTTP $code")
-                }
-                val resumed = code == 206 && rangeStart > 0L
-                val totalBytes = if (resumed) {
-                    val contentRangeTotal = parseContentRangeTotal(conn.getHeaderField("Content-Range"))
-                    when {
-                        contentRangeTotal > 0L -> contentRangeTotal
-                        conn.contentLengthLong > 0L -> rangeStart + conn.contentLengthLong
-                        else -> -1L
-                    }
-                } else {
-                    conn.contentLengthLong.takeIf { it > 0L } ?: -1L
-                }
-                return OpenedDownload(conn, totalBytes, resumed)
-            } catch (err: Throwable) {
-                runCatching { conn.disconnect() }
-                synchronized(lock) {
-                    if (activeConnections[id] === conn) activeConnections.remove(id)
-                }
-                throw err
-            }
-        }
-    }
-
-    private fun parseContentRangeTotal(header: String?): Long {
-        val raw = header?.trim().orEmpty()
-        if (raw.isEmpty()) return -1L
-        val slash = raw.lastIndexOf('/')
-        if (slash < 0 || slash == raw.lastIndex) return -1L
-        return raw.substring(slash + 1).trim().toLongOrNull() ?: -1L
-    }
-
     private fun cancelActiveTransfers(appCtx: Context) {
         val jobsSnapshot: List<Job>
-        val connectionsSnapshot: List<HttpURLConnection>
+        val handlesSnapshot: List<MultiThreadHttpDownloader.CancelHandle>
         synchronized(lock) {
             jobsSnapshot = jobs.values.toList()
-            connectionsSnapshot = activeConnections.values.toList()
+            handlesSnapshot = activeHandles.values.toList()
             jobs.clear()
-            activeConnections.clear()
+            activeHandles.clear()
         }
+        handlesSnapshot.forEach { it.cancel() }
         jobsSnapshot.forEach { it.cancel() }
-        connectionsSnapshot.forEach { runCatching { it.disconnect() } }
         deleteAllPartFiles(appCtx)
     }
 
@@ -609,7 +507,15 @@ object AppUpdateDownloadManager {
             val dir = File(appCtx.cacheDir, DOWNLOAD_DIR_NAME)
             if (!dir.exists() || !dir.isDirectory) return
             dir.walkTopDown()
-                .filter { it.isFile && it.name.endsWith(".part") }
+                .filter {
+                    it.isFile && (
+                        it.name.endsWith(".part") ||
+                            it.name.endsWith(".part.meta") ||
+                            it.name.endsWith(".part.meta.tmp") ||
+                            it.name.endsWith(".part.meta.json") ||
+                            it.name.endsWith(".part.meta.json.tmp")
+                        )
+                }
                 .forEach { runCatching { it.delete() } }
         }
     }

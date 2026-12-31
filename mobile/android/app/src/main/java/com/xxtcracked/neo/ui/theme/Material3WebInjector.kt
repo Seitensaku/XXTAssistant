@@ -1630,7 +1630,8 @@ object Material3WebInjector {
                       } else if (status === 'PAUSED') {
                         pctEl.textContent = '已暂停 ' + pct + '%';
                       } else {
-                        pctEl.textContent = pct + '%';
+                        var th = Number(rec.threads || 0);
+                        pctEl.textContent = (isFinite(th) && th > 1) ? (pct + '% · ' + th + '线程') : (pct + '%');
                       }
                       head.appendChild(pctEl);
                       mainCol.appendChild(head);

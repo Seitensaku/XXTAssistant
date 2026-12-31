@@ -297,11 +297,38 @@ object CliPluginManager {
         if (resolvedUrl.startsWith("http://", ignoreCase = true) ||
             resolvedUrl.startsWith("https://", ignoreCase = true)
         ) {
-            openDownloadInBrowser(context, key, resolvedUrl)
+            enqueueInAppDownload(context, key, resolvedUrl)
         } else {
             _toastEvents.tryEmit("尚未配置 ${spec.displayName} 插件 GitHub 下载地址")
             openInstallDialog(key)
         }
+    }
+
+    fun enqueueInAppDownload(context: Context, target: String, urlStr: String) {
+        val key = target.trim().lowercase()
+        val spec = specs[key] ?: return
+        val appCtx = context.applicationContext
+        val cleanUrl = urlStr.trim()
+        if (!cleanUrl.startsWith("http://", ignoreCase = true) &&
+            !cleanUrl.startsWith("https://", ignoreCase = true)
+        ) {
+            _toastEvents.tryEmit("插件下载地址无效：$cleanUrl")
+            return
+        }
+        val st = _states.value[key]
+        val latestVer = st?.latestVersion?.trim()?.ifBlank { "latest" } ?: "latest"
+        AppUpdateDownloadManager.enqueueDownload(
+            appCtx,
+            UpdateSummaryItem(
+                id = key,
+                displayName = "${spec.displayName} 插件",
+                currentVersion = st?.versionName.orEmpty(),
+                latestVersion = latestVer,
+                downloadUrl = cleanUrl,
+                signatureToken = "$key:$latestVer",
+            ),
+        )
+        AppUpdateChecker.emitWebToast("开始下载 ${spec.displayName} 插件，可在设置页底部查看进度")
     }
 
     fun openDownloadInBrowser(context: Context, target: String, urlStr: String) {

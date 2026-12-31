@@ -153,29 +153,26 @@ object ExamPluginLauncher {
 
     fun installBundledExamPlugin(context: Context) {
         val appCtx = context.applicationContext
-        val url = _status.value.downloadUrl.trim().ifBlank { resolveDownloadUrl() }
-        mainHandler.post {
-            if (url.startsWith("http://", ignoreCase = true) ||
-                url.startsWith("https://", ignoreCase = true)
-            ) {
-                runCatching {
-                    val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
-                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                    }
-                    appCtx.startActivity(intent)
-                    Toast.makeText(
-                        appCtx,
-                        "已在浏览器打开 XXT考试助手 下载页，下载完成后请点击安装",
-                        Toast.LENGTH_LONG,
-                    ).show()
-                }.onFailure { err ->
-                    Toast.makeText(
-                        appCtx,
-                        "无法打开系统浏览器：${err.message}",
-                        Toast.LENGTH_LONG,
-                    ).show()
-                }
-            } else {
+        val st = _status.value
+        val url = st.downloadUrl.trim().ifBlank { resolveDownloadUrl() }
+        if (url.startsWith("http://", ignoreCase = true) ||
+            url.startsWith("https://", ignoreCase = true)
+        ) {
+            val latestVer = st.latestVersion.trim().ifBlank { "latest" }
+            AppUpdateDownloadManager.enqueueDownload(
+                appCtx,
+                UpdateSummaryItem(
+                    id = "exam",
+                    displayName = "XXT考试助手插件",
+                    currentVersion = st.versionName,
+                    latestVersion = latestVer,
+                    downloadUrl = url,
+                    signatureToken = "exam:$latestVer",
+                ),
+            )
+            AppUpdateChecker.emitWebToast("开始下载 XXT考试助手插件，可在设置页底部查看进度")
+        } else {
+            mainHandler.post {
                 Toast.makeText(
                     appCtx,
                     "尚未配置 XXT考试助手 GitHub 下载地址，请在配置 GitHub 仓库后使用",

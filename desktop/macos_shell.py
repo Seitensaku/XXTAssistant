@@ -679,6 +679,18 @@ class MacWKWebViewBridge(BrowserBridge):
         if self._auth_closer:
             self._run_on_main(self._auth_closer)
 
+    def request_app_exit(self) -> bool:
+        if not self._window:
+            return False
+        def _close() -> None:
+            try:
+                if self._window:
+                    self._window.close()
+            except Exception:
+                pass
+        self._run_on_main(_close)
+        return True
+
     def get_chaoxing_cookies(self, timeout: float = 10.0) -> list[dict[str, Any]]:
         if not self.is_available():
             return []

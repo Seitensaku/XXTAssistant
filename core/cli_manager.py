@@ -29,6 +29,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from .config import pick_random_agy_gemini_model, save_config, split_agy_model_id
+from .downloader import DownloadCancelledError, DownloadProgress, download_file_multithreaded
 from .paths import DATA_DIR, IMG_DIR, TOOLS_DIR, event_bus
 
 CLI_AUTH_CACHE_FILE = DATA_DIR / "cli_auth_cache.json"
@@ -748,11 +749,12 @@ def uninstall_portable_cli(target: str) -> tuple[bool, str]:
 
 
 class CLIInstallManager:
-    """On-demand downloader for Windows CLIs into neo/tools/<target>/ with SSE progress."""
+    """On-demand multi-threaded downloader for desktop CLIs into tools/<target>/ with SSE progress."""
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
         self._cancel_flags: dict[str, bool] = {}
+        self._cancel_events: dict[str, threading.Event] = {}
         self._running: dict[str, bool] = {}
         self._states: dict[str, dict[str, Any]] = {}
 
@@ -767,6 +769,9 @@ class CLIInstallManager:
     def cancel(self, target: str) -> None:
         with self._lock:
             self._cancel_flags[target] = True
+            evt = self._cancel_events.get(target)
+            if evt is not None:
+                evt.set()
 
     def start_install(self, target: str) -> tuple[bool, str]:
         target = (target or "").strip().lower()
@@ -779,6 +784,7 @@ class CLIInstallManager:
                 return False, f"{target} 正在下载中，请稍候。"
             self._running[target] = True
             self._cancel_flags[target] = False
+            self._cancel_events[target] = threading.Event()
             self._states[target] = {
                 "target": target,
                 "stage": "starting",
@@ -812,36 +818,55 @@ class CLIInstallManager:
         with urllib.request.urlopen(req, timeout=timeout) as resp:
             return resp.read().decode("utf-8", errors="replace")
 
+    @staticmethod
+    def _format_speed(bps: int) -> str:
+        if bps >= 1024 * 1024:
+            return f"{bps / (1024 * 1024):.1f} MB/s"
+        if bps >= 1024:
+            return f"{bps // 1024} KB/s"
+        if bps > 0:
+            return f"{bps} B/s"
+        return ""
+
     def _download(self, target: str, url: str, dest_part: Path, hash_algo: str | None = None, expected_total: int = 0) -> str:
-        req = urllib.request.Request(url, headers={"User-Agent": "XxtAssistant/2.0"})
-        hasher = hashlib.new(hash_algo) if hash_algo else None
-        downloaded = 0
-        last_emit = 0.0
-        with urllib.request.urlopen(req, timeout=60) as resp:
-            cl = resp.headers.get("Content-Length")
-            total = int(cl) if (cl and cl.isdigit()) else expected_total
-            with open(dest_part, "wb") as f:
-                while True:
-                    if self._cancel_flags.get(target):
-                        raise InterruptedError("用户取消了下载")
-                    chunk = resp.read(256 * 1024)
-                    if not chunk:
-                        break
-                    f.write(chunk)
-                    if hasher:
-                        hasher.update(chunk)
-                    downloaded += len(chunk)
-                    now = time.time()
-                    if now - last_emit >= 0.2 or (total and downloaded >= total):
-                        last_emit = now
-                        dl_mb = downloaded / (1024 * 1024)
-                        if total > 0:
-                            tot_mb = total / (1024 * 1024)
-                            pct = min(99, int(downloaded * 100 / total))
-                            self._emit(target, "downloading", pct, f"已下载 {dl_mb:.1f} MB / {tot_mb:.1f} MB ({pct}%)")
-                        else:
-                            self._emit(target, "downloading", -1, f"已下载 {dl_mb:.1f} MB ...")
-        return hasher.hexdigest().lower() if hasher else ""
+        with self._lock:
+            cancel_evt = self._cancel_events.get(target)
+            if cancel_evt is None:
+                cancel_evt = threading.Event()
+                self._cancel_events[target] = cancel_evt
+            if self._cancel_flags.get(target):
+                cancel_evt.set()
+
+        def _on_progress(prog: DownloadProgress) -> None:
+            dl_mb = prog.downloaded_bytes / (1024 * 1024)
+            spd = self._format_speed(prog.speed_bytes_per_sec)
+            spd_suffix = f" · {spd}" if spd else ""
+            if prog.total_bytes > 0:
+                tot_mb = prog.total_bytes / (1024 * 1024)
+                pct = min(99, int(prog.downloaded_bytes * 100 / prog.total_bytes))
+                self._emit(
+                    target,
+                    "downloading",
+                    pct,
+                    f"已下载 {dl_mb:.1f} MB / {tot_mb:.1f} MB ({pct}%){spd_suffix}",
+                )
+            else:
+                self._emit(target, "downloading", -1, f"已下载 {dl_mb:.1f} MB ...{spd_suffix}")
+
+        try:
+            res = download_file_multithreaded(
+                url,
+                dest_part,
+                user_agent="XxtAssistant/2.0",
+                expected_total=expected_total,
+                hash_algo=hash_algo,
+                resume=False,
+                cancel_event=cancel_evt,
+                on_progress=_on_progress,
+            )
+            return res.digest
+        except DownloadCancelledError as exc:
+            raise InterruptedError("用户取消了下载") from exc
 
     def _extract_tar_binary(
         self,
@@ -998,13 +1023,15 @@ class CLIInstallManager:
             event_bus.emit_log(err, level="warning")
             self._emit(target, "error", 0, err, done=True, ok=False)
         finally:
-            if temp_part.exists():
-                try:
-                    temp_part.unlink()
-                except Exception:
-                    pass
+            for cleanup_p in (temp_part, Path(f"{temp_part}.meta.json")):
+                if cleanup_p.exists():
+                    try:
+                        cleanup_p.unlink()
+                    except Exception:
+                        pass
             with self._lock:
                 self._running[target] = False
+                self._cancel_events.pop(target, None)
 
 
 class CLIAuthSessionManager:

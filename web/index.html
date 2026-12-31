@@ -1307,6 +1307,43 @@
     </div>
   </div>
 
+  <!-- ==================== 弹窗：新版本已下载完成，询问是否立即更新（Windows / macOS） ==================== -->
+  <div id="modalDesktopUpdateReady" class="modal hidden">
+    <div class="modal-card">
+      <div class="modal-header">
+        <span>新版本已就绪</span>
+        <button type="button" id="btnDesktopUpdateReadyClose" class="btn btn-xs">关闭</button>
+      </div>
+      <div class="modal-body">
+        <div id="desktopUpdateReadyDesc" class="update-ready-desc"></div>
+        <div id="desktopUpdateReadyTaskWarn" class="update-ready-warn hidden">
+          当前有任务正在运行，更新将中断任务。
+        </div>
+        <div class="update-modal-actions">
+          <button type="button" id="btnDesktopUpdateReadyLater" class="btn flex-1">稍后</button>
+          <button type="button" id="btnDesktopUpdateReadyInstall" class="btn btn-primary flex-1">立即更新</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ==================== 弹窗：确认删除更新下载记录（Windows / macOS） ==================== -->
+  <div id="modalDesktopDlDeleteConfirm" class="modal hidden">
+    <div class="modal-card">
+      <div class="modal-header">
+        <span>删除下载记录</span>
+        <button type="button" id="btnDesktopDlDeleteClose" class="btn btn-xs">关闭</button>
+      </div>
+      <div class="modal-body">
+        <div id="desktopDlDeleteDesc" class="update-ready-desc"></div>
+        <div class="update-modal-actions">
+          <button type="button" id="btnDesktopDlDeleteCancel" class="btn flex-1">取消</button>
+          <button type="button" id="btnDesktopDlDeleteConfirm" class="btn btn-danger flex-1">确认删除</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
   <div id="toast" class="toast" role="status" aria-live="polite"></div>
   <script src="/vendor/jsQR.js"></script>
   <script src="/wallpaper.js"></script>

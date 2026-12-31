@@ -64,6 +64,7 @@ from .config import (
     upsert_saved_account,
     upsert_sign_location,
 )
+from .downloader import desktop_update_downloader
 from .exam_overlay_engine import (
     cancel_exam_overlay_batch,
     get_exam_overlay_batch_status,
@@ -493,6 +494,7 @@ class NeoAppServer:
                             "config": cfg,
                             "app_version": get_local_app_version(),
                             "desktop_update_supported": sys.platform in ("win32", "darwin"),
+                            "desktop_update_downloads": desktop_update_downloader.get_records(),
                             "presets": get_presets_payload(cli_auth_hints=cli_auth_hints),
                             "platform": server_ref.controller.bridge.platform_name,
                             "theme": server_ref.controller.bridge.get_system_theme(),
@@ -525,6 +527,10 @@ class NeoAppServer:
 
                 if path == "/api/health":
                     self._send_json({"ok": True, "ts": time.time()})
+                    return
+
+                if path == "/api/app/update-downloads":
+                    self._send_json({"ok": True, "records": desktop_update_downloader.get_records()})
                     return
 
                 if path.startswith("/api/exam_overlay/") and not self._is_exam_overlay_authorized():
@@ -647,6 +653,66 @@ class NeoAppServer:
                             url = fallback_url
                         server_ref.controller.bridge.open_external_url(url)
                         self._send_json({"ok": True, "url": url})
+                        return
+
+                    if path == "/api/app/update-downloads/start":
+                        url = str(body.get("url") or "").strip()
+                        fallback_url = (
+                            MACOS_UPDATE_FALLBACK_URL
+                            if sys.platform == "darwin"
+                            else WINDOWS_UPDATE_FALLBACK_URL
+                        )
+                        if not url.startswith(_WINDOWS_UPDATE_ALLOWED_PREFIX):
+                            url = fallback_url
+                        ok, msg, record = desktop_update_downloader.start_download(
+                            url=url,
+                            version=str(body.get("version") or "").strip(),
+                            filename=str(body.get("filename") or "").strip(),
+                            display_name=str(body.get("display_name") or "").strip(),
+                            record_id=str(body.get("id") or "main").strip() or "main",
+                        )
+                        self._send_json({"ok": ok, "message": msg, "record": record})
+                        return
+
+                    if path == "/api/app/update-downloads/pause":
+                        rid = str(body.get("id") or "main").strip() or "main"
+                        ok, msg = desktop_update_downloader.pause(rid)
+                        self._send_json({"ok": ok, "message": msg})
+                        return
+
+                    if path == "/api/app/update-downloads/resume":
+                        rid = str(body.get("id") or "main").strip() or "main"
+                        ok, msg = desktop_update_downloader.resume(rid)
+                        self._send_json({"ok": ok, "message": msg})
+                        return
+
+                    if path == "/api/app/update-downloads/retry":
+                        rid = str(body.get("id") or "main").strip() or "main"
+                        ok, msg = desktop_update_downloader.retry(rid)
+                        self._send_json({"ok": ok, "message": msg})
+                        return
+
+                    if path == "/api/app/update-downloads/delete":
+                        rid = str(body.get("id") or "main").strip() or "main"
+                        ok, msg = desktop_update_downloader.delete(rid)
+                        self._send_json({"ok": ok, "message": msg})
+                        return
+
+                    if path == "/api/app/update-downloads/reveal":
+                        rid = str(body.get("id") or "main").strip() or "main"
+                        ok, msg = desktop_update_downloader.reveal_file(rid)
+                        self._send_json({"ok": ok, "message": msg})
+                        return
+
+                    if path == "/api/app/update-downloads/install":
+                        rid = str(body.get("id") or "main").strip() or "main"
+                        exit_app = bool(body.get("exit_app", True))
+                        ok, msg = desktop_update_downloader.launch_installer(
+                            rid,
+                            bridge=server_ref.controller.bridge,
+                            exit_app=exit_app,
+                        )
+                        self._send_json({"ok": ok, "message": msg})
                         return
 
                     if path == "/api/config":
@@ -1707,6 +1773,7 @@ class NeoAppServer:
         return self.url
 
     def stop(self) -> None:
+        desktop_update_downloader.shutdown()
         agy_daemon.stop()
         cli_auth_manager.stop()
         if self._httpd:

@@ -48,7 +48,7 @@ fun CliPluginInstallDialog(
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 Text(
-                    text = "主软件不内嵌插件且不申请安装权限。请填写 ${spec.apkFileName} 的 GitHub Releases 下载地址，点击后将在系统浏览器中下载并安装。",
+                    text = "请填写 ${spec.apkFileName} 的下载地址，保存后将在软件内使用多线程直接下载并拉起安装。",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -73,10 +73,10 @@ fun CliPluginInstallDialog(
                     CliPluginManager.saveCustomUrl(context, spec.target, trimmed)
                     val resolved = CliPluginManager.getSavedUrlForTarget(context, spec.target)
                     onDismiss()
-                    CliPluginManager.openDownloadInBrowser(context, spec.target, resolved)
+                    CliPluginManager.enqueueInAppDownload(context, spec.target, resolved)
                 },
             ) {
-                Text("保存并在浏览器打开")
+                Text("保存并开始下载")
             }
         },
         dismissButton = {

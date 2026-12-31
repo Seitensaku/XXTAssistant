@@ -1028,6 +1028,154 @@ body.modal-open .app-shell {
   margin-top: 14px;
 }
 
+.update-ready-desc {
+  font-size: 13px;
+  line-height: 1.6;
+  color: var(--text);
+  word-break: break-word;
+}
+
+.update-ready-warn {
+  margin-top: 8px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  font-size: 12px;
+  line-height: 1.45;
+  color: #b45309;
+  background: rgba(245, 158, 11, 0.12);
+  border: 1px solid rgba(245, 158, 11, 0.32);
+}
+
+:root[data-theme="dark"] .update-ready-warn {
+  color: #fbbf24;
+  background: rgba(245, 158, 11, 0.16);
+  border-color: rgba(251, 191, 36, 0.32);
+}
+
+/* ==================== 桌面端内置更新下载历史 ==================== */
+#desktopUpdateDownloadsBox {
+  margin-top: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+#desktopUpdateDownloadsBox.hidden {
+  display: none;
+}
+
+.desktop-update-dl-titlebar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 0 2px;
+}
+
+.desktop-update-dl-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--muted);
+}
+
+.desktop-update-dl-speed {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-accent);
+  font-variant-numeric: tabular-nums;
+}
+
+.desktop-update-dl-item {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: var(--radius);
+  border: 1px solid var(--border);
+  background: var(--card);
+}
+
+.desktop-update-dl-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.desktop-update-dl-name-wrap {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.desktop-update-dl-name {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.desktop-update-dl-version {
+  font-size: 11.5px;
+  color: var(--muted);
+  flex-shrink: 0;
+}
+
+.desktop-update-dl-pct {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--muted);
+  flex-shrink: 0;
+  font-variant-numeric: tabular-nums;
+}
+
+.desktop-update-dl-track {
+  width: 100%;
+  height: 5px;
+  border-radius: 999px;
+  background: var(--input-bg);
+  overflow: hidden;
+}
+
+.desktop-update-dl-bar {
+  height: 100%;
+  border-radius: 999px;
+  background: var(--primary);
+  transition: width 0.2s ease;
+}
+
+.desktop-update-dl-bar.is-paused {
+  opacity: 0.55;
+}
+
+.desktop-update-dl-bar.is-failed {
+  background: var(--danger);
+}
+
+.desktop-update-dl-meta {
+  font-size: 11.5px;
+  color: var(--muted);
+  word-break: break-all;
+}
+
+.desktop-update-dl-error {
+  font-size: 11.5px;
+  color: var(--danger);
+  word-break: break-word;
+}
+
+.desktop-update-dl-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
 .account-item {
   display: flex;
   align-items: center;

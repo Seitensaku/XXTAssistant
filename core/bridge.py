@@ -223,6 +223,9 @@ class BrowserBridge:
     def close_auth_window(self) -> None:
         return None
 
+    def request_app_exit(self) -> bool:
+        return False
+
     def get_system_theme(self) -> str:
         return "light"
 

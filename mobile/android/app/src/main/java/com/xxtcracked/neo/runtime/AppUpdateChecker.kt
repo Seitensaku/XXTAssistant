@@ -406,18 +406,21 @@ object AppUpdateChecker {
 
     fun openMainAppDownload(context: Context) {
         val appCtx = context.applicationContext
-        val url = _mainAppState.value.downloadUrl.trim().ifBlank { MAIN_APP_DOWNLOAD_URL }
-        mainHandler.post {
-            runCatching {
-                val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
-                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                }
-                appCtx.startActivity(intent)
-                emitWebToast("已在浏览器打开 XXT助手 下载页，下载完成后请点击安装")
-            }.onFailure { err ->
-                emitWebToast("无法打开系统浏览器：${err.message}")
-            }
-        }
+        val st = _mainAppState.value
+        val url = st.downloadUrl.trim().ifBlank { MAIN_APP_DOWNLOAD_URL }
+        val latestVer = st.latestVersion.trim().ifBlank { "latest" }
+        AppUpdateDownloadManager.enqueueDownload(
+            appCtx,
+            UpdateSummaryItem(
+                id = "main",
+                displayName = "XXT助手 主程序",
+                currentVersion = BuildConfig.VERSION_NAME,
+                latestVersion = latestVer,
+                downloadUrl = url,
+                signatureToken = "main:$latestVer",
+            ),
+        )
+        emitWebToast("开始下载 XXT助手 主程序，可在设置页底部查看进度")
     }
 
     fun ignoreCurrentUpdateVersion(context: Context) {

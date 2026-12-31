@@ -113,6 +113,8 @@ cat > "$APP_BUNDLE/Contents/Info.plist" <<EOF
   <string>用于在地图选点与位置签到中定位当前位置。</string>
   <key>NSCameraUsageDescription</key>
   <string>用于扫码签到功能读取二维码。</string>
+  <key>NSDownloadsFolderUsageDescription</key>
+  <string>用于将软件更新安装包保存到系统的「下载」文件夹。</string>
 </dict>
 </plist>
 EOF
