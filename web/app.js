@@ -6152,7 +6152,32 @@ function bindOnboardingEvents() {
 
   const SHARE_APP_URL = "https://xxt.reistone.top/";
 
-  function openExternalOfficialUrl(url) {
+  async function copyTextToClipboard(text) {
+    const val = String(text || "");
+    if (!val) return false;
+    try {
+      if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
+        await navigator.clipboard.writeText(val);
+        return true;
+      }
+    } catch (_) {}
+    try {
+      const ta = document.createElement("textarea");
+      ta.value = val;
+      ta.setAttribute("readonly", "");
+      ta.style.position = "fixed";
+      ta.style.opacity = "0";
+      document.body.appendChild(ta);
+      ta.select();
+      const ok = document.execCommand("copy");
+      document.body.removeChild(ta);
+      return !!ok;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  async function openExternalOfficialUrl(url) {
     const targetUrl = String(url || "").trim();
     if (!targetUrl) return;
     try {
@@ -6161,9 +6186,19 @@ function bindOnboardingEvents() {
         return;
       }
     } catch (_) {}
-    try {
-      window.open(targetUrl, "_blank", "noopener,noreferrer");
-    } catch (_) {}
+
+    const copied = await copyTextToClipboard(targetUrl);
+    if (!state.solving) {
+      try {
+        await api("/api/browser/navigate", "POST", { url: targetUrl });
+      } catch (_) {}
+    }
+    closeAboutModal();
+    if (copied) {
+      showToast("链接已复制，可粘贴到外部浏览器访问");
+    } else {
+      showToast(`复制失败，请手动访问：${targetUrl}`);
+    }
   }
 
   function formatVersionLabel(ver) {
@@ -6267,7 +6302,7 @@ function bindOnboardingEvents() {
     }
 
     modal.classList.remove("hidden");
-    syncModalOpenClass();
+    syncWebModalState();
 
     if (!isAndroid) {
       try {
@@ -6287,7 +6322,7 @@ function bindOnboardingEvents() {
     const modal = $("modalAboutApp");
     if (!modal) return;
     modal.classList.add("hidden");
-    syncModalOpenClass();
+    syncWebModalState();
   }
 
   window.__neoOpenAboutModal = openAboutModal;
@@ -6308,26 +6343,7 @@ function bindOnboardingEvents() {
   });
 
   $("btnShareApp")?.addEventListener("click", async () => {
-    let copied = false;
-    try {
-      if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
-        await navigator.clipboard.writeText(SHARE_APP_URL);
-        copied = true;
-      }
-    } catch (_) {}
-    if (!copied) {
-      try {
-        const ta = document.createElement("textarea");
-        ta.value = SHARE_APP_URL;
-        ta.setAttribute("readonly", "");
-        ta.style.position = "fixed";
-        ta.style.opacity = "0";
-        document.body.appendChild(ta);
-        ta.select();
-        copied = document.execCommand("copy");
-        document.body.removeChild(ta);
-      } catch (_) {}
-    }
+    const copied = await copyTextToClipboard(SHARE_APP_URL);
     if (copied) {
       showToast(`已复制分享链接：${SHARE_APP_URL}`);
     } else {
