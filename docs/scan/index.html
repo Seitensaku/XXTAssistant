@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover" />
+  <title>XXT助手 · 好友二维码代签</title>
+  <link rel="stylesheet" href="./scan.css" />
+</head>
+<body>
+  <main class="page">
+    <header class="hero">
+      <div class="brand-row">
+        <span class="brand-badge">XXT助手 · 安全中继代签</span>
+        <span id="countdownPill" class="pill pill-muted">连接中...</span>
+      </div>
+      <h1 id="pageTitle" class="title">好友二维码代签</h1>
+      <p id="courseSub" class="subtitle">正在连接好友客户端，请稍候...</p>
+    </header>
+
+    <section class="card scanner-card" id="scannerCard">
+      <div class="status-bar" id="statusBar">
+        <span class="dot" id="statusDot"></span>
+        <span id="statusText">正在建立实时连接...</span>
+      </div>
+
+      <div class="camera-box" id="cameraBox">
+        <video id="cameraVideo" playsinline autoplay muted></video>
+        <div class="scan-frame" aria-hidden="true">
+          <span class="corner tl"></span>
+          <span class="corner tr"></span>
+          <span class="corner bl"></span>
+          <span class="corner br"></span>
+          <span class="scan-line"></span>
+        </div>
+        <div id="cameraOverlay" class="camera-overlay">
+          <div id="cameraOverlayText" class="overlay-text">点击下方按钮启动后置摄像头实时扫码</div>
+          <button type="button" id="btnStartCamera" class="btn btn-primary">开启摄像头扫码</button>
+        </div>
+      </div>
+
+      <div class="action-row">
+        <label class="btn btn-secondary file-btn" for="photoInput">
+          📷 拍照 / 相册识别（微信兜底）
+        </label>
+        <input id="photoInput" type="file" accept="image/*" capture="environment" hidden />
+        <button type="button" id="btnToggleCamera" class="btn btn-ghost hidden">关闭摄像头</button>
+      </div>
+
+      <div class="tips">
+        <p><strong>动态二维码提示：</strong>请将镜头稳稳对准教室大屏二维码。每当二维码刷新，本页会自动识别并实时传回好友的本地软件完成签到，无需反复点击。</p>
+        <p class="privacy-note">🔒 本页仅转发二维码临时参数，不保存任何学习通账号与 Cookie，签到完成或 15 分钟后自动销毁。</p>
+      </div>
+    </section>
+
+    <section class="card result-card hidden" id="resultCard">
+      <div id="resultIcon" class="result-icon">✅</div>
+      <h2 id="resultTitle" class="result-title">已帮好友签到成功！</h2>
+      <p id="resultDesc" class="result-desc">对方客户端已确认完成学习通签到，现在可以关闭本页面。</p>
+    </section>
+  </main>
+
+  <script src="./vendor/jsQR.js"></script>
+  <script src="./scan.js"></script>
+</body>
+</html>
